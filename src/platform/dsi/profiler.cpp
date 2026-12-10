@@ -113,5 +113,65 @@ bool dsi_profiler_save(const char *path) {
     return ok;
 }
 
+// Prints the busiest code addresses of the last window on the console (to photograph and resolve
+// with addr2line), then clears the histogram for the next window.
+void dsi_profiler_report_and_reset() {
+    constexpr int kTop = 8;
+    std::uint32_t top_addr[kTop] = {};
+    std::uint32_t top_count[kTop] = {};
+    auto consider = [&](std::uint32_t addr, std::uint32_t count) {
+        if (count <= top_count[kTop - 1]) {
+            return;
+        }
+        int i = kTop - 1;
+        while (i > 0 && top_count[i - 1] < count) {
+            top_addr[i] = top_addr[i - 1];
+            top_count[i] = top_count[i - 1];
+            --i;
+        }
+        top_addr[i] = addr;
+        top_count[i] = count;
+    };
+    // 64-byte blocks: one function usually spans a few, so the top list names distinct hot spots.
+    constexpr std::uint32_t kBlock = 16;
+    for (std::uint32_t i = 0; i < g_text_buckets; i += kBlock) {
+        std::uint32_t sum = 0;
+        for (std::uint32_t j = i; j < i + kBlock && j < g_text_buckets; ++j) {
+            sum += g_text_hist[j];
+        }
+        if (sum) {
+            consider(g_text_base + (i << kBucketShift), sum);
+        }
+    }
+    for (std::uint32_t i = 0; i < (kItcmSize >> kBucketShift); i += kBlock) {
+        std::uint32_t sum = 0;
+        for (std::uint32_t j = i; j < i + kBlock; ++j) {
+            sum += g_itcm_hist[j];
+        }
+        if (sum) {
+            consider(kItcmBase + (i << kBucketShift), sum);
+        }
+    }
+    const std::uint32_t total = g_samples ? g_samples : 1;
+    std::printf("PERF idle=%lu%% n=%lu\n", static_cast<unsigned long>(g_bios_samples * 100u / total),
+                static_cast<unsigned long>(g_samples));
+    for (int i = 0; i < kTop; i += 2) {
+        std::printf("%08lX %2lu%%  %08lX %2lu%%\n", static_cast<unsigned long>(top_addr[i]),
+                    static_cast<unsigned long>(top_count[i] * 100u / total),
+                    static_cast<unsigned long>(top_addr[i + 1]),
+                    static_cast<unsigned long>(top_count[i + 1] * 100u / total));
+    }
+    std::fflush(stdout);
+    for (std::uint32_t i = 0; i < g_text_buckets; ++i) {
+        g_text_hist[i] = 0;
+    }
+    for (auto &c : g_itcm_hist) {
+        c = 0;
+    }
+    g_samples = 0;
+    g_bios_samples = 0;
+    g_other_samples = 0;
+}
+
 } // namespace regml
 #endif

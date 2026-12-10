@@ -18,6 +18,7 @@ namespace regml {
 #if REGML_BLOCKSDS
 bool dsi_profiler_save(const char *path);
 std::uint32_t dsi_profiler_samples();
+void dsi_profiler_report_and_reset();
 extern std::string g_dsi_profile_path;
 #endif
 namespace {
@@ -201,12 +202,13 @@ void DsiVideoWindow::present(const Canvas &canvas) {
     frame_start_ticks_ = TIMER0_DATA;
     dsi_gpu_presented();
 #if REGML_BLOCKSDS
-    static std::uint32_t presented = 0;
-    if (!g_dsi_profile_path.empty() && (++presented % 900u) == 0u) {
+    // Every ~20 s of CPU time (profiler samples run at 1 kHz): save the histogram, then print and reset it.
+    if (!g_dsi_profile_path.empty() && dsi_profiler_samples() >= 20000u) {
         const bool saved = dsi_profiler_save(g_dsi_profile_path.c_str());
-        std::printf("Perfil %s (%lu muestras)\n", saved ? "guardado" : "ERROR",
-                    static_cast<unsigned long>(dsi_profiler_samples()));
-        std::fflush(stdout);
+        if (!saved) {
+            std::printf("Perfil: ERROR al guardar\n");
+        }
+        dsi_profiler_report_and_reset();
     }
 #endif
 }
