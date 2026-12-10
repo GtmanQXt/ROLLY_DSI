@@ -19,6 +19,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if REGML_BLOCKSDS
+namespace regml {
+void dsi_install_crash_handler();
+}
+#endif
+
 extern "C" const unsigned int __stacksize__ = 256 * 1024;
 
 namespace {
@@ -152,7 +158,11 @@ int regml_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
+#if REGML_BLOCKSDS
+    regml::dsi_install_crash_handler();
+#else
     defaultExceptionHandler();
+#endif
     if (isDSiMode()) {
         setCpuClock(true);
     }
