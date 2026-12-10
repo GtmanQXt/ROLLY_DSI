@@ -71,10 +71,22 @@ def main() -> int:
         names += encoded
     count = len(table) // 8
     data = bytearray(open(elf, "rb").read())
-    at = data.find(MAGIC)
-    if at < 0 or data.find(MAGIC, at + 1) >= 0:
+    # Only look inside sections that are loaded (debug info may repeat the magic bytes).
+    e_shoff, = struct.unpack_from("<I", data, 0x20)
+    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 0x2E)
+    hits = []
+    for i in range(e_shnum):
+        _, sh_type, sh_flags, _, sh_offset, sh_size = struct.unpack_from("<IIIIII", data, e_shoff + i * e_shentsize)
+        if sh_type != 1 or not (sh_flags & 2):  # PROGBITS with SHF_ALLOC
+            continue
+        pos = data.find(MAGIC, sh_offset, sh_offset + sh_size)
+        while pos >= 0:
+            hits.append(pos)
+            pos = data.find(MAGIC, pos + 1, sh_offset + sh_size)
+    if len(hits) != 1:
         print("dsi_embed_symbols: symbol blob not found exactly once", file=sys.stderr)
         return 1
+    at = hits[0]
     base = at + len(MAGIC)
     data[base:base + 4] = struct.pack("<I", count)
     data[base + 4:base + 4 + len(table)] = table

@@ -14,7 +14,7 @@ export BLOCKSDS
 PNG_PREFIX ?= $(BLOCKSDS)/../external/libpng
 NAME       ?= regml-dsi
 BUILD      ?= build-blocksds
-OPT        ?= -O2
+OPT        ?= -O2 -g
 
 CXX := $(ARM_NONE_EABI_PATH)arm-none-eabi-g++
 

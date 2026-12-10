@@ -544,11 +544,15 @@ bool LinkedPackage::program_budget_exceeded() const noexcept {
         return false;
 #if REGML_DSI
     // DS mode (4 MB) keeps the old 256 KB budget. In DSi mode (16 MB) decoded scripts stay
-    // until 4 MB, or until less than 3 MB of heap is free (BlocksDS only).
+    // until 4 MB, or until less than 2 MB of heap is free (BlocksDS only); never below 1 MB.
     if (decoded_program_bytes <= 256 * 1024)
         return false;
     if (!isDSiMode())
         return true;
+    // Below 1 MB never release: releasing a little frees almost nothing and makes the next frame
+    // decode the same scripts again (release_programs was 4% of the time in dialogues).
+    if (decoded_program_bytes <= 1024 * 1024)
+        return false;
     if (decoded_program_bytes > 4 * 1024 * 1024)
         return true;
 #if REGML_BLOCKSDS
@@ -561,7 +565,7 @@ bool LinkedPackage::program_budget_exceeded() const noexcept {
         const struct mallinfo info = mallinfo();
         const auto untouched = reinterpret_cast<std::uintptr_t>(getHeapLimit()) -
                                reinterpret_cast<std::uintptr_t>(getHeapEnd());
-        exceeded = untouched + static_cast<std::size_t>(info.fordblks) < 3 * 1024 * 1024;
+        exceeded = untouched + static_cast<std::size_t>(info.fordblks) < 2 * 1024 * 1024;
         checked_bytes = decoded_program_bytes;
         calls = 0;
     }
@@ -584,7 +588,7 @@ void LinkedPackage::release_programs(std::span<const std::size_t> active_program
 #endif
 #if REGML_WII || REGML_DSI || REGML_LOW_MEMORY
 #if REGML_DSI
-    constexpr std::size_t retained_program_limit = 256 * 1024;
+    const std::size_t retained_program_limit = isDSiMode() ? 1024 * 1024 : 256 * 1024;
 #else
     constexpr std::size_t retained_program_limit = 1024 * 1024;
 #endif

@@ -772,6 +772,7 @@ struct GameSession::Impl {
     // Names refer to the persistent linked-package and GMRT function tables.
     std::unordered_map<std::string_view, std::uint8_t, VariableStoreHash, std::equal_to<>>
         builtin_dispatch_groups;
+    std::vector<std::uint8_t> variable_symbol_flags;
     std::vector<InstancePtr> instances;
     std::vector<std::vector<std::size_t>> object_instance_indices;
     std::unordered_map<int, std::size_t> instance_id_indices;
@@ -4099,12 +4100,25 @@ struct GameSession::Impl {
                     const auto kind = (ins.reference_value() >> 24) & 0xf8;
                     const int encoded_scope =
                         regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(ins.word));
-                    const bool side_effect_variable =
-                        ins.symbol_id != Instruction::no_symbol &&
-                        (linked.variables[id].name == "depth" || linked.variables[id].name == "layer" ||
-                         (writing &&
-                          (linked.variables[id].name == "speed" || linked.variables[id].name == "direction" ||
-                           linked.variables[id].name == "hspeed" || linked.variables[id].name == "vspeed")));
+                    // Per-symbol flags, computed once instead of six name comparisons per access:
+                    // bit 0 = depth/layer, bit 1 = speed/direction/hspeed/vspeed, bit 7 = computed.
+                    std::uint8_t symbol_flags = 0;
+                    if (ins.symbol_id != Instruction::no_symbol) {
+                        if (variable_symbol_flags.size() != linked.variables.size())
+                            variable_symbol_flags.assign(linked.variables.size(), 0);
+                        auto &flags = variable_symbol_flags[id];
+                        if (flags == 0) {
+                            const auto symbol_name = linked.variables[id].name;
+                            flags = 0x80;
+                            if (symbol_name == "depth" || symbol_name == "layer")
+                                flags |= 1;
+                            if (symbol_name == "speed" || symbol_name == "direction" || symbol_name == "hspeed" ||
+                                symbol_name == "vspeed")
+                                flags |= 2;
+                        }
+                        symbol_flags = flags;
+                    }
+                    const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
                     if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
                         auto &cached = scratch.variable_cache[id & 255U];
                         if (cached.generation == variable_cache_generation && cached.symbol == id &&
@@ -4146,10 +4160,6 @@ struct GameSession::Impl {
                     int scope = encoded_scope;
                     int array_index = -1;
                     StructPtr explicit_struct;
-                    const bool dynamic_local =
-                        name == "undefined" || name == "instance_count" || name.starts_with("bbox_") ||
-                        name.starts_with("argument[") || name == "sprite_width" || name == "sprite_height" ||
-                        name == "sprite_xoffset" || name == "sprite_yoffset" || name == "image_number";
                     if (kind == 0 || kind == 0x10 || kind == 0x90) {
                         array_index = number(pop());
                         if (array_index < 0 || array_index >= 32000 * 32000)

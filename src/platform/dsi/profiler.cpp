@@ -219,6 +219,31 @@ void dsi_profiler_report_and_reset() {
                 }
                 name[n] = '\0';
                 std::printf("%2lu%% %s\n", static_cast<unsigned long>(top_count[i] * 100u / total), name);
+                if (i < 3) {
+                    // Hottest 64-byte block inside the function, to find the source line with -g.
+                    const std::uint32_t start = e[0];
+                    const std::uint32_t end =
+                        top_addr[i] + 1 < sym_count
+                            ? *static_cast<const volatile std::uint32_t *>(&g_symbols.entries[top_addr[i] + 1][0])
+                            : start + 64;
+                    std::uint32_t best_addr = 0, best = 0;
+                    for (std::uint32_t block = start & ~63u; block < end; block += 64) {
+                        std::uint32_t sum = 0;
+                        for (std::uint32_t a = block; a < block + 64; a += (1u << kBucketShift)) {
+                            if (a - g_text_base < (g_text_buckets << kBucketShift)) {
+                                sum += g_text_hist[(a - g_text_base) >> kBucketShift];
+                            }
+                        }
+                        if (sum > best) {
+                            best = sum;
+                            best_addr = block;
+                        }
+                    }
+                    if (best) {
+                        std::printf("    @%06lX %lu%%\n", static_cast<unsigned long>(best_addr & 0xFFFFFFu),
+                                    static_cast<unsigned long>(best * 100u / total));
+                    }
+                }
             }
             printed = true;
         }
