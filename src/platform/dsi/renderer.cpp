@@ -11,14 +11,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <nds.h>
 
 namespace regml {
+#if REGML_BLOCKSDS
+bool dsi_profiler_save(const char *path);
+std::uint32_t dsi_profiler_samples();
+extern std::string g_dsi_profile_path;
+#endif
 namespace {
 
 #if REGML_BLOCKSDS
 inline bool pmMainLoop() noexcept { return true; }
 #endif
+
 
 constexpr std::size_t kKeyLeft = 37;
 constexpr std::size_t kKeyUp = 38;
@@ -193,6 +200,15 @@ void DsiVideoWindow::present(const Canvas &canvas) {
     }
     frame_start_ticks_ = TIMER0_DATA;
     dsi_gpu_presented();
+#if REGML_BLOCKSDS
+    static std::uint32_t presented = 0;
+    if (!g_dsi_profile_path.empty() && (++presented % 900u) == 0u) {
+        const bool saved = dsi_profiler_save(g_dsi_profile_path.c_str());
+        std::printf("Perfil %s (%lu muestras)\n", saved ? "guardado" : "ERROR",
+                    static_cast<unsigned long>(dsi_profiler_samples()));
+        std::fflush(stdout);
+    }
+#endif
 }
 
 GamepadState DsiVideoWindow::gamepad_state() {

@@ -2,6 +2,8 @@
 #include "platform/dsi/gpu.hpp"
 #include "play.hpp"
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,9 @@
 #if REGML_BLOCKSDS
 namespace regml {
 void dsi_install_crash_handler();
+void dsi_profiler_start();
+bool dsi_profiler_save(const char *path);
+std::string g_dsi_profile_path;
 }
 #endif
 
@@ -246,6 +251,11 @@ int main(int argc, char **argv) {
             options.profile_log = game_directory / "regml-profile.csv";
         }
 
+#if REGML_BLOCKSDS
+        // Sampling profiler: always on in this test build, saved every 900 frames next to data.win.
+        regml::g_dsi_profile_path = (game_directory / "regml-pcprof.bin").string();
+        regml::dsi_profiler_start();
+#endif
         std::printf("Starting play_game...\n");
         std::fflush(stdout);
         const auto report = regml::play_game(package, options);
