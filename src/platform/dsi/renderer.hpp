@@ -36,6 +36,8 @@ class DsiVideoWindow {
     KeyboardState held_{}, pressed_{}, previous_{};
     GamepadState gamepad_state_{};
     std::array<bool, 16> gamepad_previous_{};
+    double touch_x_ = 0, touch_y_ = 0;
+    bool touching_ = false;
 };
 
 } // namespace regml

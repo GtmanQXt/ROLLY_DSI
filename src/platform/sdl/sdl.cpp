@@ -1237,6 +1237,14 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
 #endif
     trace_stage("load.end", &session);
     std::map<std::size_t, KeyboardState> replay;
+    // Optional mouse tokens on a replay line: m<x>,<y> (window pixels), b<buttons>
+    // (1 = left, 2 = right, 4 = middle) and w<wheel>. They hold until changed.
+    struct ReplayMouse {
+        double x = 0, y = 0;
+        unsigned buttons = 0;
+        int wheel = 0;
+    };
+    std::map<std::size_t, ReplayMouse> replay_mouse;
     if (!options.input_script.empty()) {
         std::ifstream file(options.input_script);
         if (!file)
@@ -1253,19 +1261,54 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
             if (!(row >> frame) || frame > 1000000)
                 throw Error(ErrorKind::usage, "invalid replay frame");
             KeyboardState keys{};
-            int key = 0;
-            while (row >> key) {
+            std::optional<ReplayMouse> mouse;
+            std::string token;
+            while (row >> token) {
+                if (token[0] == 'm' || token[0] == 'b' || token[0] == 'w') {
+                    if (!mouse) {
+                        mouse = replay_mouse.empty() ? ReplayMouse{} : std::prev(replay_mouse.end())->second;
+                        mouse->wheel = 0;
+                    }
+                    char *end = nullptr;
+                    if (token[0] == 'm') {
+                        mouse->x = std::strtod(token.c_str() + 1, &end);
+                        if (!end || *end != ',')
+                            throw Error(ErrorKind::usage, "invalid replay mouse position");
+                        mouse->y = std::strtod(end + 1, &end);
+                    } else if (token[0] == 'b') {
+                        mouse->buttons = static_cast<unsigned>(std::strtoul(token.c_str() + 1, &end, 10));
+                    } else {
+                        mouse->wheel = static_cast<int>(std::strtol(token.c_str() + 1, &end, 10));
+                    }
+                    if (!end || *end)
+                        throw Error(ErrorKind::usage, "invalid replay mouse token");
+                    continue;
+                }
+                char *end = nullptr;
+                const long key = std::strtol(token.c_str(), &end, 10);
+                if (!end || *end)
+                    throw Error(ErrorKind::usage, "invalid replay key text");
                 if (key < 0 || key > 255)
                     throw Error(ErrorKind::usage, "invalid replay key");
                 keys[static_cast<std::size_t>(key)] = true;
             }
-            if (!row.eof())
-                throw Error(ErrorKind::usage, "invalid replay key text");
-            replay[frame] = keys;
+            // A line with only mouse tokens leaves the held keys alone.
+            if (!mouse || std::any_of(keys.begin(), keys.end(), [](bool key) { return key; }))
+                replay[frame] = keys;
+            if (mouse)
+                replay_mouse[frame] = *mouse;
         }
     }
     KeyboardState replay_keys{}, replay_pressed{};
+    ReplayMouse replay_mouse_state;
     auto input = [&]() {
+        if (!replay_mouse.empty()) {
+            replay_mouse_state.wheel = 0;
+            if (const auto it = replay_mouse.find(session.frames()); it != replay_mouse.end())
+                replay_mouse_state = it->second;
+            session.set_mouse_state(replay_mouse_state.x, replay_mouse_state.y, replay_mouse_state.buttons,
+                                    replay_mouse_state.wheel);
+        }
         if (replay.empty())
             return replay_keys;
         const auto previous = replay_keys;
@@ -1281,7 +1324,7 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
             using Clock = std::chrono::steady_clock;
             const auto start = profile.enabled() ? Clock::now() : Clock::time_point{};
             const auto instructions_begin = session.instructions();
-            if (!replay.empty()) {
+            if (!replay.empty() || !replay_mouse.empty()) {
                 input();
                 session.tick(replay_keys, replay_pressed);
             } else

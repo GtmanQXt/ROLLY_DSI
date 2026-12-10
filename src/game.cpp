@@ -225,7 +225,7 @@ struct Object {
     std::string_view name;
     int sprite = -1, mask = -1, parent = -1, depth = 0;
     bool visible = false, persistent = false, solid = false;
-    bool has_collision_events = false, has_keyboard_events = false;
+    bool has_collision_events = false, has_keyboard_events = false, has_mouse_events = false;
     std::vector<EventCode> events;
     std::vector<EventOwner> event_owners;
     std::array<int, 3> step_owners{-1, -1, -1};
@@ -797,6 +797,8 @@ struct GameSession::Impl {
         {"__argument_relative", 8, 7},
         {"__argument_relative", 10, 28},
         {"_ext", 5, 7},
+        {"_pressed", 11, 1},
+        {"_released", 11, 1},
         {"abs", 12, 10},
         {"action_create_object", 10, 28},
         {"action_kill_object", 10, 14},
@@ -818,8 +820,8 @@ struct GameSession::Impl {
         {"animcurve_get_channel", 4, 12},
         {"animcurve_get_channel_index", 4, 12},
         {"application_get_position", 0, 34},
-        {"application_surface_draw_enable", 12, 69},
-        {"application_surface_enable", 12, 69},
+        {"application_surface_draw_enable", 12, 71},
+        {"application_surface_enable", 12, 71},
         {"arccos", 12, 24},
         {"arcsin", 12, 23},
         {"arctan2", 9, 16},
@@ -982,9 +984,14 @@ struct GameSession::Impl {
         {"depth", 6, 13},
         {"depth", 10, 10},
         {"device", 0, 42},
+        {"device_", 11, 1},
         {"device_mouse_check_button", 11, 1},
         {"device_mouse_check_button_pressed", 11, 1},
         {"device_mouse_check_button_released", 11, 1},
+        {"device_mouse_x", 11, 3},
+        {"device_mouse_x_to_gui", 11, 4},
+        {"device_mouse_y", 11, 3},
+        {"device_mouse_y_to_gui", 11, 4},
         {"direction", 8, 4},
         {"direction", 9, 4},
         {"display_get_gui_height", 12, 42},
@@ -1163,7 +1170,7 @@ struct GameSession::Impl {
         {"event_inherited", 10, 1},
         {"event_perform", 10, 2},
         {"event_user", 10, 3},
-        {"extension_stubfunc_real", 12, 59},
+        {"extension_stubfunc_real", 12, 61},
         {"external_call", 0, 11},
         {"external_define", 0, 10},
         {"file_copy", 3, 20},
@@ -1190,32 +1197,32 @@ struct GameSession::Impl {
         {"game_end", 10, 27},
         {"game_get_speed", 12, 37},
         {"game_restart", 10, 26},
-        {"gamepad_axis_count", 11, 5},
-        {"gamepad_axis_value", 11, 20},
-        {"gamepad_button_check", 11, 18},
-        {"gamepad_button_check_pressed", 11, 18},
-        {"gamepad_button_check_released", 11, 18},
-        {"gamepad_button_count", 11, 6},
-        {"gamepad_button_value", 11, 19},
-        {"gamepad_get_axis_deadzone", 11, 8},
-        {"gamepad_get_button_threshold", 11, 10},
-        {"gamepad_get_description", 11, 9},
-        {"gamepad_get_device_count", 11, 4},
-        {"gamepad_get_guid", 11, 14},
-        {"gamepad_hat_count", 11, 11},
-        {"gamepad_hat_value", 11, 12},
-        {"gamepad_is_connected", 11, 16},
-        {"gamepad_is_supported", 11, 3},
-        {"gamepad_set_axis_deadzone", 11, 7},
-        {"gamepad_set_button_threshold", 11, 10},
-        {"gamepad_set_color", 11, 13},
-        {"gamepad_set_colour", 11, 13},
-        {"gamepad_set_vibration", 11, 13},
-        {"gamepad_test_mapping", 11, 15},
-        {"get_integer", 12, 56},
-        {"get_string", 12, 55},
-        {"get_string_async", 12, 58},
-        {"get_timer", 12, 54},
+        {"gamepad_axis_count", 11, 8},
+        {"gamepad_axis_value", 11, 23},
+        {"gamepad_button_check", 11, 21},
+        {"gamepad_button_check_pressed", 11, 21},
+        {"gamepad_button_check_released", 11, 21},
+        {"gamepad_button_count", 11, 9},
+        {"gamepad_button_value", 11, 22},
+        {"gamepad_get_axis_deadzone", 11, 11},
+        {"gamepad_get_button_threshold", 11, 13},
+        {"gamepad_get_description", 11, 12},
+        {"gamepad_get_device_count", 11, 7},
+        {"gamepad_get_guid", 11, 17},
+        {"gamepad_hat_count", 11, 14},
+        {"gamepad_hat_value", 11, 15},
+        {"gamepad_is_connected", 11, 19},
+        {"gamepad_is_supported", 11, 6},
+        {"gamepad_set_axis_deadzone", 11, 10},
+        {"gamepad_set_button_threshold", 11, 13},
+        {"gamepad_set_color", 11, 16},
+        {"gamepad_set_colour", 11, 16},
+        {"gamepad_set_vibration", 11, 16},
+        {"gamepad_test_mapping", 11, 18},
+        {"get_integer", 12, 58},
+        {"get_string", 12, 57},
+        {"get_string_async", 12, 60},
+        {"get_timer", 12, 56},
         {"gif_add_surface", 3, 13},
         {"gif_open", 3, 12},
         {"gif_save", 3, 14},
@@ -1322,19 +1329,19 @@ struct GameSession::Impl {
         {"is_struct", 0, 51},
         {"is_undefined", 0, 48},
         {"iterations", 4, 5},
-        {"joystick_buttons", 11, 21},
-        {"joystick_check_button", 11, 21},
-        {"joystick_direction", 11, 22},
-        {"joystick_exists", 11, 17},
-        {"joystick_has_pov", 11, 21},
-        {"joystick_pov", 11, 22},
-        {"joystick_xpos", 11, 22},
-        {"joystick_ypos", 11, 22},
+        {"joystick_buttons", 11, 24},
+        {"joystick_check_button", 11, 24},
+        {"joystick_direction", 11, 25},
+        {"joystick_exists", 11, 20},
+        {"joystick_has_pov", 11, 24},
+        {"joystick_pov", 11, 25},
+        {"joystick_xpos", 11, 25},
+        {"joystick_ypos", 11, 25},
         {"json_decode", 2, 18},
         {"json_encode", 2, 17},
         {"keyboard_clear", 8, 5},
-        {"keyboard_key_press", 11, 2},
-        {"keyboard_key_release", 11, 2},
+        {"keyboard_key_press", 11, 5},
+        {"keyboard_key_release", 11, 5},
         {"language", 0, 42},
         {"layer", 1, 44},
         {"layer", 6, 13},
@@ -1463,6 +1470,10 @@ struct GameSession::Impl {
         {"mouse_check_button", 11, 1},
         {"mouse_check_button_pressed", 11, 1},
         {"mouse_check_button_released", 11, 1},
+        {"mouse_wheel_down", 11, 2},
+        {"mouse_wheel_up", 11, 2},
+        {"mouse_x", 11, 3},
+        {"mouse_y", 11, 3},
         {"move_bounce_all", 8, 4},
         {"move_snap", 9, 35},
         {"move_towards_point", 9, 5},
@@ -1477,7 +1488,7 @@ struct GameSession::Impl {
         {"mp_grid_draw", 8, 15},
         {"mp_grid_path", 8, 17},
         {"name", 4, 5},
-        {"none", 11, 14},
+        {"none", 11, 17},
         {"object_get_name", 1, 3},
         {"object_get_parent", 1, 4},
         {"object_get_persistent", 1, 2},
@@ -1491,7 +1502,7 @@ struct GameSession::Impl {
         {"os_get_info", 0, 42},
         {"os_get_language", 0, 32},
         {"os_get_region", 0, 38},
-        {"os_is_paused", 12, 53},
+        {"os_is_paused", 12, 55},
         {"ossafe_fill_rectangle", 7, 32},
         {"parameter_count", 0, 39},
         {"parameter_string", 0, 40},
@@ -1596,22 +1607,22 @@ struct GameSession::Impl {
         {"screen_save_part", 3, 15},
         {"script_execute", 0, 13},
         {"script_exists", 0, 54},
-        {"shader_current", 12, 66},
-        {"shader_get_sampler_index", 12, 65},
-        {"shader_get_uniform", 12, 65},
-        {"shader_is_compiled", 12, 64},
-        {"shader_replace_simple_init_raw", 12, 60},
-        {"shader_replace_simple_raw", 12, 61},
-        {"shader_replace_simple_sync", 12, 62},
-        {"shader_reset", 12, 68},
-        {"shader_set", 12, 67},
-        {"shader_set_uniform_", 12, 69},
-        {"shader_set_uniform_i", 12, 69},
-        {"shaders_are_supported", 12, 63},
-        {"show_debug_message", 12, 69},
+        {"shader_current", 12, 68},
+        {"shader_get_sampler_index", 12, 67},
+        {"shader_get_uniform", 12, 67},
+        {"shader_is_compiled", 12, 66},
+        {"shader_replace_simple_init_raw", 12, 62},
+        {"shader_replace_simple_raw", 12, 63},
+        {"shader_replace_simple_sync", 12, 64},
+        {"shader_reset", 12, 70},
+        {"shader_set", 12, 69},
+        {"shader_set_uniform_", 12, 71},
+        {"shader_set_uniform_i", 12, 71},
+        {"shaders_are_supported", 12, 65},
+        {"show_debug_message", 12, 71},
         {"show_error", 0, 44},
         {"show_message", 0, 43},
-        {"show_question", 12, 57},
+        {"show_question", 12, 59},
         {"sign", 12, 11},
         {"sin", 12, 15},
         {"slots", 6, 50},
@@ -1714,8 +1725,8 @@ struct GameSession::Impl {
         {"texture_get_uvs", 5, 5},
         {"texture_get_width", 5, 6},
         {"texture_is_ready", 5, 1},
-        {"texture_set_interpolation", 12, 69},
-        {"texture_set_stage", 12, 69},
+        {"texture_set_interpolation", 12, 71},
+        {"texture_set_stage", 12, 71},
         {"texturegroup_get_textures", 5, 3},
         {"tile_get_empty", 1, 7},
         {"tile_get_flip", 1, 7},
@@ -1764,27 +1775,27 @@ struct GameSession::Impl {
         {"variable_struct_get_names", 1, 6},
         {"variable_struct_set", 1, 9},
         {"version", 0, 42},
-        {"vertex_begin", 11, 31},
-        {"vertex_color", 11, 32},
-        {"vertex_colour", 11, 32},
-        {"vertex_create_buffer", 11, 30},
-        {"vertex_delete_buffer", 11, 34},
-        {"vertex_end", 11, 33},
-        {"vertex_format_add_color", 11, 27},
-        {"vertex_format_add_colour", 11, 27},
-        {"vertex_format_add_normal", 11, 26},
-        {"vertex_format_add_position", 11, 24},
-        {"vertex_format_add_position_3d", 11, 25},
-        {"vertex_format_add_texcoord", 11, 28},
-        {"vertex_format_add_textcoord", 11, 28},
-        {"vertex_format_begin", 11, 23},
-        {"vertex_format_end", 11, 29},
-        {"vertex_normal", 11, 32},
-        {"vertex_position", 11, 32},
-        {"vertex_position_3d", 11, 32},
-        {"vertex_submit", 11, 35},
-        {"vertex_submit_ext", 11, 35},
-        {"vertex_texcoord", 11, 32},
+        {"vertex_begin", 11, 34},
+        {"vertex_color", 11, 35},
+        {"vertex_colour", 11, 35},
+        {"vertex_create_buffer", 11, 33},
+        {"vertex_delete_buffer", 11, 37},
+        {"vertex_end", 11, 36},
+        {"vertex_format_add_color", 11, 30},
+        {"vertex_format_add_colour", 11, 30},
+        {"vertex_format_add_normal", 11, 29},
+        {"vertex_format_add_position", 11, 27},
+        {"vertex_format_add_position_3d", 11, 28},
+        {"vertex_format_add_texcoord", 11, 31},
+        {"vertex_format_add_textcoord", 11, 31},
+        {"vertex_format_begin", 11, 26},
+        {"vertex_format_end", 11, 32},
+        {"vertex_normal", 11, 35},
+        {"vertex_position", 11, 35},
+        {"vertex_position_3d", 11, 35},
+        {"vertex_submit", 11, 38},
+        {"vertex_submit_ext", 11, 38},
+        {"vertex_texcoord", 11, 35},
         {"video_close", 7, 1},
         {"video_draw", 7, 11},
         {"video_enable_loop", 7, 2},
@@ -1832,26 +1843,28 @@ struct GameSession::Impl {
         {"vspeed", 9, 4},
         {"w", 6, 50},
         {"width", 6, 50},
-        {"window_borderless_fullscreen", 12, 48},
+        {"window_borderless_fullscreen", 12, 50},
         {"window_caption", 12, 34},
-        {"window_center", 12, 51},
-        {"window_enable_borderless_fullscreen", 12, 48},
-        {"window_fullscreen", 12, 47},
-        {"window_get_borderless_fullscreen", 12, 49},
-        {"window_get_fullscreen", 12, 47},
+        {"window_center", 12, 53},
+        {"window_enable_borderless_fullscreen", 12, 50},
+        {"window_fullscreen", 12, 49},
+        {"window_get_borderless_fullscreen", 12, 51},
+        {"window_get_fullscreen", 12, 49},
         {"window_get_height", 12, 44},
         {"window_get_width", 12, 43},
-        {"window_get_x", 12, 45},
-        {"window_get_y", 12, 46},
+        {"window_get_x", 12, 47},
+        {"window_get_y", 12, 48},
         {"window_height", 12, 35},
+        {"window_mouse_get_x", 12, 45},
+        {"window_mouse_get_y", 12, 46},
         {"window_set_caption", 12, 34},
         {"window_set_cursor", 12, 36},
-        {"window_set_fullscreen", 12, 52},
-        {"window_set_position", 12, 50},
+        {"window_set_fullscreen", 12, 54},
+        {"window_set_position", 12, 52},
         {"window_set_size", 12, 35},
         {"window_width", 12, 35},
-        {"window_x", 12, 45},
-        {"window_y", 12, 46},
+        {"window_x", 12, 47},
+        {"window_y", 12, 48},
         {"x", 6, 50},
         {"x", 7, 73},
         {"x", 8, 4},
@@ -1880,6 +1893,72 @@ struct GameSession::Impl {
         bool labels_allowed = true;
     };
     std::vector<CallTarget> call_targets;
+    // Mouse (or touch screen) state; positions are window pixels.
+    double mouse_window_x = 0, mouse_window_y = 0;
+    unsigned mouse_buttons = 0, mouse_previous = 0, mouse_pressed = 0, mouse_released = 0;
+    int mouse_wheel = 0;
+    // mb_left = 1, mb_right = 2, mb_middle = 3 map to bits 0, 1, 2.
+    static unsigned mouse_button_bits(int button) {
+        if (button == -1)
+            return 7U; // mb_any
+        return button >= 1 && button <= 3 ? 1U << (button - 1) : 0U;
+    }
+    void update_mouse_state() {
+        mouse_pressed = mouse_buttons & ~mouse_previous;
+        mouse_released = ~mouse_buttons & mouse_previous;
+        mouse_previous = mouse_buttons;
+        double x = mouse_window_x, y = mouse_window_y;
+        const auto view_number = [&](const char *key, double fallback) {
+            const auto found = engine.find(key);
+            return found == engine.end() ? fallback : value_number(found->second);
+        };
+        if (view_number("view_enabled", 0) != 0 && view_number("view_visible[0]", 0) != 0) {
+            const double window_w = std::max(1.0, static_cast<double>(render_width));
+            const double window_h = std::max(1.0, static_cast<double>(render_height));
+            x = view_number("view_xview[0]", 0) + x * view_number("view_wview[0]", window_w) / window_w;
+            y = view_number("view_yview[0]", 0) + y * view_number("view_hview[0]", window_h) / window_h;
+        }
+        engine["mouse_x"] = x;
+        engine["mouse_y"] = y;
+        const auto button_number = [](unsigned bits) {
+            return std::int32_t{(bits & 1U) ? 1 : (bits & 2U) ? 2 : (bits & 4U) ? 3 : 0};
+        };
+        engine["mouse_button"] = button_number(mouse_buttons);
+        if (mouse_pressed)
+            engine["mouse_lastbutton"] = button_number(mouse_pressed);
+    }
+    void mouse_events(const InstancePtr &instance) {
+        // Global button events (50..58) and wheel (60, 61), then the instance's own
+        // button events (0..9) when the pointer is over its bounding box.
+        for (unsigned b = 0; b < 3 && instance->alive; ++b) {
+            const unsigned bit = 1U << b;
+            if (mouse_buttons & bit)
+                event(instance, 6, static_cast<int>(50 + b));
+            if (instance->alive && (mouse_pressed & bit))
+                event(instance, 6, static_cast<int>(53 + b));
+            if (instance->alive && (mouse_released & bit))
+                event(instance, 6, static_cast<int>(56 + b));
+        }
+        if (instance->alive && mouse_wheel > 0)
+            event(instance, 6, 60);
+        if (instance->alive && mouse_wheel < 0)
+            event(instance, 6, 61);
+        if (!instance->alive || !(mouse_buttons | mouse_pressed | mouse_released))
+            return;
+        const auto box = bounds(*instance);
+        const double x = value_number(engine.at("mouse_x")), y = value_number(engine.at("mouse_y"));
+        if (!box.valid || x < box.left || x > box.right || y < box.top || y > box.bottom)
+            return;
+        for (unsigned b = 0; b < 3 && instance->alive; ++b) {
+            const unsigned bit = 1U << b;
+            if (mouse_buttons & bit)
+                event(instance, 6, static_cast<int>(b));
+            if (instance->alive && (mouse_pressed & bit))
+                event(instance, 6, static_cast<int>(4 + b));
+            if (instance->alive && (mouse_released & bit))
+                event(instance, 6, static_cast<int>(7 + b));
+        }
+    }
     int pending_builtin_group = -1;
     int last_builtin_group = -1;
     std::uint16_t pending_builtin_label = 0;
@@ -3066,6 +3145,7 @@ struct GameSession::Impl {
                 for (const auto &event : definition->events) {
                     object.has_collision_events |= event.key.first == 4;
                     object.has_keyboard_events |= event.key.first == 5 || event.key.first == 9;
+                    object.has_mouse_events |= event.key.first == 6;
                     object.event_owners.push_back({event.key, static_cast<int>(definition - objects.data())});
                 }
                 const int parent = definition->parent;
@@ -3289,6 +3369,7 @@ struct GameSession::Impl {
                 for (const auto &event : definition->events) {
                     object.has_collision_events |= event.key.first == 4;
                     object.has_keyboard_events |= event.key.first == 5 || event.key.first == 9;
+                    object.has_mouse_events |= event.key.first == 6;
                     object.event_owners.push_back({event.key, static_cast<int>(definition - objects.data())});
                 }
                 const int parent = definition->parent;
@@ -5084,7 +5165,6 @@ struct GameSession::Impl {
             return std::monostate{};
         auto &scratch = scratch_at(depth - 1);
         auto &locals = scratch.locals;
-        locals.set_scoped(true);
         locals.clear();
         if (locals.bucket_count() < 16)
             locals.reserve(16);
@@ -5129,21 +5209,9 @@ struct GameSession::Impl {
             stack.reserve(32);
         if (stack_types.capacity() < 32)
             stack_types.reserve(32);
-        if (++scratch.variable_cache_generation == 0) {
-            scratch.variable_cache.fill({});
-            scratch.variable_cache_generation = 1;
-        }
-        const auto variable_cache_generation = scratch.variable_cache_generation;
-        // Locals die with this call, so their cache entries use the per-call
-        // generation. Entries for instance/global/engine stores stay valid
-        // across calls until some store drops nodes (VariableStore::epoch).
-        const auto cache_entry_valid = [&](const VmScratch::VariableCacheEntry &entry) {
-            return entry.store == &locals ? entry.generation == variable_cache_generation
-                                          : entry.generation == VariableStore::epoch();
-        };
-        const auto cache_stamp = [&](const VariableStore *store) {
-            return store == &locals ? variable_cache_generation : VariableStore::epoch();
-        };
+        // Cache entries remember the serial of their store; see VariableStore::touch.
+        // Only compare it once the entry's store is known to be a live store.
+        const auto cache_stamp = [](const VariableStore *store) { return store->serial(); };
         std::size_t pc = package.code().at(static_cast<std::size_t>(code)).entry_offset;
         std::size_t instruction_index = 0;
         if (!streamed) {
@@ -5307,8 +5375,9 @@ struct GameSession::Impl {
                     const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
                     if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
                         auto &cached = scratch.variable_cache[id & 255U];
-                        if (cached.symbol == id && cached.value && cache_entry_valid(cached)) {
-                            if (encoded_scope == -7 && cached.store == &locals) {
+                        if (cached.symbol == id && cached.value) {
+                            if (encoded_scope == -7 && cached.store == &locals &&
+                                cached.generation == locals.serial()) {
                                 if (writing) {
                                     *cached.value = value;
                                     return value;
@@ -5316,7 +5385,8 @@ struct GameSession::Impl {
                                 return *cached.value;
                             }
                             if (!struct_self && self && (encoded_scope == -1 || encoded_scope == -6)) {
-                                if (cached.store == &self->vars && cached.engine_size == engine.size()) {
+                                if (cached.store == &self->vars && cached.generation == self->vars.serial() &&
+                                    cached.engine_size == engine.size()) {
                                     if (writing) {
                                         *cached.value = value;
                                         note_instance_geometry_write(&self->vars, linked.variables[id].name);
@@ -5324,7 +5394,7 @@ struct GameSession::Impl {
                                     }
                                     return *cached.value;
                                 }
-                                if (cached.store == &engine) {
+                                if (cached.store == &engine && cached.generation == engine.serial()) {
                                     if (writing) {
                                         *cached.value = value;
                                         return value;
@@ -5524,11 +5594,11 @@ struct GameSession::Impl {
                             return element ? *element : Value{std::int32_t{0}};
                         }
                         const bool cacheable =
-                            !multi_target && !explicit_struct && name != "depth" && name != "layer" &&
+                            !multi_target && name != "depth" && name != "layer" &&
                             (store != &engine || (name != "event_type" && name != "event_number"));
                         auto &cached = scratch.variable_cache[id % scratch.variable_cache.size()];
                         const bool cache_hit = cacheable && cached.symbol == id && cached.store == store &&
-                                               cached.value && cache_entry_valid(cached);
+                                               cached.value && cached.generation == store->serial();
                         if (writing) {
                             Value *destination_pointer = nullptr;
                             if (cache_hit) {
@@ -14485,7 +14555,7 @@ struct GameSession::Impl {
             return std::move(*handled);
         auto dispatch_builtins_11 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
             const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
-            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; default: break; } // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; default: break; } // gen-jump
             if (name == "keyboard_check" || name == "keyboard_check_direct" ||
                 name == "keyboard_check_pressed" || name == "keyboard_check_released") {
                 const auto key = static_cast<int>(n(0));
@@ -14503,9 +14573,27 @@ struct GameSession::Impl {
             jump_1: // gen-jump
             if (name == "mouse_check_button" || name == "mouse_check_button_pressed" ||
                 name == "mouse_check_button_released" || name == "device_mouse_check_button" ||
-                name == "device_mouse_check_button_pressed" || name == "device_mouse_check_button_released")
-                return false;
+                name == "device_mouse_check_button_pressed" || name == "device_mouse_check_button_released") {
+                const bool device = name.starts_with("device_");
+                if (device && n(0) != 0)
+                    return false;
+                const int button = static_cast<int>(n(device ? 1 : 0));
+                const bool pressed_check = name.ends_with("_pressed"), released_check = name.ends_with("_released");
+                const unsigned state = pressed_check ? mouse_pressed : released_check ? mouse_released : mouse_buttons;
+                if (button == 0) // mb_none
+                    return !pressed_check && !released_check && mouse_buttons == 0;
+                return (state & mouse_button_bits(button)) != 0;
+            }
             jump_2: // gen-jump
+            if (name == "mouse_wheel_up" || name == "mouse_wheel_down")
+                return name == "mouse_wheel_up" ? mouse_wheel > 0 : mouse_wheel < 0;
+            jump_3: // gen-jump
+            if (name == "device_mouse_x" || name == "device_mouse_y")
+                return engine.at(name == "device_mouse_x" ? "mouse_x" : "mouse_y");
+            jump_4: // gen-jump
+            if (name == "device_mouse_x_to_gui" || name == "device_mouse_y_to_gui")
+                return name == "device_mouse_x_to_gui" ? mouse_window_x : mouse_window_y;
+            jump_5: // gen-jump
             if (name == "keyboard_key_press" || name == "keyboard_key_release") {
                 const auto key = static_cast<int>(n(0));
                 if (key >= 0 && key < 256) {
@@ -14514,28 +14602,28 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
-            jump_3: // gen-jump
+            jump_6: // gen-jump
             if (name == "gamepad_is_supported")
                 return true;
-            jump_4: // gen-jump
+            jump_7: // gen-jump
             if (name == "gamepad_get_device_count")
                 return std::int32_t{gamepad.connected ? 1 : 0};
-            jump_5: // gen-jump
+            jump_8: // gen-jump
             if (name == "gamepad_axis_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{4} : std::int32_t{0};
-            jump_6: // gen-jump
+            jump_9: // gen-jump
             if (name == "gamepad_button_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{16} : std::int32_t{0};
-            jump_7: // gen-jump
+            jump_10: // gen-jump
             if (name == "gamepad_set_axis_deadzone") {
                 if (n(0) == 0)
                     gamepad_axis_deadzone = std::clamp(n(1), 0.0, 1.0);
                 return std::monostate{};
             }
-            jump_8: // gen-jump
+            jump_11: // gen-jump
             if (name == "gamepad_get_axis_deadzone")
                 return n(0) == 0 ? gamepad_axis_deadzone : 0.0;
-            jump_9: // gen-jump
+            jump_12: // gen-jump
             if (name == "gamepad_get_description") {
                 if (!gamepad.connected || n(0) != 0)
                     return std::string();
@@ -14547,16 +14635,16 @@ struct GameSession::Impl {
                 return std::string("Xbox 360 Controller (XInput STANDARD GAMEPAD)");
 #endif
             }
-            jump_10: // gen-jump
+            jump_13: // gen-jump
             if (name == "gamepad_set_button_threshold" || name == "gamepad_get_button_threshold") {
                 if (name == "gamepad_set_button_threshold")
                     return std::monostate{};
                 return 0.5;
             }
-            jump_11: // gen-jump
+            jump_14: // gen-jump
             if (name == "gamepad_hat_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{1} : std::int32_t{0};
-            jump_12: // gen-jump
+            jump_15: // gen-jump
             if (name == "gamepad_hat_value") {
                 if (!gamepad.connected || n(0) != 0 || n(1) != 0)
                     return std::int32_t{0};
@@ -14567,22 +14655,22 @@ struct GameSession::Impl {
                 if (gamepad.buttons[14]) mask |= 8;
                 return mask;
             }
-            jump_13: // gen-jump
+            jump_16: // gen-jump
             if (name == "gamepad_set_vibration" || name == "gamepad_set_colour" || name == "gamepad_set_color")
                 return std::monostate{};
-            jump_14: // gen-jump
+            jump_17: // gen-jump
             if (name == "gamepad_get_guid")
                 return std::string{"none"};
-            jump_15: // gen-jump
+            jump_18: // gen-jump
             if (name == "gamepad_test_mapping")
                 return gamepad.connected && n(0) == 0;
-            jump_16: // gen-jump
+            jump_19: // gen-jump
             if (name == "gamepad_is_connected")
                 return gamepad.connected && n(0) == 0;
-            jump_17: // gen-jump
+            jump_20: // gen-jump
             if (name == "joystick_exists")
                 return false;
-            jump_18: // gen-jump
+            jump_21: // gen-jump
             if (name == "gamepad_button_check" || name == "gamepad_button_check_pressed" ||
                 name == "gamepad_button_check_released") {
                 const int button = static_cast<int>(n(1)) - 32769;
@@ -14592,7 +14680,7 @@ struct GameSession::Impl {
                        : name == "gamepad_button_check_released" ? gamepad_released[button]
                                                                  : gamepad.buttons[button];
             }
-            jump_19: // gen-jump
+            jump_22: // gen-jump
             if (name == "gamepad_button_value") {
                 if (args.size() < 2)
                     return 0.0;
@@ -14602,7 +14690,7 @@ struct GameSession::Impl {
                            ? (gamepad.buttons[static_cast<std::size_t>(button)] ? 1.0 : 0.0)
                            : 0.0;
             }
-            jump_20: // gen-jump
+            jump_23: // gen-jump
             if (name == "gamepad_axis_value") {
                 const int axis = static_cast<int>(n(1)) - 32785;
                 if (!gamepad.connected || n(0) != 0 || axis < 0 || axis >= 4)
@@ -14614,50 +14702,50 @@ struct GameSession::Impl {
                 return std::copysign((magnitude - gamepad_axis_deadzone) / (1.0 - gamepad_axis_deadzone),
                                      value);
             }
-            jump_21: // gen-jump
+            jump_24: // gen-jump
             if (name == "joystick_check_button" || name == "joystick_buttons" || name == "joystick_has_pov")
                 return false;
-            jump_22: // gen-jump
+            jump_25: // gen-jump
             if (name == "joystick_pov" || name == "joystick_direction" || name == "joystick_xpos" ||
                 name == "joystick_ypos")
                 return 0.0;
-            jump_23: // gen-jump
+            jump_26: // gen-jump
             if (name == "vertex_format_begin") {
                 vertex_format_building = true;
                 vertex_format_attributes.clear();
                 return std::monostate{};
             }
-            jump_24: // gen-jump
+            jump_27: // gen-jump
             if (name == "vertex_format_add_position") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(1);
                 return std::monostate{};
             }
-            jump_25: // gen-jump
+            jump_28: // gen-jump
             if (name == "vertex_format_add_position_3d") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(2);
                 return std::monostate{};
             }
-            jump_26: // gen-jump
+            jump_29: // gen-jump
             if (name == "vertex_format_add_normal") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(3);
                 return std::monostate{};
             }
-            jump_27: // gen-jump
+            jump_30: // gen-jump
             if (name == "vertex_format_add_colour" || name == "vertex_format_add_color") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(4);
                 return std::monostate{};
             }
-            jump_28: // gen-jump
+            jump_31: // gen-jump
             if (name == "vertex_format_add_textcoord" || name == "vertex_format_add_texcoord") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(5);
                 return std::monostate{};
             }
-            jump_29: // gen-jump
+            jump_32: // gen-jump
             if (name == "vertex_format_end") {
                 vertex_format_building = false;
                 const int format = next_vertex_format++;
@@ -14665,13 +14753,13 @@ struct GameSession::Impl {
                 vertex_format_attributes.clear();
                 return std::int32_t{format};
             }
-            jump_30: // gen-jump
+            jump_33: // gen-jump
             if (name == "vertex_create_buffer") {
                 const int buffer = next_vertex_buffer++;
                 vertex_buffers.try_emplace(buffer);
                 return std::int32_t{buffer};
             }
-            jump_31: // gen-jump
+            jump_34: // gen-jump
             if (name == "vertex_begin") {
                 const int buffer_id = number(args[0]), format_id = number(args[1]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -14692,7 +14780,7 @@ struct GameSession::Impl {
                 active_vertex_buffer = buffer_id;
                 return std::monostate{};
             }
-            jump_32: // gen-jump
+            jump_35: // gen-jump
             if (name == "vertex_position" || name == "vertex_position_3d" || name == "vertex_normal" ||
                 name == "vertex_colour" || name == "vertex_color" || name == "vertex_texcoord") {
                 const int buffer_id = number(args[0]);
@@ -14727,7 +14815,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
-            jump_33: // gen-jump
+            jump_36: // gen-jump
             if (name == "vertex_end") {
                 const int buffer_id = args.empty() ? active_vertex_buffer : number(args[0]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -14737,7 +14825,7 @@ struct GameSession::Impl {
                     active_vertex_buffer = -1;
                 return std::monostate{};
             }
-            jump_34: // gen-jump
+            jump_37: // gen-jump
             if (name == "vertex_delete_buffer") {
                 const int buffer_id = number(args[0]);
                 vertex_buffers.erase(buffer_id);
@@ -14745,7 +14833,7 @@ struct GameSession::Impl {
                     active_vertex_buffer = -1;
                 return std::monostate{};
             }
-            jump_35: // gen-jump
+            jump_38: // gen-jump
             if (name == "vertex_submit" || name == "vertex_submit_ext") {
                 const int buffer_id = number(args[0]), primitive = number(args[1]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -14774,7 +14862,7 @@ struct GameSession::Impl {
             return std::move(*handled);
         auto dispatch_builtins_12 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
             const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
-            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; default: break; } // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; case 70: goto jump_70; case 71: goto jump_71; default: break; } // gen-jump
             if (name == "switch_accounts_is_user_open")
                 return false;
             jump_1: // gen-jump
@@ -14978,108 +15066,115 @@ struct GameSession::Impl {
             if (name == "window_get_height")
                 return engine.contains("window_height") ? engine.at("window_height")
                                                         : Value{static_cast<double>(render_height)};
+            // The window and the room view share one coordinate space here.
             jump_45: // gen-jump
+            if (name == "window_mouse_get_x")
+                return mouse_window_x;
+            jump_46: // gen-jump
+            if (name == "window_mouse_get_y")
+                return mouse_window_y;
+            jump_47: // gen-jump
             if (name == "window_get_x")
                 return engine.contains("window_x") ? engine.at("window_x") : Value{0.0};
-            jump_46: // gen-jump
+            jump_48: // gen-jump
             if (name == "window_get_y")
                 return engine.contains("window_y") ? engine.at("window_y") : Value{0.0};
-            jump_47: // gen-jump
+            jump_49: // gen-jump
             if (name == "window_get_fullscreen")
                 return engine.contains("window_fullscreen") &&
                        value_number(engine.at("window_fullscreen")) != 0;
-            jump_48: // gen-jump
+            jump_50: // gen-jump
             if (name == "window_enable_borderless_fullscreen") {
                 engine["window_borderless_fullscreen"] = n(0) != 0;
                 return std::monostate{};
             }
-            jump_49: // gen-jump
+            jump_51: // gen-jump
             if (name == "window_get_borderless_fullscreen")
                 return engine.contains("window_borderless_fullscreen") &&
                        value_number(engine.at("window_borderless_fullscreen")) != 0;
-            jump_50: // gen-jump
+            jump_52: // gen-jump
             if (name == "window_set_position") {
                 engine["window_x"] = n(0);
                 engine["window_y"] = n(1);
                 return std::monostate{};
             }
-            jump_51: // gen-jump
+            jump_53: // gen-jump
             if (name == "window_center") {
                 engine["window_x"] = 0.0;
                 engine["window_y"] = 0.0;
                 return std::monostate{};
             }
-            jump_52: // gen-jump
+            jump_54: // gen-jump
             if (name == "window_set_fullscreen") {
                 engine["window_fullscreen"] = n(0) != 0;
                 return std::monostate{};
             }
-            jump_53: // gen-jump
+            jump_55: // gen-jump
             if (name == "os_is_paused")
                 return false;
-            jump_54: // gen-jump
+            jump_56: // gen-jump
             if (name == "get_timer")
                 return static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                std::chrono::steady_clock::now() - start_time)
                                                .count());
-            jump_55: // gen-jump
+            jump_57: // gen-jump
             if (name == "get_string")
                 return args.size() > 1 ? Value{text(1)} : Value{std::string{}};
-            jump_56: // gen-jump
+            jump_58: // gen-jump
             if (name == "get_integer")
                 return args.size() > 1 ? Value{n(1)} : Value{0.0};
-            jump_57: // gen-jump
+            jump_59: // gen-jump
             if (name == "show_question")
                 return false;
-            jump_58: // gen-jump
+            jump_60: // gen-jump
             if (name == "get_string_async")
                 return std::int32_t{next_async_request++};
-            jump_59: // gen-jump
+            jump_61: // gen-jump
             if (name == "extension_stubfunc_real")
                 return 0.0;
-            jump_60: // gen-jump
+            jump_62: // gen-jump
             if (name == "shader_replace_simple_init_raw")
                 return shoujo_shader >= 0 && !this->canvas.gpu_target();
-            jump_61: // gen-jump
+            jump_63: // gen-jump
             if (name == "shader_replace_simple_raw")
                 return args.empty() ? Value{std::int32_t{-1}} : args[0];
-            jump_62: // gen-jump
+            jump_64: // gen-jump
             if (name == "shader_replace_simple_sync") {
                 active_shader = args.empty() ? -1 : number(args[0]);
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
-            jump_63: // gen-jump
+            jump_65: // gen-jump
             if (name == "shaders_are_supported")
 #if REGML_WII || REGML_DSI
                 return !this->canvas.gpu_target() && shoujo_shader >= 0;
 #else
                 return this->canvas.gpu_target() || shoujo_shader >= 0;
 #endif
-            jump_64: // gen-jump
+            jump_66: // gen-jump
             if (name == "shader_is_compiled")
                 return shader_is_supported(static_cast<int>(n(0)));
-            jump_65: // gen-jump
+            jump_67: // gen-jump
             if (name == "shader_get_uniform" || name == "shader_get_sampler_index")
                 return std::int32_t{shader_uniform_handle(static_cast<int>(n(0)), text(1),
                                                           name == "shader_get_sampler_index")};
-            jump_66: // gen-jump
+            jump_68: // gen-jump
             if (name == "shader_current")
                 return std::int32_t{active_shader};
-            jump_67: // gen-jump
+            jump_69: // gen-jump
             if (name == "shader_set") {
                 active_shader = static_cast<int>(n(0));
                 shoujo_texture_failed.fill(false);
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
-            jump_68: // gen-jump
+            jump_70: // gen-jump
             if (name == "shader_reset") {
                 active_shader = -1;
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
-            jump_69: // gen-jump
+            jump_71: // gen-jump
             if (name.starts_with("shader_set_uniform_")) {
                 set_shader_uniform_values(args);
 #if REGML_WII || REGML_DSI
@@ -15298,6 +15393,7 @@ struct GameSession::Impl {
                     active_key = static_cast<std::int32_t>(k);
             }
             engine["keyboard_key"] = active_key;
+            update_mouse_state();
             for (std::size_t k = 0; k < gamepad.buttons.size(); ++k) {
                 gamepad.pressed[k] = gamepad.pressed[k] || (gamepad.buttons[k] && !gamepad_previous[k]);
                 gamepad_released[k] = !gamepad.buttons[k] && gamepad_previous[k];
@@ -15469,6 +15565,8 @@ struct GameSession::Impl {
                                 event(i, 9, static_cast<int>(k));
                         }
                     }
+                    if (i->alive && objects[static_cast<std::size_t>(i->object)].has_mouse_events)
+                        mouse_events(i);
                 }
             // fire once after the whole sprite leaves the room
             const double room_width = value_number(engine.at("room_width")),
@@ -16355,6 +16453,12 @@ GameSession::GameSession(const std::filesystem::path &path,
 GameSession::~GameSession() = default;
 void GameSession::set_gamepad_state(const GamepadState &state) {
     impl_->gamepad = state;
+}
+void GameSession::set_mouse_state(double window_x, double window_y, unsigned buttons, int wheel) {
+    impl_->mouse_window_x = window_x;
+    impl_->mouse_window_y = window_y;
+    impl_->mouse_buttons = buttons & 7U;
+    impl_->mouse_wheel = wheel;
 }
 void GameSession::tick(const KeyboardState &h, const KeyboardState &p) {
     impl_->tick(h, p);

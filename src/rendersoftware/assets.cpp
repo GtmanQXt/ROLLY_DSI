@@ -119,18 +119,31 @@ DecodedQoi decode_qoi(std::span<const std::uint8_t> bytes, bool compressed, std:
         if (bytes.size() < 12 || std::memcmp(bytes.data(), "2zoq", 4) != 0)
             throw Error(ErrorKind::malformed, "invalid BZ2-QOI texture header", offset);
 #if REGML_HAS_BZIP2
-        const auto payload_size = static_cast<std::size_t>(read_le32(bytes.data() + 8));
+        // GameMaker 2022.5+ stores the decompressed size after width/height; older
+        // runtimes start the bzip2 stream ("BZh") right after the 8-byte header.
+        const bool sized_header = std::memcmp(bytes.data() + 8, "BZh", 3) != 0;
+        const std::size_t header_size = sized_header ? 12 : 8;
+        std::size_t payload_size = 0;
+        if (sized_header) {
+            payload_size = static_cast<std::size_t>(read_le32(bytes.data() + 8));
+        } else {
+            // Worst case QOI: 14-byte header, 5 bytes per pixel, 8-byte end marker.
+            const std::size_t width = static_cast<std::size_t>(bytes[4]) | (static_cast<std::size_t>(bytes[5]) << 8);
+            const std::size_t height = static_cast<std::size_t>(bytes[6]) | (static_cast<std::size_t>(bytes[7]) << 8);
+            payload_size = 14 + width * height * 5 + 8;
+        }
         if (payload_size > 64ULL * 1024 * 1024 || payload_size > std::numeric_limits<unsigned int>::max() ||
-            bytes.size() - 12 > std::numeric_limits<unsigned int>::max())
+            bytes.size() - header_size > std::numeric_limits<unsigned int>::max())
             throw Error(ErrorKind::unsupported, "BZ2-QOI texture exceeds decode limit", offset);
         decoded.resize(payload_size);
         unsigned int decoded_size = static_cast<unsigned int>(decoded.size());
         const auto status = BZ2_bzBuffToBuffDecompress(
             reinterpret_cast<char *>(decoded.data()), &decoded_size,
-            reinterpret_cast<char *>(const_cast<std::uint8_t *>(bytes.data() + 12)),
-            static_cast<unsigned int>(bytes.size() - 12), 0, 0);
-        if (status != BZ_OK || decoded_size != decoded.size())
+            reinterpret_cast<char *>(const_cast<std::uint8_t *>(bytes.data() + header_size)),
+            static_cast<unsigned int>(bytes.size() - header_size), 0, 0);
+        if (status != BZ_OK || (sized_header && decoded_size != decoded.size()))
             throw Error(ErrorKind::malformed, "BZ2-QOI texture decompression failed", offset);
+        decoded.resize(decoded_size);
         bytes = decoded;
 #else
         throw Error(ErrorKind::unsupported, "BZ2-QOI textures require BZip2 support", offset);

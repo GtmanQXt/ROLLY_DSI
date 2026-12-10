@@ -348,35 +348,33 @@ class VariableStore : public std::unordered_map<std::string_view, Value, Variabl
         return found == keys.end() ? *keys.emplace(key).first : *found;
     }
 
-    // Bumped whenever any non-scoped store drops or moves its nodes, so the
-    // VM may keep Value pointers into stores across script calls and still
-    // notice when one of them could dangle.
-    static inline std::uint32_t epoch_ = 1;
-    bool scoped_ = false;
-    void touch() noexcept {
-        if (!scoped_)
-            ++epoch_;
-    }
+    // Every store has a serial number that changes whenever it drops or gives
+    // away nodes (clear, erase, assignment, move, swap). The VM caches Value
+    // pointers into stores together with the serial, so a cached pointer is
+    // only used while the store still holds that node. A new store at a reused
+    // address gets a fresh serial too.
+    static inline std::uint32_t next_serial_ = 0;
+    std::uint32_t serial_ = ++next_serial_;
+    void touch() noexcept { serial_ = ++next_serial_; }
 
   public:
     using Base::Base;
     VariableStore() = default;
-    VariableStore(const VariableStore &) = default;
-    VariableStore(VariableStore &&other) noexcept : Base(std::move(static_cast<Base &>(other))) { ++epoch_; }
+    VariableStore(const VariableStore &other) : Base(other) {}
+    VariableStore(VariableStore &&other) noexcept : Base(std::move(static_cast<Base &>(other))) { other.touch(); }
     VariableStore &operator=(const VariableStore &other) {
         touch();
         Base::operator=(other);
         return *this;
     }
     VariableStore &operator=(VariableStore &&other) noexcept {
-        ++epoch_;
+        touch();
+        other.touch();
         Base::operator=(std::move(static_cast<Base &>(other)));
         return *this;
     }
-    ~VariableStore() { touch(); }
-    [[nodiscard]] static std::uint32_t epoch() noexcept { return epoch_; }
-    // Scoped stores (per-call locals) are tracked by the VM itself.
-    void set_scoped(bool scoped) noexcept { scoped_ = scoped; }
+    ~VariableStore() = default;
+    [[nodiscard]] std::uint32_t serial() const noexcept { return serial_; }
     void clear() noexcept {
         touch();
         Base::clear();
@@ -398,7 +396,8 @@ class VariableStore : public std::unordered_map<std::string_view, Value, Variabl
         return Base::erase(first, last);
     }
     void swap(VariableStore &other) noexcept {
-        ++epoch_;
+        touch();
+        other.touch();
         Base::swap(other);
     }
 

@@ -173,6 +173,19 @@ void DsiVideoWindow::tick_game(GameSession &session,
     target_fps_ = std::max(1.0, session.speed());
     session.canvas().gpu_target(true);
     session.set_gamepad_state(take_gamepad());
+    // The touch screen is the mouse: the bottom screen maps 1:1 onto the game
+    // picture on the top screen. Without touch the pointer stays where it was.
+    if ((keysHeld() & KEY_TOUCH) != 0u) {
+        touchPosition touch;
+        touchRead(&touch);
+        const auto &canvas = session.canvas();
+        touch_x_ = touch.px * static_cast<double>(canvas.logical_width()) / 256.0;
+        touch_y_ = touch.py * static_cast<double>(canvas.logical_height()) / 192.0;
+        touching_ = true;
+    } else {
+        touching_ = false;
+    }
+    session.set_mouse_state(touch_x_, touch_y_, touching_ ? 1U : 0U);
     const auto pressed = take_pressed();
     session.tick(replay ? *replay : held_,
                  replay ? (replay_pressed ? *replay_pressed : KeyboardState{}) : pressed);

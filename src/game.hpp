@@ -63,6 +63,8 @@ class GameSession {
     ~GameSession();
     void tick(const KeyboardState &held, const KeyboardState &pressed);
     void set_gamepad_state(const GamepadState &state);
+    // Window pixel position and button bits (1 = left, 2 = right, 4 = middle).
+    void set_mouse_state(double window_x, double window_y, unsigned buttons, int wheel = 0);
     void profile_tick(bool enabled) noexcept;
     TickProfile take_tick_profile() noexcept;
     void text_input(std::string_view text);
