@@ -103,6 +103,10 @@ bool is_code(std::uint32_t addr) {
 
 } // namespace
 
+std::uint32_t dsi_free_heap_bytes() {
+    return free_heap_bytes();
+}
+
 void dsi_install_crash_handler() {
     setExceptionHandler(crash_handler);
 }

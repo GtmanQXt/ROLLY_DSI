@@ -16,7 +16,7 @@ extern "C" char __text_end[];
 namespace regml {
 namespace {
 
-constexpr std::uint32_t kBucketShift = 2; // 4 bytes per bucket
+constexpr std::uint32_t kBucketShift = 4; // 16 bytes per bucket: ~230 KB of RAM for the histogram
 constexpr std::uint32_t kItcmBase = 0x01FF8000u;
 constexpr std::uint32_t kItcmSize = 0x8000u;
 
@@ -180,7 +180,7 @@ void dsi_profiler_report_and_reset() {
     const volatile std::uint32_t *count_ptr = &g_symbols.count;
     const std::uint32_t sym_count = *count_ptr;
     if (sym_count != 0 && sym_count <= kSymCapacity) {
-        // Per function: sum every 4-byte bucket into the function that contains it.
+        // Per function: sum every 16-byte bucket into the function that contains it.
         auto *per_func = static_cast<std::uint32_t *>(std::calloc(sym_count, sizeof(std::uint32_t)));
         if (per_func) {
             auto add = [&](std::uint32_t addr, std::uint32_t count) {
@@ -225,7 +225,7 @@ void dsi_profiler_report_and_reset() {
     }
     if (!printed) {
         // 64-byte blocks: one function usually spans a few, so the top list names distinct hot spots.
-        constexpr std::uint32_t kBlock = 16;
+        constexpr std::uint32_t kBlock = 4;
         for (std::uint32_t i = 0; i < g_text_buckets; i += kBlock) {
             std::uint32_t sum = 0;
             for (std::uint32_t j = i; j < i + kBlock && j < g_text_buckets; ++j) {

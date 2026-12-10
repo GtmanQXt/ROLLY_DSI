@@ -30,6 +30,11 @@
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
 #include <nds.h>
+#if REGML_BLOCKSDS
+namespace regml {
+std::uint32_t dsi_free_heap_bytes();
+}
+#endif
 #endif
 #include <algorithm>
 #include <atomic>
@@ -117,13 +122,21 @@ template <class Factory> auto load_stage(std::string_view name, Factory factory)
 #if REGML_WIIU
     wiiu_load_trace(std::string("begin:") + std::string(name));
 #endif
-#if REGML_DSI
+#if REGML_DSI && REGML_BLOCKSDS
+    std::printf("Stage: %.*s (%luK libres)\n", static_cast<int>(name.size()), name.data(),
+                static_cast<unsigned long>(dsi_free_heap_bytes() / 1024u));
+    std::fflush(stdout);
+#elif REGML_DSI
     std::printf("Stage: %.*s\n", static_cast<int>(name.size()), name.data());
     std::fflush(stdout);
 #endif
     try {
         return factory();
     } catch (const std::bad_alloc &) {
+#if REGML_DSI && REGML_BLOCKSDS
+        std::printf("OOM en %.*s (%luK libres)\n", static_cast<int>(name.size()), name.data(),
+                    static_cast<unsigned long>(dsi_free_heap_bytes() / 1024u));
+#endif
 #if REGML_WII
         report_wii_memory(name);
 #endif
