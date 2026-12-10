@@ -773,14 +773,1125 @@ struct GameSession::Impl {
     std::unordered_map<std::string_view, std::uint8_t, VariableStoreHash, std::equal_to<>>
         builtin_dispatch_groups;
     std::vector<std::uint8_t> variable_symbol_flags;
+    // BEGIN GENERATED BUILTIN JUMPS (tools/gen_builtin_jumps.py)
+    struct BuiltinJump {
+        std::string_view name;
+        std::uint8_t group;
+        std::uint16_t label;
+    };
+    static constexpr BuiltinJump builtin_jumps[] = {
+        {"@@GML_HasOwnProperty@@", 0, 4},
+        {"@@GetInstance@@", 0, 9},
+        {"@@NewGMLArray@@", 0, 3},
+        {"@@NewGMLObject@@", 0, 6},
+        {"@@NullObject@@", 0, 1},
+        {"@@Other@@", 0, 8},
+        {"@@finish_catch@@", 0, 2},
+        {"@@try_hook@@", 0, 2},
+        {"@@try_unhook@@", 0, 2},
+        {"Desktop", 0, 42},
+        {"Linux", 0, 42},
+        {"US", 0, 38},
+        {"Unknown", 0, 42},
+        {"Windows", 0, 42},
+        {"__argument_relative", 8, 7},
+        {"__argument_relative", 10, 28},
+        {"_ext", 5, 7},
+        {"abs", 12, 10},
+        {"action_create_object", 10, 28},
+        {"action_kill_object", 10, 14},
+        {"action_move", 8, 6},
+        {"action_move_point", 8, 7},
+        {"action_move_to", 10, 4},
+        {"action_previous_room", 10, 23},
+        {"action_set_alarm", 8, 9},
+        {"action_set_friction", 8, 10},
+        {"action_set_gravity", 8, 11},
+        {"action_set_hspeed", 8, 12},
+        {"action_set_motion", 8, 8},
+        {"action_set_relative", 8, 13},
+        {"action_set_vspeed", 8, 12},
+        {"alarm_set", 10, 9},
+        {"angle_difference", 12, 28},
+        {"animcurve_channel_evaluate", 4, 13},
+        {"animcurve_get", 4, 12},
+        {"animcurve_get_channel", 4, 12},
+        {"animcurve_get_channel_index", 4, 12},
+        {"application_get_position", 0, 34},
+        {"application_surface_draw_enable", 12, 69},
+        {"application_surface_enable", 12, 69},
+        {"arccos", 12, 24},
+        {"arcsin", 12, 23},
+        {"arctan2", 9, 16},
+        {"array_copy", 1, 20},
+        {"array_create", 1, 10},
+        {"array_delete", 1, 19},
+        {"array_get", 1, 14},
+        {"array_height_2d", 1, 12},
+        {"array_insert", 1, 18},
+        {"array_length", 1, 11},
+        {"array_length_1d", 1, 11},
+        {"array_length_2d", 1, 13},
+        {"array_pop", 1, 17},
+        {"array_push", 1, 16},
+        {"array_resize", 1, 18},
+        {"array_set", 1, 15},
+        {"array_sort", 1, 18},
+        {"asset_get_index", 0, 52},
+        {"asset_get_tags", 0, 53},
+        {"async_load", 3, 25},
+        {"audio_", 4, 34},
+        {"audio_channel_num", 4, 31},
+        {"audio_create_stream", 4, 34},
+        {"audio_destroy_stream", 0, 7},
+        {"audio_emitter_create", 4, 17},
+        {"audio_emitter_exists", 4, 18},
+        {"audio_emitter_falloff", 4, 22},
+        {"audio_emitter_free", 4, 19},
+        {"audio_emitter_gain", 4, 22},
+        {"audio_emitter_get_gain", 4, 22},
+        {"audio_emitter_get_pitch", 4, 22},
+        {"audio_emitter_get_vx", 4, 22},
+        {"audio_emitter_get_vy", 4, 22},
+        {"audio_emitter_get_vz", 4, 22},
+        {"audio_emitter_get_x", 4, 22},
+        {"audio_emitter_get_y", 4, 22},
+        {"audio_emitter_get_z", 4, 22},
+        {"audio_emitter_pitch", 4, 22},
+        {"audio_emitter_position", 4, 22},
+        {"audio_emitter_velocity", 4, 22},
+        {"audio_exists", 4, 32},
+        {"audio_falloff_set_model", 4, 16},
+        {"audio_get_name", 4, 33},
+        {"audio_get_recorder_count", 4, 8},
+        {"audio_get_recorder_info", 4, 9},
+        {"audio_group_get_gain", 4, 30},
+        {"audio_group_is_loaded", 4, 28},
+        {"audio_group_load", 4, 27},
+        {"audio_group_set_gain", 4, 29},
+        {"audio_is_paused", 4, 34},
+        {"audio_is_playing", 4, 34},
+        {"audio_listener_orientation", 4, 21},
+        {"audio_listener_position", 4, 20},
+        {"audio_master_gain", 4, 26},
+        {"audio_pause_all", 4, 34},
+        {"audio_pause_sound", 4, 34},
+        {"audio_play_sound", 4, 34},
+        {"audio_play_sound_at", 4, 24},
+        {"audio_play_sound_on", 4, 23},
+        {"audio_resume_all", 4, 34},
+        {"audio_resume_sound", 4, 34},
+        {"audio_set_master_gain", 4, 25},
+        {"audio_sound_gain", 4, 34},
+        {"audio_sound_get_gain", 4, 34},
+        {"audio_sound_get_pitch", 4, 34},
+        {"audio_sound_get_track_position", 4, 34},
+        {"audio_sound_length", 4, 34},
+        {"audio_sound_pitch", 4, 34},
+        {"audio_sound_set_track_position", 4, 34},
+        {"audio_start_recording", 4, 10},
+        {"audio_stop_all", 4, 34},
+        {"audio_stop_recording", 4, 11},
+        {"audio_stop_sound", 4, 34},
+        {"background_get_height", 6, 59},
+        {"background_get_width", 6, 59},
+        {"buffer_async_group_begin", 3, 24},
+        {"buffer_async_group_end", 3, 24},
+        {"buffer_async_group_option", 3, 24},
+        {"buffer_copy", 3, 5},
+        {"buffer_create", 3, 1},
+        {"buffer_delete", 3, 8},
+        {"buffer_get_size", 3, 3},
+        {"buffer_get_surface", 3, 7},
+        {"buffer_load", 3, 2},
+        {"buffer_load_async", 3, 25},
+        {"buffer_md5", 3, 6},
+        {"buffer_read", 3, 10},
+        {"buffer_save_async", 3, 25},
+        {"buffer_seek", 3, 4},
+        {"buffer_set_surface", 3, 7},
+        {"buffer_write", 3, 9},
+        {"call_cancel", 0, 15},
+        {"call_later", 0, 14},
+        {"camera_apply", 6, 86},
+        {"camera_create", 6, 78},
+        {"camera_create_view", 6, 78},
+        {"camera_destroy", 6, 79},
+        {"camera_get_active", 6, 80},
+        {"camera_get_default", 6, 81},
+        {"camera_get_proj_mat", 6, 85},
+        {"camera_get_view_angle", 6, 89},
+        {"camera_get_view_border_x", 6, 89},
+        {"camera_get_view_border_y", 6, 89},
+        {"camera_get_view_height", 6, 89},
+        {"camera_get_view_mat", 6, 85},
+        {"camera_get_view_speed_x", 6, 89},
+        {"camera_get_view_speed_y", 6, 89},
+        {"camera_get_view_target", 6, 89},
+        {"camera_get_view_width", 6, 89},
+        {"camera_get_view_x", 6, 89},
+        {"camera_get_view_y", 6, 89},
+        {"camera_set_default", 6, 82},
+        {"camera_set_proj_mat", 6, 84},
+        {"camera_set_view_angle", 6, 90},
+        {"camera_set_view_border", 6, 90},
+        {"camera_set_view_mat", 6, 84},
+        {"camera_set_view_pos", 6, 90},
+        {"camera_set_view_size", 6, 90},
+        {"camera_set_view_speed", 6, 90},
+        {"camera_set_view_target", 6, 90},
+        {"ceil", 12, 13},
+        {"channels", 4, 9},
+        {"choose", 12, 33},
+        {"chr", 1, 40},
+        {"clamp", 12, 26},
+        {"clipboard_set_text", 0, 33},
+        {"collision_circle", 9, 33},
+        {"collision_circle_list", 9, 31},
+        {"collision_ellipse", 9, 34},
+        {"collision_line_list", 9, 31},
+        {"collision_point", 8, 1},
+        {"collision_rectangle", 8, 1},
+        {"collision_rectangle_list", 9, 30},
+        {"color_get_blue", 9, 22},
+        {"color_get_green", 9, 22},
+        {"color_get_hue", 9, 23},
+        {"color_get_red", 9, 22},
+        {"color_get_saturation", 9, 23},
+        {"color_get_value", 9, 23},
+        {"colour_get_blue", 9, 22},
+        {"colour_get_green", 9, 22},
+        {"colour_get_red", 9, 22},
+        {"cos", 12, 17},
+        {"crop_height", 6, 50},
+        {"crop_width", 6, 50},
+        {"current_time", 6, 28},
+        {"darctan2", 9, 15},
+        {"data_format", 4, 9},
+        {"date_current_datetime", 0, 35},
+        {"date_get_day", 0, 37},
+        {"date_get_hour", 0, 37},
+        {"date_get_minute", 0, 37},
+        {"date_get_month", 0, 37},
+        {"date_get_second", 0, 37},
+        {"date_get_year", 0, 37},
+        {"date_second_span", 0, 36},
+        {"dcos", 12, 18},
+        {"degtorad", 9, 14},
+        {"depth", 1, 44},
+        {"depth", 6, 13},
+        {"depth", 10, 10},
+        {"device", 0, 42},
+        {"device_mouse_check_button", 11, 1},
+        {"device_mouse_check_button_pressed", 11, 1},
+        {"device_mouse_check_button_released", 11, 1},
+        {"direction", 8, 4},
+        {"direction", 9, 4},
+        {"display_get_gui_height", 12, 42},
+        {"display_get_gui_width", 12, 41},
+        {"display_get_height", 12, 40},
+        {"display_get_width", 12, 39},
+        {"display_set_gui_size", 12, 38},
+        {"distance_to_object", 9, 32},
+        {"distance_to_point", 9, 6},
+        {"dot_product", 9, 9},
+        {"dot_product_3d", 9, 10},
+        {"draw_arrow", 7, 44},
+        {"draw_background", 7, 64},
+        {"draw_background_part_ext", 7, 66},
+        {"draw_background_stretched", 7, 65},
+        {"draw_circle", 7, 33},
+        {"draw_circle_color", 7, 33},
+        {"draw_circle_colour", 7, 33},
+        {"draw_clear", 7, 63},
+        {"draw_clear_alpha", 7, 62},
+        {"draw_ellipse", 7, 36},
+        {"draw_ellipse_color", 7, 36},
+        {"draw_ellipse_colour", 7, 36},
+        {"draw_enable_alphablend", 7, 48},
+        {"draw_get_alpha", 6, 68},
+        {"draw_get_color", 6, 66},
+        {"draw_get_font", 6, 71},
+        {"draw_get_halign", 6, 73},
+        {"draw_get_valign", 6, 94},
+        {"draw_getpixel", 7, 74},
+        {"draw_healthbar", 7, 39},
+        {"draw_line", 7, 34},
+        {"draw_line_color", 7, 34},
+        {"draw_line_colour", 7, 34},
+        {"draw_line_width", 7, 34},
+        {"draw_line_width_color", 7, 34},
+        {"draw_line_width_colour", 7, 34},
+        {"draw_path", 7, 45},
+        {"draw_point", 7, 43},
+        {"draw_point_color", 7, 43},
+        {"draw_point_colour", 7, 43},
+        {"draw_primitive_begin", 7, 40},
+        {"draw_primitive_begin_texture", 7, 40},
+        {"draw_primitive_end", 7, 42},
+        {"draw_rectangle", 7, 31},
+        {"draw_rectangle_color", 7, 38},
+        {"draw_rectangle_colour", 7, 38},
+        {"draw_roundrect", 7, 37},
+        {"draw_roundrect_color", 7, 37},
+        {"draw_roundrect_color_ext", 7, 37},
+        {"draw_roundrect_colour", 7, 37},
+        {"draw_roundrect_colour_ext", 7, 37},
+        {"draw_roundrect_ext", 7, 37},
+        {"draw_self", 7, 73},
+        {"draw_set_alpha", 6, 67},
+        {"draw_set_blend_mode", 7, 58},
+        {"draw_set_blend_mode_ext", 7, 60},
+        {"draw_set_circle_precision", 7, 61},
+        {"draw_set_color", 6, 65},
+        {"draw_set_colour", 6, 65},
+        {"draw_set_font", 6, 70},
+        {"draw_set_halign", 6, 72},
+        {"draw_set_valign", 6, 93},
+        {"draw_sprite", 7, 68},
+        {"draw_sprite_ext", 7, 70},
+        {"draw_sprite_general", 7, 77},
+        {"draw_sprite_part", 7, 75},
+        {"draw_sprite_part_ext", 7, 76},
+        {"draw_sprite_pos", 7, 69},
+        {"draw_sprite_stretched", 7, 71},
+        {"draw_sprite_stretched_ext", 7, 72},
+        {"draw_sprite_tiled", 7, 67},
+        {"draw_sprite_tiled_ext", 7, 67},
+        {"draw_surface", 7, 25},
+        {"draw_surface_ext", 7, 25},
+        {"draw_surface_part_ext", 7, 24},
+        {"draw_surface_stretched", 7, 25},
+        {"draw_surface_tiled", 7, 26},
+        {"draw_surface_tiled_ext", 7, 26},
+        {"draw_text", 6, 95},
+        {"draw_text_color", 6, 96},
+        {"draw_text_colour", 6, 96},
+        {"draw_text_ext", 6, 99},
+        {"draw_text_ext_color", 6, 99},
+        {"draw_text_ext_colour", 6, 99},
+        {"draw_text_ext_transformed", 6, 99},
+        {"draw_text_ext_transformed_color", 6, 99},
+        {"draw_text_ext_transformed_colour", 6, 99},
+        {"draw_text_transformed", 6, 97},
+        {"draw_text_transformed_color", 6, 98},
+        {"draw_tile", 6, 27},
+        {"draw_tilemap", 6, 28},
+        {"draw_triangle", 7, 35},
+        {"draw_triangle_color", 7, 35},
+        {"draw_triangle_colour", 7, 35},
+        {"draw_vertex", 7, 41},
+        {"draw_vertex_color", 7, 41},
+        {"draw_vertex_colour", 7, 41},
+        {"draw_vertex_texture", 7, 41},
+        {"draw_vertex_texture_color", 7, 41},
+        {"draw_vertex_texture_colour", 7, 41},
+        {"ds_exists", 2, 48},
+        {"ds_grid_add", 2, 47},
+        {"ds_grid_clear", 2, 47},
+        {"ds_grid_clear_all", 2, 47},
+        {"ds_grid_create", 2, 22},
+        {"ds_grid_destroy", 2, 44},
+        {"ds_grid_get", 2, 47},
+        {"ds_grid_multiply", 2, 47},
+        {"ds_grid_read", 2, 46},
+        {"ds_grid_resize", 2, 47},
+        {"ds_grid_set", 2, 47},
+        {"ds_grid_write", 2, 45},
+        {"ds_list_add", 2, 23},
+        {"ds_list_clear", 2, 24},
+        {"ds_list_copy", 2, 20},
+        {"ds_list_create", 2, 19},
+        {"ds_list_delete", 2, 25},
+        {"ds_list_destroy", 2, 36},
+        {"ds_list_empty", 2, 33},
+        {"ds_list_find_index", 2, 26},
+        {"ds_list_find_value", 2, 35},
+        {"ds_list_insert", 2, 25},
+        {"ds_list_read", 2, 32},
+        {"ds_list_replace", 2, 25},
+        {"ds_list_set", 2, 25},
+        {"ds_list_shuffle", 2, 27},
+        {"ds_list_size", 2, 34},
+        {"ds_list_sort", 2, 28},
+        {"ds_list_write", 2, 31},
+        {"ds_map_add", 2, 8},
+        {"ds_map_add_list", 2, 9},
+        {"ds_map_clear", 2, 12},
+        {"ds_map_create", 2, 7},
+        {"ds_map_delete", 2, 13},
+        {"ds_map_destroy", 2, 11},
+        {"ds_map_exists", 2, 10},
+        {"ds_map_find_first", 2, 16},
+        {"ds_map_find_next", 2, 16},
+        {"ds_map_find_value", 2, 10},
+        {"ds_map_keys_to_array", 2, 15},
+        {"ds_map_replace", 2, 8},
+        {"ds_map_replace_list", 2, 9},
+        {"ds_map_set", 2, 8},
+        {"ds_map_set_post", 2, 8},
+        {"ds_map_size", 2, 14},
+        {"ds_priority_add", 2, 1},
+        {"ds_priority_clear", 2, 2},
+        {"ds_priority_copy", 2, 4},
+        {"ds_priority_delete_max", 2, 6},
+        {"ds_priority_delete_min", 2, 6},
+        {"ds_priority_destroy", 2, 3},
+        {"ds_priority_empty", 2, 5},
+        {"ds_queue_clear", 2, 41},
+        {"ds_queue_create", 2, 21},
+        {"ds_queue_dequeue", 2, 38},
+        {"ds_queue_destroy", 2, 43},
+        {"ds_queue_empty", 2, 40},
+        {"ds_queue_enqueue", 2, 37},
+        {"ds_queue_head", 2, 38},
+        {"ds_queue_size", 2, 39},
+        {"ds_queue_tail", 2, 38},
+        {"ds_stack_", 2, 38},
+        {"ds_stack_clear", 2, 41},
+        {"ds_stack_create", 2, 21},
+        {"ds_stack_destroy", 2, 42},
+        {"ds_stack_empty", 2, 40},
+        {"ds_stack_pop", 2, 38},
+        {"ds_stack_push", 2, 37},
+        {"ds_stack_size", 2, 39},
+        {"ds_stack_top", 2, 38},
+        {"dsin", 12, 16},
+        {"en", 0, 32},
+        {"en", 12, 2},
+        {"environment_get_variable", 0, 41},
+        {"event_inherited", 10, 1},
+        {"event_perform", 10, 2},
+        {"event_user", 10, 3},
+        {"extension_stubfunc_real", 12, 59},
+        {"external_call", 0, 11},
+        {"external_define", 0, 10},
+        {"file_copy", 3, 20},
+        {"file_delete", 3, 19},
+        {"file_exists", 3, 18},
+        {"file_rename", 3, 21},
+        {"file_text_close", 3, 27},
+        {"file_text_eof", 3, 32},
+        {"file_text_eoln", 3, 33},
+        {"file_text_open_append", 3, 26},
+        {"file_text_open_read", 3, 26},
+        {"file_text_open_write", 3, 26},
+        {"file_text_read_real", 3, 29},
+        {"file_text_read_string", 3, 30},
+        {"file_text_readln", 3, 31},
+        {"file_text_write_real", 3, 28},
+        {"file_text_write_string", 3, 28},
+        {"file_text_writeln", 3, 34},
+        {"floor", 12, 12},
+        {"font_add_sprite_ext", 6, 69},
+        {"frac", 12, 22},
+        {"frames", 6, 50},
+        {"friction", 8, 10},
+        {"game_end", 10, 27},
+        {"game_get_speed", 12, 37},
+        {"game_restart", 10, 26},
+        {"gamepad_axis_count", 11, 5},
+        {"gamepad_axis_value", 11, 20},
+        {"gamepad_button_check", 11, 18},
+        {"gamepad_button_check_pressed", 11, 18},
+        {"gamepad_button_check_released", 11, 18},
+        {"gamepad_button_count", 11, 6},
+        {"gamepad_button_value", 11, 19},
+        {"gamepad_get_axis_deadzone", 11, 8},
+        {"gamepad_get_button_threshold", 11, 10},
+        {"gamepad_get_description", 11, 9},
+        {"gamepad_get_device_count", 11, 4},
+        {"gamepad_get_guid", 11, 14},
+        {"gamepad_hat_count", 11, 11},
+        {"gamepad_hat_value", 11, 12},
+        {"gamepad_is_connected", 11, 16},
+        {"gamepad_is_supported", 11, 3},
+        {"gamepad_set_axis_deadzone", 11, 7},
+        {"gamepad_set_button_threshold", 11, 10},
+        {"gamepad_set_color", 11, 13},
+        {"gamepad_set_colour", 11, 13},
+        {"gamepad_set_vibration", 11, 13},
+        {"gamepad_test_mapping", 11, 15},
+        {"get_integer", 12, 56},
+        {"get_string", 12, 55},
+        {"get_string_async", 12, 58},
+        {"get_timer", 12, 54},
+        {"gif_add_surface", 3, 13},
+        {"gif_open", 3, 12},
+        {"gif_save", 3, 14},
+        {"global", 1, 6},
+        {"gpu_get_alphatestenable", 7, 51},
+        {"gpu_get_alphatestref", 7, 53},
+        {"gpu_get_blendenable", 7, 49},
+        {"gpu_get_blendequation", 7, 56},
+        {"gpu_get_blendequation_sepalpha", 7, 57},
+        {"gpu_get_blendmode", 7, 55},
+        {"gpu_get_blendmode_ext", 7, 54},
+        {"gpu_get_blendmode_ext_sepalpha", 7, 54},
+        {"gpu_get_colorwriteenable", 7, 47},
+        {"gpu_get_colourwriteenable", 7, 47},
+        {"gpu_get_tex_filter", 5, 10},
+        {"gpu_get_tex_filter_ext", 5, 10},
+        {"gpu_get_tex_repeat", 5, 8},
+        {"gpu_get_tex_repeat_ext", 5, 8},
+        {"gpu_get_texfilter", 5, 10},
+        {"gpu_get_texfilter_ext", 5, 10},
+        {"gpu_get_texrepeat", 5, 8},
+        {"gpu_get_texrepeat_ext", 5, 8},
+        {"gpu_set_alphatestenable", 7, 50},
+        {"gpu_set_alphatestref", 7, 52},
+        {"gpu_set_blendenable", 7, 48},
+        {"gpu_set_blendequation", 7, 59},
+        {"gpu_set_blendequation_sepalpha", 7, 59},
+        {"gpu_set_blendmode", 7, 58},
+        {"gpu_set_blendmode_ext", 7, 60},
+        {"gpu_set_blendmode_ext_sepalpha", 7, 60},
+        {"gpu_set_colorwriteenable", 7, 46},
+        {"gpu_set_colourwriteenable", 7, 46},
+        {"gpu_set_cullmode", 7, 61},
+        {"gpu_set_fog", 7, 61},
+        {"gpu_set_tex_filter", 5, 9},
+        {"gpu_set_tex_filter", 7, 61},
+        {"gpu_set_tex_filter_ext", 5, 9},
+        {"gpu_set_tex_repeat", 5, 7},
+        {"gpu_set_tex_repeat_ext", 5, 7},
+        {"gpu_set_texfilter", 5, 9},
+        {"gpu_set_texfilter", 7, 61},
+        {"gpu_set_texfilter_ext", 5, 9},
+        {"gpu_set_texrepeat", 5, 7},
+        {"gpu_set_texrepeat_ext", 5, 7},
+        {"gpu_set_ztestenable", 7, 61},
+        {"gpu_set_zwriteenable", 7, 61},
+        {"gravity", 8, 11},
+        {"gravity_direction", 8, 11},
+        {"green", 9, 22},
+        {"gui_height", 12, 38},
+        {"gui_width", 12, 38},
+        {"h", 6, 50},
+        {"height", 6, 50},
+        {"hspeed", 8, 4},
+        {"hspeed", 9, 4},
+        {"id", 3, 25},
+        {"id", 10, 12},
+        {"image_alpha", 7, 73},
+        {"image_angle", 7, 73},
+        {"image_blend", 7, 73},
+        {"image_index", 7, 67},
+        {"image_index", 10, 13},
+        {"image_speed", 10, 13},
+        {"image_xscale", 7, 73},
+        {"image_yscale", 7, 73},
+        {"index", 4, 9},
+        {"ini_close", 3, 35},
+        {"ini_key_delete", 3, 41},
+        {"ini_key_exists", 3, 39},
+        {"ini_open", 3, 35},
+        {"ini_open_from_string", 3, 35},
+        {"ini_read_real", 3, 36},
+        {"ini_read_string", 3, 36},
+        {"ini_section_delete", 3, 40},
+        {"ini_section_exists", 3, 38},
+        {"ini_write_real", 3, 37},
+        {"ini_write_string", 3, 37},
+        {"instance_activate_all", 10, 16},
+        {"instance_activate_layer", 10, 15},
+        {"instance_activate_object", 10, 17},
+        {"instance_change", 10, 13},
+        {"instance_copy", 10, 12},
+        {"instance_create", 10, 8},
+        {"instance_create_depth", 10, 11},
+        {"instance_create_layer", 10, 10},
+        {"instance_deactivate_all", 10, 16},
+        {"instance_deactivate_layer", 10, 15},
+        {"instance_deactivate_object", 10, 18},
+        {"instance_destroy", 10, 14},
+        {"instance_find", 10, 6},
+        {"instance_id_get", 10, 7},
+        {"instance_nearest", 9, 26},
+        {"instance_number", 10, 5},
+        {"instance_place", 8, 3},
+        {"instance_place_list", 9, 29},
+        {"instance_position", 9, 28},
+        {"irandom", 12, 32},
+        {"irandom_range", 12, 30},
+        {"is_array", 0, 50},
+        {"is_method", 0, 47},
+        {"is_numeric", 1, 28},
+        {"is_real", 1, 21},
+        {"is_string", 0, 49},
+        {"is_struct", 0, 51},
+        {"is_undefined", 0, 48},
+        {"iterations", 4, 5},
+        {"joystick_buttons", 11, 21},
+        {"joystick_check_button", 11, 21},
+        {"joystick_direction", 11, 22},
+        {"joystick_exists", 11, 17},
+        {"joystick_has_pov", 11, 21},
+        {"joystick_pov", 11, 22},
+        {"joystick_xpos", 11, 22},
+        {"joystick_ypos", 11, 22},
+        {"json_decode", 2, 18},
+        {"json_encode", 2, 17},
+        {"keyboard_clear", 8, 5},
+        {"keyboard_key_press", 11, 2},
+        {"keyboard_key_release", 11, 2},
+        {"language", 0, 42},
+        {"layer", 1, 44},
+        {"layer", 6, 13},
+        {"layer", 10, 12},
+        {"layer_background_alpha", 6, 5},
+        {"layer_background_blend", 6, 5},
+        {"layer_background_change", 6, 5},
+        {"layer_background_destroy", 6, 2},
+        {"layer_background_exists", 6, 1},
+        {"layer_background_get_alpha", 6, 4},
+        {"layer_background_get_blend", 6, 4},
+        {"layer_background_get_htiled", 6, 4},
+        {"layer_background_get_id", 6, 3},
+        {"layer_background_get_index", 6, 4},
+        {"layer_background_get_speed", 6, 4},
+        {"layer_background_get_sprite", 6, 4},
+        {"layer_background_get_stretch", 6, 4},
+        {"layer_background_get_visible", 6, 4},
+        {"layer_background_get_vtiled", 6, 4},
+        {"layer_background_get_xscale", 6, 4},
+        {"layer_background_get_yscale", 6, 4},
+        {"layer_background_htiled", 6, 5},
+        {"layer_background_index", 6, 5},
+        {"layer_background_speed", 6, 5},
+        {"layer_background_sprite", 6, 5},
+        {"layer_background_stretch", 6, 5},
+        {"layer_background_visible", 6, 5},
+        {"layer_background_vtiled", 6, 5},
+        {"layer_background_xscale", 6, 5},
+        {"layer_background_yscale", 6, 5},
+        {"layer_create", 6, 24},
+        {"layer_depth", 6, 13},
+        {"layer_destroy", 6, 20},
+        {"layer_element_move", 6, 47},
+        {"layer_exists", 6, 8},
+        {"layer_force_draw_depth", 6, 17},
+        {"layer_get_all", 6, 6},
+        {"layer_get_all_elements", 6, 33},
+        {"layer_get_depth", 6, 12},
+        {"layer_get_element_layer", 6, 36},
+        {"layer_get_element_type", 6, 34},
+        {"layer_get_forced_depth", 6, 19},
+        {"layer_get_hspeed", 6, 16},
+        {"layer_get_id", 6, 7},
+        {"layer_get_id_at_depth", 6, 23},
+        {"layer_get_name", 6, 11},
+        {"layer_get_visible", 6, 10},
+        {"layer_get_vspeed", 6, 16},
+        {"layer_get_x", 6, 16},
+        {"layer_get_y", 6, 16},
+        {"layer_hspeed", 6, 15},
+        {"layer_instance_get_instance", 6, 35},
+        {"layer_is_draw_depth_forced", 6, 18},
+        {"layer_script_begin", 6, 22},
+        {"layer_script_end", 6, 22},
+        {"layer_set_visible", 6, 9},
+        {"layer_shader", 6, 21},
+        {"layer_sprite_alpha", 6, 45},
+        {"layer_sprite_angle", 6, 45},
+        {"layer_sprite_blend", 6, 45},
+        {"layer_sprite_change", 6, 45},
+        {"layer_sprite_create", 6, 46},
+        {"layer_sprite_destroy", 6, 41},
+        {"layer_sprite_exists", 6, 40},
+        {"layer_sprite_get_alpha", 6, 43},
+        {"layer_sprite_get_angle", 6, 43},
+        {"layer_sprite_get_blend", 6, 43},
+        {"layer_sprite_get_id", 6, 39},
+        {"layer_sprite_get_index", 6, 43},
+        {"layer_sprite_get_speed", 6, 43},
+        {"layer_sprite_get_sprite", 6, 44},
+        {"layer_sprite_get_x", 6, 42},
+        {"layer_sprite_get_xscale", 6, 43},
+        {"layer_sprite_get_y", 6, 42},
+        {"layer_sprite_get_yscale", 6, 43},
+        {"layer_sprite_index", 6, 45},
+        {"layer_sprite_speed", 6, 45},
+        {"layer_sprite_x", 6, 45},
+        {"layer_sprite_xscale", 6, 45},
+        {"layer_sprite_y", 6, 45},
+        {"layer_sprite_yscale", 6, 45},
+        {"layer_tile_alpha", 6, 38},
+        {"layer_tile_get_x", 6, 37},
+        {"layer_tile_get_y", 6, 37},
+        {"layer_tile_visible", 6, 38},
+        {"layer_tile_x", 6, 38},
+        {"layer_tile_y", 6, 38},
+        {"layer_tilemap_exists", 6, 26},
+        {"layer_tilemap_get_id", 6, 25},
+        {"layer_vspeed", 6, 15},
+        {"layer_x", 6, 14},
+        {"layer_y", 6, 14},
+        {"length", 0, 4},
+        {"lengthdir_x", 9, 12},
+        {"lengthdir_y", 9, 13},
+        {"lerp", 12, 27},
+        {"log10", 12, 8},
+        {"log2", 9, 18},
+        {"logn", 12, 9},
+        {"macOS", 0, 42},
+        {"make_color_hsv", 9, 20},
+        {"make_color_rgb", 9, 19},
+        {"make_colour_hsv", 9, 20},
+        {"make_colour_rgb", 9, 19},
+        {"mask_index", 10, 13},
+        {"math_get_epsilon", 4, 1},
+        {"math_set_epsilon", 4, 2},
+        {"matrix_build_identity", 6, 74},
+        {"matrix_build_lookat", 6, 77},
+        {"matrix_build_projection_ortho", 6, 77},
+        {"matrix_build_projection_perspective", 6, 77},
+        {"matrix_build_projection_perspective_fov", 6, 77},
+        {"matrix_get", 6, 75},
+        {"matrix_multiply", 6, 76},
+        {"matrix_set", 6, 75},
+        {"max", 12, 20},
+        {"mean", 12, 21},
+        {"median", 12, 21},
+        {"merge_color", 9, 21},
+        {"merge_colour", 9, 21},
+        {"messages", 6, 50},
+        {"method", 0, 5},
+        {"min", 12, 20},
+        {"motion_add", 9, 4},
+        {"motion_set", 9, 4},
+        {"mouse_check_button", 11, 1},
+        {"mouse_check_button_pressed", 11, 1},
+        {"mouse_check_button_released", 11, 1},
+        {"move_bounce_all", 8, 4},
+        {"move_snap", 9, 35},
+        {"move_towards_point", 9, 5},
+        {"mp_grid_add_cell", 8, 16},
+        {"mp_grid_add_instances", 8, 16},
+        {"mp_grid_add_rectangle", 8, 16},
+        {"mp_grid_clear_all", 8, 16},
+        {"mp_grid_clear_cell", 8, 16},
+        {"mp_grid_clear_rectangle", 8, 16},
+        {"mp_grid_create", 8, 14},
+        {"mp_grid_destroy", 8, 16},
+        {"mp_grid_draw", 8, 15},
+        {"mp_grid_path", 8, 17},
+        {"name", 4, 5},
+        {"none", 11, 14},
+        {"object_get_name", 1, 3},
+        {"object_get_parent", 1, 4},
+        {"object_get_persistent", 1, 2},
+        {"object_get_sprite", 1, 1},
+        {"object_index", 10, 12},
+        {"object_is_ancestor", 1, 5},
+        {"object_set_persistent", 1, 2},
+        {"ord", 1, 39},
+        {"original_height", 6, 50},
+        {"original_width", 6, 50},
+        {"os_get_info", 0, 42},
+        {"os_get_language", 0, 32},
+        {"os_get_region", 0, 38},
+        {"os_is_paused", 12, 53},
+        {"ossafe_fill_rectangle", 7, 32},
+        {"parameter_count", 0, 39},
+        {"parameter_string", 0, 40},
+        {"part_emitter_burst", 0, 31},
+        {"part_emitter_create", 0, 25},
+        {"part_emitter_destroy", 0, 27},
+        {"part_emitter_destroy_all", 0, 28},
+        {"part_emitter_exists", 0, 26},
+        {"part_emitter_region", 0, 29},
+        {"part_emitter_relative", 0, 30},
+        {"part_emitter_stream", 0, 31},
+        {"part_system_automatic_draw", 0, 20},
+        {"part_system_automatic_update", 0, 20},
+        {"part_system_create", 0, 16},
+        {"part_system_depth", 0, 20},
+        {"part_system_destroy", 0, 19},
+        {"part_system_destroy_all", 0, 18},
+        {"part_system_drawit", 0, 20},
+        {"part_system_exists", 0, 17},
+        {"part_system_update", 0, 20},
+        {"part_type_alpha3", 0, 24},
+        {"part_type_blend", 0, 24},
+        {"part_type_create", 0, 21},
+        {"part_type_death", 0, 24},
+        {"part_type_destroy", 0, 23},
+        {"part_type_direction", 0, 24},
+        {"part_type_exists", 0, 22},
+        {"part_type_gravity", 0, 24},
+        {"part_type_life", 0, 24},
+        {"part_type_scale", 0, 24},
+        {"part_type_size", 0, 24},
+        {"part_type_speed", 0, 24},
+        {"part_type_sprite", 0, 24},
+        {"path_add_point", 9, 1},
+        {"path_clear_points", 9, 1},
+        {"path_delete", 9, 1},
+        {"path_end", 9, 2},
+        {"path_endaction", 9, 3},
+        {"path_exists", 9, 1},
+        {"path_get_length", 9, 1},
+        {"path_get_number", 9, 1},
+        {"path_get_point_x", 9, 1},
+        {"path_get_point_y", 9, 1},
+        {"path_get_speed", 9, 1},
+        {"path_get_x", 9, 1},
+        {"path_get_y", 9, 1},
+        {"path_index", 9, 1},
+        {"path_orientation", 9, 3},
+        {"path_position", 9, 3},
+        {"path_scale", 9, 3},
+        {"path_set_closed", 9, 1},
+        {"path_set_kind", 9, 1},
+        {"path_set_precision", 9, 1},
+        {"path_speed", 9, 3},
+        {"path_start", 9, 3},
+        {"path_xstart", 9, 3},
+        {"path_ystart", 9, 3},
+        {"place_free", 8, 2},
+        {"place_meeting", 8, 3},
+        {"platform", 0, 42},
+        {"point_direction", 9, 11},
+        {"point_distance", 9, 7},
+        {"point_distance_3d", 9, 8},
+        {"point_in_rectangle", 9, 24},
+        {"points", 4, 5},
+        {"position_meeting", 9, 27},
+        {"posx", 4, 5},
+        {"power", 12, 7},
+        {"psn_get_trophy_unlock_state", 12, 5},
+        {"psn_init_np_libs", 12, 4},
+        {"psn_init_trophy", 12, 4},
+        {"psn_load_modules", 12, 4},
+        {"psn_np_commerce_dialog_tick", 12, 4},
+        {"psn_post_uds_event", 12, 4},
+        {"psn_tick", 12, 4},
+        {"psn_unlock_trophy", 12, 4},
+        {"radtodeg", 12, 25},
+        {"random", 12, 31},
+        {"random_range", 12, 29},
+        {"random_set_seed", 4, 4},
+        {"randomise", 4, 3},
+        {"randomize", 4, 3},
+        {"reGML", 0, 42},
+        {"real", 0, 46},
+        {"rectangle_in_rectangle", 9, 25},
+        {"red", 9, 22},
+        {"room_get_camera", 6, 83},
+        {"room_get_name", 10, 20},
+        {"room_goto", 10, 21},
+        {"room_goto_next", 10, 24},
+        {"room_goto_previous", 10, 23},
+        {"room_next", 10, 25},
+        {"room_persistent", 10, 19},
+        {"room_previous", 10, 25},
+        {"room_restart", 10, 22},
+        {"room_set_persistent", 10, 19},
+        {"room_speed", 0, 14},
+        {"room_speed", 12, 37},
+        {"round", 12, 14},
+        {"sample_rate", 4, 9},
+        {"screen_save", 3, 15},
+        {"screen_save_part", 3, 15},
+        {"script_execute", 0, 13},
+        {"script_exists", 0, 54},
+        {"shader_current", 12, 66},
+        {"shader_get_sampler_index", 12, 65},
+        {"shader_get_uniform", 12, 65},
+        {"shader_is_compiled", 12, 64},
+        {"shader_replace_simple_init_raw", 12, 60},
+        {"shader_replace_simple_raw", 12, 61},
+        {"shader_replace_simple_sync", 12, 62},
+        {"shader_reset", 12, 68},
+        {"shader_set", 12, 67},
+        {"shader_set_uniform_", 12, 69},
+        {"shader_set_uniform_i", 12, 69},
+        {"shaders_are_supported", 12, 63},
+        {"show_debug_message", 12, 69},
+        {"show_error", 0, 44},
+        {"show_message", 0, 43},
+        {"show_question", 12, 57},
+        {"sign", 12, 11},
+        {"sin", 12, 15},
+        {"slots", 6, 50},
+        {"smooth", 6, 50},
+        {"solid", 8, 2},
+        {"solid", 10, 13},
+        {"speed", 8, 4},
+        {"speed", 9, 4},
+        {"sprite_add", 3, 16},
+        {"sprite_collision_mask", 6, 58},
+        {"sprite_create_from_surface", 6, 55},
+        {"sprite_delete", 6, 56},
+        {"sprite_duplicate", 6, 49},
+        {"sprite_exists", 6, 52},
+        {"sprite_get_bbox_bottom", 6, 64},
+        {"sprite_get_bbox_left", 6, 64},
+        {"sprite_get_bbox_mode", 6, 63},
+        {"sprite_get_bbox_right", 6, 64},
+        {"sprite_get_bbox_top", 6, 64},
+        {"sprite_get_height", 6, 60},
+        {"sprite_get_info", 6, 50},
+        {"sprite_get_name", 6, 53},
+        {"sprite_get_number", 6, 48},
+        {"sprite_get_speed_type", 6, 51},
+        {"sprite_get_texture", 5, 4},
+        {"sprite_get_uvs", 5, 5},
+        {"sprite_get_width", 6, 60},
+        {"sprite_get_xoffset", 6, 60},
+        {"sprite_get_yoffset", 6, 60},
+        {"sprite_index", 7, 73},
+        {"sprite_index", 10, 13},
+        {"sprite_prefetch", 4, 34},
+        {"sprite_replace", 6, 57},
+        {"sprite_set_bbox", 6, 61},
+        {"sprite_set_bbox_mode", 6, 62},
+        {"sprite_set_offset", 6, 54},
+        {"sqr", 12, 6},
+        {"sqrt", 12, 19},
+        {"status", 3, 25},
+        {"steam_file_delete", 3, 22},
+        {"steam_file_write_file", 3, 23},
+        {"string", 0, 45},
+        {"string_byte_length", 1, 32},
+        {"string_char_at", 1, 37},
+        {"string_copy", 1, 31},
+        {"string_count", 1, 25},
+        {"string_delete", 1, 35},
+        {"string_digits", 1, 23},
+        {"string_format", 1, 27},
+        {"string_hash_to_newline", 1, 29},
+        {"string_height", 7, 29},
+        {"string_insert", 1, 36},
+        {"string_length", 1, 32},
+        {"string_letters", 1, 23},
+        {"string_lettersdigits", 1, 23},
+        {"string_lower", 1, 22},
+        {"string_pos", 1, 34},
+        {"string_repeat", 1, 38},
+        {"string_replace", 1, 33},
+        {"string_replace_all", 1, 33},
+        {"string_split", 1, 30},
+        {"string_starts_with", 1, 24},
+        {"string_trim_start", 1, 26},
+        {"string_upper", 1, 22},
+        {"string_width", 7, 28},
+        {"strlen", 1, 32},
+        {"surface_copy", 7, 27},
+        {"surface_copy_part", 7, 27},
+        {"surface_create", 7, 15},
+        {"surface_depth_disable", 7, 12},
+        {"surface_exists", 7, 17},
+        {"surface_free", 7, 23},
+        {"surface_get_depth_disable", 7, 13},
+        {"surface_get_height", 7, 19},
+        {"surface_get_texture", 7, 18},
+        {"surface_get_width", 7, 19},
+        {"surface_getpixel", 7, 20},
+        {"surface_getpixel_ext", 7, 20},
+        {"surface_has_depth", 7, 14},
+        {"surface_reset_target", 7, 22},
+        {"surface_resize", 7, 16},
+        {"surface_set_target", 7, 21},
+        {"switch_accounts_open_user", 12, 4},
+        {"switch_accounts_select_account", 12, 4},
+        {"switch_controller_set_supported_styles", 12, 4},
+        {"switch_controller_support_get_selected_id", 12, 1},
+        {"switch_controller_support_set_defaults", 12, 4},
+        {"switch_controller_support_set_singleplayer_only", 12, 4},
+        {"switch_controller_support_show", 12, 4},
+        {"switch_language_get_desired_language", 12, 2},
+        {"switch_save_data_commit", 12, 4},
+        {"switch_save_data_mount", 12, 3},
+        {"switch_show_store", 12, 4},
+        {"tan", 9, 17},
+        {"texture", 6, 50},
+        {"texture_flush", 5, 2},
+        {"texture_get_height", 5, 6},
+        {"texture_get_texel_height", 5, 6},
+        {"texture_get_texel_width", 5, 6},
+        {"texture_get_uvs", 5, 5},
+        {"texture_get_width", 5, 6},
+        {"texture_is_ready", 5, 1},
+        {"texture_set_interpolation", 12, 69},
+        {"texture_set_stage", 12, 69},
+        {"texturegroup_get_textures", 5, 3},
+        {"tile_get_empty", 1, 7},
+        {"tile_get_flip", 1, 7},
+        {"tile_get_index", 1, 7},
+        {"tile_get_mirror", 1, 7},
+        {"tile_get_rotate", 1, 7},
+        {"tile_layer_hide", 10, 29},
+        {"tile_layer_shift", 10, 30},
+        {"tile_layer_show", 10, 29},
+        {"tile_set_empty", 1, 7},
+        {"tile_set_flip", 1, 7},
+        {"tile_set_index", 1, 7},
+        {"tile_set_mirror", 1, 7},
+        {"tile_set_rotate", 1, 7},
+        {"tilemap_clear", 6, 30},
+        {"tilemap_get", 6, 32},
+        {"tilemap_get_at_pixel", 6, 32},
+        {"tilemap_get_frame", 6, 31},
+        {"tilemap_get_height", 6, 32},
+        {"tilemap_get_tile_height", 6, 32},
+        {"tilemap_get_tile_width", 6, 32},
+        {"tilemap_get_tileset", 6, 32},
+        {"tilemap_get_width", 6, 32},
+        {"tilemap_get_x", 6, 32},
+        {"tilemap_get_y", 6, 32},
+        {"tilemap_set", 6, 29},
+        {"tilemap_set_at_pixel", 6, 29},
+        {"tilemap_set_height", 6, 30},
+        {"tilemap_set_width", 6, 30},
+        {"tilemap_tileset", 6, 30},
+        {"tilemap_x", 6, 32},
+        {"tilemap_y", 6, 32},
+        {"transparent", 6, 50},
+        {"type", 4, 5},
+        {"type", 6, 50},
+        {"value", 4, 5},
+        {"variable_global_exists", 1, 41},
+        {"variable_global_get", 1, 45},
+        {"variable_global_set", 1, 46},
+        {"variable_instance_exists", 1, 8},
+        {"variable_instance_get", 1, 43},
+        {"variable_instance_get_names", 1, 6},
+        {"variable_instance_set", 1, 44},
+        {"variable_struct_exists", 1, 8},
+        {"variable_struct_get", 1, 8},
+        {"variable_struct_get_names", 1, 6},
+        {"variable_struct_set", 1, 9},
+        {"version", 0, 42},
+        {"vertex_begin", 11, 31},
+        {"vertex_color", 11, 32},
+        {"vertex_colour", 11, 32},
+        {"vertex_create_buffer", 11, 30},
+        {"vertex_delete_buffer", 11, 34},
+        {"vertex_end", 11, 33},
+        {"vertex_format_add_color", 11, 27},
+        {"vertex_format_add_colour", 11, 27},
+        {"vertex_format_add_normal", 11, 26},
+        {"vertex_format_add_position", 11, 24},
+        {"vertex_format_add_position_3d", 11, 25},
+        {"vertex_format_add_texcoord", 11, 28},
+        {"vertex_format_add_textcoord", 11, 28},
+        {"vertex_format_begin", 11, 23},
+        {"vertex_format_end", 11, 29},
+        {"vertex_normal", 11, 32},
+        {"vertex_position", 11, 32},
+        {"vertex_position_3d", 11, 32},
+        {"vertex_submit", 11, 35},
+        {"vertex_submit_ext", 11, 35},
+        {"vertex_texcoord", 11, 32},
+        {"video_close", 7, 1},
+        {"video_draw", 7, 11},
+        {"video_enable_loop", 7, 2},
+        {"video_end", 7, 11},
+        {"video_get_duration", 7, 7},
+        {"video_get_format", 7, 10},
+        {"video_get_position", 7, 8},
+        {"video_get_status", 7, 9},
+        {"video_get_volume", 7, 6},
+        {"video_pause", 7, 3},
+        {"video_resume", 7, 4},
+        {"video_set_volume", 7, 5},
+        {"view_camera", 6, 79},
+        {"view_get_camera", 6, 87},
+        {"view_get_hport", 6, 91},
+        {"view_get_surface_id", 6, 91},
+        {"view_get_visible", 6, 91},
+        {"view_get_wport", 6, 91},
+        {"view_get_xport", 6, 91},
+        {"view_get_yport", 6, 91},
+        {"view_hborder", 6, 88},
+        {"view_hport", 6, 91},
+        {"view_hspeed", 6, 88},
+        {"view_hview", 6, 88},
+        {"view_object", 6, 88},
+        {"view_set_camera", 6, 88},
+        {"view_set_hport", 6, 92},
+        {"view_set_surface_id", 6, 92},
+        {"view_set_visible", 6, 92},
+        {"view_set_wport", 6, 92},
+        {"view_set_xport", 6, 92},
+        {"view_set_yport", 6, 92},
+        {"view_surface_id", 6, 91},
+        {"view_vborder", 6, 88},
+        {"view_visible", 6, 91},
+        {"view_vspeed", 6, 88},
+        {"view_wport", 6, 91},
+        {"view_wview", 6, 88},
+        {"view_xport", 6, 91},
+        {"view_xview", 6, 88},
+        {"view_yport", 6, 91},
+        {"view_yview", 6, 88},
+        {"visible", 10, 13},
+        {"vspeed", 8, 4},
+        {"vspeed", 9, 4},
+        {"w", 6, 50},
+        {"width", 6, 50},
+        {"window_borderless_fullscreen", 12, 48},
+        {"window_caption", 12, 34},
+        {"window_center", 12, 51},
+        {"window_enable_borderless_fullscreen", 12, 48},
+        {"window_fullscreen", 12, 47},
+        {"window_get_borderless_fullscreen", 12, 49},
+        {"window_get_fullscreen", 12, 47},
+        {"window_get_height", 12, 44},
+        {"window_get_width", 12, 43},
+        {"window_get_x", 12, 45},
+        {"window_get_y", 12, 46},
+        {"window_height", 12, 35},
+        {"window_set_caption", 12, 34},
+        {"window_set_cursor", 12, 36},
+        {"window_set_fullscreen", 12, 52},
+        {"window_set_position", 12, 50},
+        {"window_set_size", 12, 35},
+        {"window_width", 12, 35},
+        {"window_x", 12, 45},
+        {"window_y", 12, 46},
+        {"x", 6, 50},
+        {"x", 7, 73},
+        {"x", 8, 4},
+        {"x", 9, 3},
+        {"x", 10, 4},
+        {"x_offset", 6, 50},
+        {"xoffset", 6, 50},
+        {"xprevious", 8, 4},
+        {"y", 6, 50},
+        {"y", 7, 73},
+        {"y", 8, 4},
+        {"y", 9, 3},
+        {"y", 10, 4},
+        {"y_offset", 6, 50},
+        {"yoffset", 6, 50},
+        {"yprevious", 8, 4},
+    };
+    // END GENERATED BUILTIN JUMPS
     struct CallTarget {
         static constexpr std::uint8_t unresolved = 0, script = 1, builtin = 2, group_base = 16;
         std::int32_t code = -1;
         std::uint8_t kind = unresolved;
+        // Jump label inside the built-in group that handles the name (0 = from the top).
+        std::uint8_t label_group = 0xff;
+        std::uint16_t label = 0;
+        bool labels_allowed = true;
     };
     std::vector<CallTarget> call_targets;
     int pending_builtin_group = -1;
     int last_builtin_group = -1;
+    std::uint16_t pending_builtin_label = 0;
+    static std::uint16_t builtin_jump_label(std::string_view name, std::uint8_t group) {
+        const auto *begin = std::begin(builtin_jumps), *end = std::end(builtin_jumps);
+        const auto *found = std::lower_bound(begin, end, std::pair{name, group},
+                                             [](const BuiltinJump &entry, const auto &key) {
+                                                 return entry.name != key.first ? entry.name < key.first
+                                                                                : entry.group < key.second;
+                                             });
+        return found != end && found->name == name && found->group == group ? found->label : 0;
+    }
     CallTarget &call_target(std::size_t symbol, std::string_view name) {
         if (call_targets.size() != linked.functions.size())
             call_targets.assign(linked.functions.size(), CallTarget{});
@@ -796,6 +1907,9 @@ struct GameSession::Impl {
         bool is_shadowed = name.starts_with("@@");
         for (const auto candidate : shadowed)
             is_shadowed = is_shadowed || name == candidate;
+        // Jumping into a group skips its script lookup, so only names that can
+        // never be scripts may use the jump table.
+        target.labels_allowed = !is_shadowed;
         if (!is_shadowed) {
             if (const auto it = heterogeneous_find(script_names, name); it != script_names.end()) {
                 target.kind = CallTarget::script;
@@ -1194,6 +2308,8 @@ struct GameSession::Impl {
         std::vector<std::uint8_t> stream_window;
         std::size_t stream_window_offset = 0;
         std::vector<Instruction> stream_cache;
+        // Code index of each stream_cache slot, so switching scripts does not wipe the cache.
+        std::vector<std::uint32_t> stream_cache_codes;
 #endif
     };
     std::deque<VmScratch> vm_scratch;
@@ -2874,6 +3990,52 @@ struct GameSession::Impl {
         if (collision_pass_active)
             ++collision_geometry_generation;
     }
+    // Entries are produced in instance order, so a stable counting sort on the
+    // cell gives the same (cell, instance) order as a full comparison sort,
+    // without 64-bit compares (std::sort here was 4% of a frame on the DSi).
+    std::vector<CollisionGridEntry> collision_sort_scratch;
+    std::vector<std::uint32_t> collision_sort_counts;
+    void sort_collision_grid_entries() {
+        auto &entries = collision_grid_entries;
+        const auto comparison_sort = [&] {
+            std::sort(entries.begin(), entries.end(), [](const CollisionGridEntry &left, const CollisionGridEntry &right) {
+                return left.cell != right.cell ? left.cell < right.cell : left.instance_index < right.instance_index;
+            });
+        };
+        if (entries.size() < 32) {
+            comparison_sort();
+            return;
+        }
+        const auto cell_x = [](std::uint64_t cell) { return static_cast<std::int32_t>(cell >> 32); };
+        const auto cell_y = [](std::uint64_t cell) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(cell)); };
+        std::int64_t min_x = cell_x(entries[0].cell), max_x = min_x;
+        std::int64_t min_y = cell_y(entries[0].cell), max_y = min_y;
+        for (const auto &entry : entries) {
+            const std::int64_t x = cell_x(entry.cell), y = cell_y(entry.cell);
+            min_x = std::min(min_x, x);
+            max_x = std::max(max_x, x);
+            min_y = std::min(min_y, y);
+            max_y = std::max(max_y, y);
+        }
+        const std::int64_t width = max_x - min_x + 1, height = max_y - min_y + 1;
+        // Keys must sort like the packed (unsigned x, unsigned y) cell value.
+        if (min_x < 0 || min_y < 0 || width * height > 65536) {
+            comparison_sort();
+            return;
+        }
+        const auto key = [&](std::uint64_t cell) {
+            return static_cast<std::size_t>((cell_x(cell) - min_x) * height + (cell_y(cell) - min_y));
+        };
+        collision_sort_counts.assign(static_cast<std::size_t>(width * height) + 1, 0);
+        for (const auto &entry : entries)
+            ++collision_sort_counts[key(entry.cell) + 1];
+        for (std::size_t i = 1; i < collision_sort_counts.size(); ++i)
+            collision_sort_counts[i] += collision_sort_counts[i - 1];
+        collision_sort_scratch.resize(entries.size());
+        for (const auto &entry : entries)
+            collision_sort_scratch[collision_sort_counts[key(entry.cell)]++] = entry;
+        entries.swap(collision_sort_scratch);
+    }
     void rebuild_collision_grid() {
         collision_target_instance_count = 0;
         collision_grid_entries.clear();
@@ -2902,11 +4064,7 @@ struct GameSession::Impl {
                         {collision_cell_key(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)),
                          index});
         }
-        std::sort(collision_grid_entries.begin(), collision_grid_entries.end(),
-                  [](const CollisionGridEntry &left, const CollisionGridEntry &right) {
-                      return left.cell != right.cell ? left.cell < right.cell
-                                                     : left.instance_index < right.instance_index;
-                  });
+        sort_collision_grid_entries();
         collision_candidate_stamps.resize(collision_instances.size());
         collision_grid_dirty = false;
     }
@@ -3887,24 +5045,35 @@ struct GameSession::Impl {
             streamed ? skel : linked.program(package, static_cast<std::size_t>(code));
         auto &scratch_ref = scratch_at(depth - 1);
         if (streamed) {
-            if (scratch_ref.stream_cache.size() != 512) {
-                scratch_ref.stream_cache.resize(512);
+            // 2048 decoded instructions (48 KB) per call depth in DSi mode, 512 in DS mode.
+            const std::size_t slots = isDSiMode() ? 2048 : 512;
+            if (scratch_ref.stream_cache.size() != slots) {
+                scratch_ref.stream_cache.assign(slots, Instruction{});
+                scratch_ref.stream_cache_codes.assign(slots, std::numeric_limits<std::uint32_t>::max());
                 scratch_ref.stream_code = std::numeric_limits<std::size_t>::max();
             }
             if (scratch_ref.stream_code != static_cast<std::size_t>(code)) {
                 scratch_ref.stream_code = static_cast<std::size_t>(code);
-                for (auto &entry : scratch_ref.stream_cache)
-                    entry.offset = std::numeric_limits<std::uint32_t>::max();
                 scratch_ref.stream_window_offset = 0;
                 scratch_ref.stream_window.clear();
             }
         }
+        const auto stream_slot_mask = scratch_ref.stream_cache.size() - 1;
         auto fetch_streamed = [&](std::size_t at) -> const Instruction & {
-            auto &slot = scratch_ref.stream_cache[(at >> 2) & 511];
-            if (slot.offset != at)
+            const auto index = ((at >> 2) ^ (static_cast<std::size_t>(code) * 0x9e37U)) & stream_slot_mask;
+            auto &slot = scratch_ref.stream_cache[index];
+            auto &slot_code = scratch_ref.stream_cache_codes[index];
+            if (slot.offset != at || slot_code != static_cast<std::uint32_t>(code)) {
+                if (scratch_ref.stream_code != static_cast<std::size_t>(code)) {
+                    scratch_ref.stream_code = static_cast<std::size_t>(code);
+                    scratch_ref.stream_window_offset = 0;
+                    scratch_ref.stream_window.clear();
+                }
                 slot = linked.decode_streamed_instruction(package, static_cast<std::size_t>(code), at,
                                                           scratch_ref.stream_window,
                                                           scratch_ref.stream_window_offset);
+                slot_code = static_cast<std::uint32_t>(code);
+            }
             return slot;
         };
 #else
@@ -4806,8 +5975,15 @@ struct GameSession::Impl {
                     if (target.kind == CallTarget::script) {
                         result = execute(target.code, self, args, other, struct_self);
                     } else {
-                        if (target.kind >= CallTarget::group_base)
-                            pending_builtin_group = target.kind - CallTarget::group_base;
+                        if (target.kind >= CallTarget::group_base) {
+                            const auto group = static_cast<std::uint8_t>(target.kind - CallTarget::group_base);
+                            pending_builtin_group = group;
+                            if (target.label_group != group && target.labels_allowed) {
+                                target.label_group = group;
+                                target.label = builtin_jump_label(name, group);
+                            }
+                            pending_builtin_label = target.labels_allowed ? target.label : 0;
+                        }
                         last_builtin_group = -1;
                         result = call(name, args, self, other, struct_self);
                         if (last_builtin_group >= 0)
@@ -5421,6 +6597,8 @@ struct GameSession::Impl {
                InstancePtr other,
                StructPtr struct_self = {}) {
         const int hinted_builtin_group = std::exchange(pending_builtin_group, -1);
+        if (hinted_builtin_group < 0)
+            pending_builtin_label = 0;
         int draw_builtin_category = -1;
         if (profile_tick_timing && draw_event_depth != 0) {
             if (name.starts_with("draw_text"))
@@ -6007,18 +7185,23 @@ struct GameSession::Impl {
             return std::nullopt;
         };
         auto dispatch_builtins_0 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; default: break; } // gen-jump
             if (name == "@@This@@") {
                 if (struct_self)
                     return struct_self;
                 return self ? Value{static_cast<std::int32_t>(self->id)} : Value{std::int32_t{-1}};
             }
+            jump_1: // gen-jump
             if (name == "@@NullObject@@")
                 return std::monostate{};
             // Legacy GameMaker bytecode uses these VM internals to bracket
             // try/catch regions. Normal execution only needs their marker calls;
             // exception unwinding into a guest catch block is not modeled yet.
+            jump_2: // gen-jump
             if (name == "@@try_hook@@" || name == "@@try_unhook@@" || name == "@@finish_catch@@")
                 return std::monostate{};
+            jump_3: // gen-jump
             if (name == "@@NewGMLArray@@") {
                 if (args.size() > 32000)
                     throw Error(ErrorKind::vm, "array literal exceeds the one-dimensional array limit");
@@ -6029,6 +7212,7 @@ struct GameSession::Impl {
                 array->row_lengths[0] = static_cast<std::int32_t>(args.size());
                 return array;
             }
+            jump_4: // gen-jump
             if (name == "@@GML_HasOwnProperty@@") {
                 if (args.size() != 2 || !value_is_string(args[1]))
                     throw Error(ErrorKind::vm, "@@GML_HasOwnProperty@@ requires a value and property name");
@@ -6057,6 +7241,7 @@ struct GameSession::Impl {
                 }
                 return false;
             }
+            jump_5: // gen-jump
             if (name == "method") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "method requires a receiver and function");
@@ -6110,6 +7295,7 @@ struct GameSession::Impl {
                     };
                 return callable;
             }
+            jump_6: // gen-jump
             if (name == "@@NewGMLObject@@") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "@@NewGMLObject@@ requires a constructor");
@@ -6154,11 +7340,14 @@ struct GameSession::Impl {
 #endif
                 return object;
             }
+            jump_7: // gen-jump
             if (name == "audio_destroy_stream") {
                 return std::int32_t{audio.destroy_stream(static_cast<int>(n(0))) ? 1 : -1};
             }
+            jump_8: // gen-jump
             if (name == "@@Other@@")
                 return std::int32_t{other ? other->id : -1};
+            jump_9: // gen-jump
             if (name == "@@GetInstance@@") {
                 if (args.empty())
                     return std::int32_t{-1};
@@ -6170,12 +7359,15 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{instance ? instance->id : -1};
             }
+            jump_10: // gen-jump
             if (gmrt_project && name == "external_define")
                 return std::int32_t{-1};
+            jump_11: // gen-jump
             if (gmrt_project && name == "external_call")
                 return 0.0;
             if (const auto it = heterogeneous_find(script_names, name); it != script_names.end())
                 return execute(it->second, self, args, other, struct_self);
+            jump_13: // gen-jump
             if (name == "script_execute") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "script_execute requires a script or function");
@@ -6195,6 +7387,7 @@ struct GameSession::Impl {
                     throw Error(ErrorKind::vm, "script ID out of range");
                 return execute(scripts[id], self, args.subspan(1), other, struct_self);
             }
+            jump_14: // gen-jump
             if (name == "call_later") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "call_later requires a period, unit and callback");
@@ -6218,6 +7411,7 @@ struct GameSession::Impl {
                                          args.size() > 3 && value_number(args[3]) != 0});
                 return std::int32_t{id};
             }
+            jump_15: // gen-jump
             if (name == "call_cancel") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "call_cancel requires a time-source handle");
@@ -6225,18 +7419,22 @@ struct GameSession::Impl {
                 std::erase_if(delayed_calls, [id](const DelayedCall &timer) { return timer.id == id; });
                 return std::monostate{};
             }
+            jump_16: // gen-jump
             if (name == "part_system_create") {
                 const int id = next_particle_system++;
                 particle_systems.try_emplace(id);
                 return std::int32_t{id};
             }
+            jump_17: // gen-jump
             if (name == "part_system_exists")
                 return particle_systems.contains(number(args[0]));
+            jump_18: // gen-jump
             if (name == "part_system_destroy_all") {
                 particle_systems.clear();
                 particle_emitters.clear();
                 return std::monostate{};
             }
+            jump_19: // gen-jump
             if (name == "part_system_destroy") {
                 const int id = number(args[0]);
                 particle_systems.erase(id);
@@ -6244,6 +7442,7 @@ struct GameSession::Impl {
                               [id](const auto &entry) { return entry.second.system == id; });
                 return std::monostate{};
             }
+            jump_20: // gen-jump
             if (name == "part_system_update" || name == "part_system_drawit" || name == "part_system_depth" ||
                 name == "part_system_automatic_draw" || name == "part_system_automatic_update") {
                 const int id = number(args[0]);
@@ -6263,17 +7462,21 @@ struct GameSession::Impl {
                     system.automatic_update = value_number(args[1]) != 0;
                 return std::monostate{};
             }
+            jump_21: // gen-jump
             if (name == "part_type_create") {
                 const int id = next_particle_type++;
                 particle_types.try_emplace(id);
                 return std::int32_t{id};
             }
+            jump_22: // gen-jump
             if (name == "part_type_exists")
                 return particle_types.contains(number(args[0]));
+            jump_23: // gen-jump
             if (name == "part_type_destroy") {
                 particle_types.erase(number(args[0]));
                 return std::monostate{};
             }
+            jump_24: // gen-jump
             if (name == "part_type_sprite" || name == "part_type_direction" || name == "part_type_speed" ||
                 name == "part_type_life" || name == "part_type_size" || name == "part_type_gravity" ||
                 name == "part_type_alpha3" || name == "part_type_blend" || name == "part_type_death" ||
@@ -6312,6 +7515,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_25: // gen-jump
             if (name == "part_emitter_create") {
                 const int system = number(args[0]);
                 if (!particle_systems.contains(system))
@@ -6320,11 +7524,13 @@ struct GameSession::Impl {
                 particle_emitters.emplace(id, ParticleEmitterState{system});
                 return std::int32_t{id};
             }
+            jump_26: // gen-jump
             if (name == "part_emitter_exists") {
                 const int system = number(args[0]), id = number(args[1]);
                 const auto emitter = particle_emitters.find(id);
                 return emitter != particle_emitters.end() && emitter->second.system == system;
             }
+            jump_27: // gen-jump
             if (name == "part_emitter_destroy") {
                 const int system = number(args[0]), id = number(args[1]);
                 const auto emitter = particle_emitters.find(id);
@@ -6332,12 +7538,14 @@ struct GameSession::Impl {
                     particle_emitters.erase(emitter);
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "part_emitter_destroy_all") {
                 const int system = number(args[0]);
                 std::erase_if(particle_emitters,
                               [system](const auto &entry) { return entry.second.system == system; });
                 return std::monostate{};
             }
+            jump_29: // gen-jump
             if (name == "part_emitter_region") {
                 const int system = number(args[0]), id = number(args[1]);
                 auto &emitter = particle_emitters.at(id);
@@ -6351,6 +7559,7 @@ struct GameSession::Impl {
                 emitter.distribution = number(args[7]);
                 return std::monostate{};
             }
+            jump_30: // gen-jump
             if (name == "part_emitter_relative") {
                 const int system_id = number(args[0]), emitter_id = number(args[1]);
                 auto &emitter = particle_emitters.at(emitter_id);
@@ -6359,6 +7568,7 @@ struct GameSession::Impl {
                 emitter.relative = value_number(args[2]) != 0;
                 return std::monostate{};
             }
+            jump_31: // gen-jump
             if (name == "part_emitter_burst" || name == "part_emitter_stream") {
                 const int system_id = number(args[0]), emitter_id = number(args[1]),
                           type_id = number(args[2]);
@@ -6374,8 +7584,10 @@ struct GameSession::Impl {
                     emit_particles(system_id, emitter_id, type_id, requested);
                 return std::monostate{};
             }
+            jump_32: // gen-jump
             if (name == "os_get_language")
                 return std::string("en");
+            jump_33: // gen-jump
             if (name == "clipboard_set_text") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "clipboard_set_text requires text");
@@ -6385,6 +7597,7 @@ struct GameSession::Impl {
 #endif
                 return std::monostate{};
             }
+            jump_34: // gen-jump
             if (name == "application_get_position") {
                 ArrayPtr position(new ArrayValue);
                 position->row_lengths[0] = 4;
@@ -6394,14 +7607,17 @@ struct GameSession::Impl {
                 position->elements[3] = this->canvas.logical_height();
                 return position;
             }
+            jump_35: // gen-jump
             if (name == "date_current_datetime") {
                 const auto now = std::chrono::system_clock::now().time_since_epoch();
                 return std::chrono::duration<double>(now).count() / 86400.0 + 25569.0;
             }
+            jump_36: // gen-jump
             if (name == "date_second_span") {
                 const double seconds = std::fabs(n(0) - n(1)) * 86400.0;
                 return std::isfinite(seconds) ? std::floor(seconds + 1e-6) : 0.0;
             }
+            jump_37: // gen-jump
             if (name == "date_get_year" || name == "date_get_month" || name == "date_get_day" ||
                 name == "date_get_hour" || name == "date_get_minute" || name == "date_get_second") {
                 const double serial = n(0);
@@ -6426,17 +7642,22 @@ struct GameSession::Impl {
                     return static_cast<std::int32_t>((seconds / 60) % 60);
                 return static_cast<std::int32_t>(seconds % 60);
             }
+            jump_38: // gen-jump
             if (name == "os_get_region")
                 return std::string("US");
+            jump_39: // gen-jump
             if (name == "parameter_count")
                 return std::int32_t{0};
+            jump_40: // gen-jump
             if (name == "parameter_string")
                 return std::string{};
+            jump_41: // gen-jump
             if (name == "environment_get_variable") {
                 const std::string variable = text(0);
                 const char *value = std::getenv(variable.c_str());
                 return std::string(value ? value : "");
             }
+            jump_42: // gen-jump
             if (name == "os_get_info") {
                 auto info = make_struct();
 #if REGML_DSI
@@ -6455,10 +7676,12 @@ struct GameSession::Impl {
                 info->variables["language"] = std::string("en");
                 return info;
             }
+            jump_43: // gen-jump
             if (name == "show_message") {
                 std::cerr << text(0) << '\n';
                 return std::monostate{};
             }
+            jump_44: // gen-jump
             if (name == "show_error") {
                 const auto message = text(0);
                 std::cerr << "Game error: " << message << '\n';
@@ -6466,8 +7689,10 @@ struct GameSession::Impl {
                     throw Error(ErrorKind::vm, message);
                 return std::monostate{};
             }
+            jump_45: // gen-jump
             if (name == "string")
                 return text(0);
+            jump_46: // gen-jump
             if (name == "real") {
                 if (value_is_string(args[0])) {
                     // older runners treat an empty string like zero
@@ -6481,20 +7706,26 @@ struct GameSession::Impl {
                 }
                 return n(0);
             }
+            jump_47: // gen-jump
             if (name == "is_method")
                 return !args.empty() && std::holds_alternative<CallablePtr>(args[0]) &&
                        static_cast<bool>(std::get<CallablePtr>(args[0]));
+            jump_48: // gen-jump
             if (name == "is_undefined") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "is_undefined argument missing");
                 return std::holds_alternative<std::monostate>(args[0]);
             }
+            jump_49: // gen-jump
             if (name == "is_string")
                 return value_is_string(args[0]);
+            jump_50: // gen-jump
             if (name == "is_array")
                 return std::holds_alternative<ArrayPtr>(args[0]);
+            jump_51: // gen-jump
             if (name == "is_struct")
                 return std::holds_alternative<StructPtr>(args[0]);
+            jump_52: // gen-jump
             if (name == "asset_get_index") {
                 const auto requested = text(0);
                 if (gmrt_project)
@@ -6512,6 +7743,7 @@ struct GameSession::Impl {
                     return static_cast<std::int32_t>(*sound);
                 return std::int32_t{-1};
             }
+            jump_53: // gen-jump
             if (name == "asset_get_tags") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "missing built-in argument");
@@ -6560,6 +7792,7 @@ struct GameSession::Impl {
                 }
                 return result;
             }
+            jump_54: // gen-jump
             if (name == "script_exists") {
                 const int id = static_cast<int>(n(0));
                 if (gmrt_project)
@@ -6571,6 +7804,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(0, dispatch_builtins_0))
             return std::move(*handled);
         auto dispatch_builtins_1 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; default: break; } // gen-jump
             if (name == "room_exists" || name == "object_exists") {
                 const auto id = static_cast<int>(n(0));
                 if (id < 0)
@@ -6581,12 +7816,14 @@ struct GameSession::Impl {
                 return static_cast<std::size_t>(id) < objects.size() &&
                        !objects[static_cast<std::size_t>(id)].name.empty();
             }
+            jump_1: // gen-jump
             if (name == "object_get_sprite") {
                 const int id = static_cast<int>(n(0));
                 return id >= 0 && static_cast<std::size_t>(id) < objects.size()
                            ? Value{std::int32_t{objects[static_cast<std::size_t>(id)].sprite}}
                            : Value{std::int32_t{-1}};
             }
+            jump_2: // gen-jump
             if (name == "object_get_persistent" || name == "object_set_persistent") {
                 const int id = number(args[0]);
                 if (id < 0 || static_cast<std::size_t>(id) >= objects.size())
@@ -6600,12 +7837,14 @@ struct GameSession::Impl {
                 }
                 return object.persistent;
             }
+            jump_3: // gen-jump
             if (name == "object_get_name") {
                 const int id = static_cast<int>(n(0));
                 return id >= 0 && static_cast<std::size_t>(id) < objects.size()
                            ? Value{std::string(objects[static_cast<std::size_t>(id)].name)}
                            : Value{std::string{}};
             }
+            jump_4: // gen-jump
             if (name == "object_get_parent") {
                 const int id = number(args[0]);
                 if (id < 0 || static_cast<std::size_t>(id) >= objects.size())
@@ -6613,6 +7852,7 @@ struct GameSession::Impl {
                 const int parent = objects[static_cast<std::size_t>(id)].parent;
                 return std::int32_t{parent < 0 ? -100 : parent};
             }
+            jump_5: // gen-jump
             if (name == "object_is_ancestor") {
                 const int child = number(args[0]), ancestor = number(args[1]);
                 if (child < 0 || ancestor < 0 || static_cast<std::size_t>(child) >= objects.size() ||
@@ -6629,6 +7869,7 @@ struct GameSession::Impl {
                 }
                 return false;
             }
+            jump_6: // gen-jump
             if (name == "variable_instance_get_names" || name == "variable_struct_get_names") {
                 std::vector<std::string> names;
                 const auto append_names = [&](const auto &variables) {
@@ -6661,6 +7902,7 @@ struct GameSession::Impl {
                     result->elements[static_cast<std::int32_t>(i)] = std::move(names[i]);
                 return result;
             }
+            jump_7: // gen-jump
             if (name == "tile_get_index" || name == "tile_get_flip" || name == "tile_get_mirror" ||
                 name == "tile_get_rotate" || name == "tile_get_empty" || name == "tile_set_index" ||
                 name == "tile_set_flip" || name == "tile_set_mirror" || name == "tile_set_rotate" ||
@@ -6695,6 +7937,7 @@ struct GameSession::Impl {
                 }
                 return static_cast<std::int32_t>(tile);
             }
+            jump_8: // gen-jump
             if (name == "variable_struct_get" || name == "variable_struct_exists" ||
                 (name == "variable_instance_exists" && !args.empty() &&
                  (std::holds_alternative<StructPtr>(args[0]) ||
@@ -6722,6 +7965,7 @@ struct GameSession::Impl {
                     return value != nullptr;
                 return value ? *value : Value{std::monostate{}};
             }
+            jump_9: // gen-jump
             if (name == "variable_struct_set") {
                 if (args.size() < 3 || !value_is_string(args[1]))
                     throw Error(ErrorKind::vm, "variable_struct_set requires a struct, name, and value");
@@ -6738,6 +7982,7 @@ struct GameSession::Impl {
                 }
                 throw Error(ErrorKind::vm, "variable_struct_set received a non-struct value");
             }
+            jump_10: // gen-jump
             if (name == "array_create") {
                 const int length = number(n(0));
                 if (length < 0 || length > 32000)
@@ -6750,6 +7995,7 @@ struct GameSession::Impl {
                     result->elements.emplace(i, initial);
                 return result;
             }
+            jump_11: // gen-jump
             if (name == "array_length" || name == "array_length_1d") {
                 const auto *array = std::get_if<ArrayPtr>(&args[0]);
                 if (!array || !*array)
@@ -6763,6 +8009,7 @@ struct GameSession::Impl {
                 });
                 return length;
             }
+            jump_12: // gen-jump
             if (name == "array_height_2d") {
                 const auto *array = std::get_if<ArrayPtr>(&args[0]);
                 if (!array || !*array)
@@ -6775,6 +8022,7 @@ struct GameSession::Impl {
                 }
                 return height;
             }
+            jump_13: // gen-jump
             if (name == "array_length_2d") {
                 const auto *array = std::get_if<ArrayPtr>(&args[0]);
                 const int row = number(args[1]);
@@ -6789,6 +8037,7 @@ struct GameSession::Impl {
                 });
                 return length;
             }
+            jump_14: // gen-jump
             if (name == "array_get") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "array_get requires an array and index");
@@ -6799,6 +8048,7 @@ struct GameSession::Impl {
                 const auto *found = (*array)->elements.find(index);
                 return found ? *found : Value{std::monostate{}};
             }
+            jump_15: // gen-jump
             if (name == "array_set") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "array_set requires an array, index, and value");
@@ -6813,6 +8063,7 @@ struct GameSession::Impl {
                 length = std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
                 return std::monostate{};
             }
+            jump_16: // gen-jump
             if (name == "array_push") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "array_push requires an array and at least one value");
@@ -6833,6 +8084,7 @@ struct GameSession::Impl {
                     elements[length++] = args[i];
                 return std::monostate{};
             }
+            jump_17: // gen-jump
             if (name == "array_pop") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "array_pop requires an array");
@@ -6853,6 +8105,7 @@ struct GameSession::Impl {
                 (*array)->elements.erase(last);
                 return result;
             }
+            jump_18: // gen-jump
             if (name == "array_resize" || name == "array_insert" || name == "array_sort") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, std::string(name) + " requires an array");
@@ -6964,6 +8217,7 @@ struct GameSession::Impl {
                     elements[i] = std::move(contents[static_cast<std::size_t>(i)]);
                 return std::monostate{};
             }
+            jump_19: // gen-jump
             if (name == "array_delete") {
                 if (args.size() != 3)
                     throw Error(ErrorKind::vm, "array_delete requires an array, index, and count");
@@ -6999,6 +8253,7 @@ struct GameSession::Impl {
                 length = new_length;
                 return *array;
             }
+            jump_20: // gen-jump
             if (name == "array_copy") {
                 if (args.size() < 5)
                     throw Error(ErrorKind::vm, "array_copy requires destination, destination index, source, "
@@ -7059,8 +8314,10 @@ struct GameSession::Impl {
                 target.row_lengths[0] = static_cast<std::int32_t>(new_length);
                 return std::monostate{};
             }
+            jump_21: // gen-jump
             if (name == "is_real")
                 return !value_is_string(args[0]) && !std::holds_alternative<std::monostate>(args[0]);
+            jump_22: // gen-jump
             if (name == "string_upper" || name == "string_lower") {
                 auto str = text(0);
                 for (auto &c : str)
@@ -7069,6 +8326,7 @@ struct GameSession::Impl {
                                               : std::tolower(static_cast<unsigned char>(c)));
                 return str;
             }
+            jump_23: // gen-jump
             if (name == "string_digits" || name == "string_letters" || name == "string_lettersdigits") {
                 const bool keep_digits = name != "string_letters";
                 const bool keep_letters = name != "string_digits";
@@ -7084,8 +8342,10 @@ struct GameSession::Impl {
                 }
                 return result;
             }
+            jump_24: // gen-jump
             if (name == "string_starts_with")
                 return text(0).starts_with(text(1));
+            jump_25: // gen-jump
             if (name == "string_count") {
                 const auto needle = text(0), source = text(1);
                 if (needle.empty())
@@ -7097,6 +8357,7 @@ struct GameSession::Impl {
                 }
                 return static_cast<double>(count);
             }
+            jump_26: // gen-jump
             if (name == "string_trim_start") {
                 std::string result = text(0);
                 if (args.size() > 1) {
@@ -7137,6 +8398,7 @@ struct GameSession::Impl {
                     result.erase(0, first);
                 return result;
             }
+            jump_27: // gen-jump
             if (name == "string_format") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "string_format requires a value, width, and decimal count");
@@ -7146,6 +8408,7 @@ struct GameSession::Impl {
                 output << std::fixed << std::setprecision(decimals) << std::setw(width) << n(0);
                 return output.str();
             }
+            jump_28: // gen-jump
             if (name == "is_numeric") {
                 if (std::holds_alternative<std::int32_t>(args[0]) ||
                     std::holds_alternative<double>(args[0]) || std::holds_alternative<bool>(args[0]))
@@ -7161,11 +8424,13 @@ struct GameSession::Impl {
                 const auto last = value.find_last_not_of(" \t\r\n");
                 return end == value.c_str() + last + 1;
             }
+            jump_29: // gen-jump
             if (name == "string_hash_to_newline") {
                 auto str = text(0);
                 std::replace(str.begin(), str.end(), '#', '\n');
                 return str;
             }
+            jump_30: // gen-jump
             if (name == "string_split") {
                 const std::string source = text(0), delimiter = text(1);
                 const int max_splits = args.size() > 2 ? number(n(2)) : -1;
@@ -7190,16 +8455,19 @@ struct GameSession::Impl {
                 result->row_lengths[0] = count;
                 return result;
             }
+            jump_31: // gen-jump
             if (name == "string_copy") {
                 const auto str = text(0);
                 const auto start = std::clamp(static_cast<int>(n(1)) - 1, 0, static_cast<int>(str.size()));
                 return str.substr(static_cast<std::size_t>(start),
                                   static_cast<std::size_t>(std::max(0.0, n(2))));
             }
+            jump_32: // gen-jump
             if (name == "string_length" || name == "string_byte_length" || name == "strlen") {
                 std::string tmp;
                 return static_cast<double>(text_view(0, tmp).size());
             }
+            jump_33: // gen-jump
             if (name == "string_replace_all" || name == "string_replace") {
                 auto str = text(0);
                 const auto from = text(1), to = text(2);
@@ -7216,10 +8484,12 @@ struct GameSession::Impl {
                 }
                 return str;
             }
+            jump_34: // gen-jump
             if (name == "string_pos") {
                 const auto pos = text(1).find(text(0));
                 return pos == std::string::npos ? 0.0 : static_cast<double>(pos + 1);
             }
+            jump_35: // gen-jump
             if (name == "string_delete") {
                 auto str = text(0);
                 const int at = std::max(0, static_cast<int>(n(1)) - 1);
@@ -7227,6 +8497,7 @@ struct GameSession::Impl {
                     str.erase(static_cast<std::size_t>(at), static_cast<std::size_t>(std::max(0.0, n(2))));
                 return str;
             }
+            jump_36: // gen-jump
             if (name == "string_insert") {
                 auto str = text(1);
                 const auto at =
@@ -7234,6 +8505,7 @@ struct GameSession::Impl {
                 str.insert(at, text(0));
                 return str;
             }
+            jump_37: // gen-jump
             if (name == "string_char_at") {
                 std::string tmp;
                 const auto str = text_view(0, tmp);
@@ -7242,6 +8514,7 @@ struct GameSession::Impl {
                            ? std::string(1, str[static_cast<std::size_t>(at)])
                            : std::string{};
             }
+            jump_38: // gen-jump
             if (name == "string_repeat") {
                 const auto count = std::clamp(static_cast<int>(n(1)), 0, 1'000'000);
                 const auto source = text(0);
@@ -7253,18 +8526,22 @@ struct GameSession::Impl {
                     result += source;
                 return result;
             }
+            jump_39: // gen-jump
             if (name == "ord") {
                 const auto str = text(0);
                 return static_cast<std::int32_t>(str.empty() ? 0 : static_cast<unsigned char>(str[0]));
             }
+            jump_40: // gen-jump
             if (name == "chr")
                 return std::string(1, static_cast<char>(static_cast<int>(n(0))));
+            jump_41: // gen-jump
             if (name == "variable_global_exists")
                 return globals.contains(text(0));
             if (name == "variable_instance_exists") {
                 const auto *found = first_target_for_variable(static_cast<int>(n(0)), self, other);
                 return found && found->vars.contains(text(1));
             }
+            jump_43: // gen-jump
             if (name == "variable_instance_get") {
                 const auto *found = first_target_for_variable(static_cast<int>(n(0)), self, other);
                 if (!found)
@@ -7272,6 +8549,7 @@ struct GameSession::Impl {
                 const auto variable = found->vars.find(text(1));
                 return variable == found->vars.end() ? Value{std::monostate{}} : variable->second;
             }
+            jump_44: // gen-jump
             if (name == "variable_instance_set") {
                 auto *found = first_target_for_variable(static_cast<int>(n(0)), self, other);
                 if (found) {
@@ -7285,8 +8563,10 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_45: // gen-jump
             if (name == "variable_global_get")
                 return globals.at(text(0));
+            jump_46: // gen-jump
             if (name == "variable_global_set") {
                 globals[text(0)] = args[1];
                 return std::monostate{};
@@ -7296,29 +8576,37 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(1, dispatch_builtins_1))
             return std::move(*handled);
         auto dispatch_builtins_2 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 31: goto jump_29; case 32: goto jump_29; case 33: goto jump_29; case 34: goto jump_29; case 35: goto jump_29; case 36: goto jump_29; case 37: goto jump_29; case 38: goto jump_29; case 39: goto jump_29; case 40: goto jump_29; case 41: goto jump_29; case 42: goto jump_29; case 43: goto jump_29; case 44: goto jump_29; case 45: goto jump_29; case 46: goto jump_29; case 47: goto jump_29; case 48: goto jump_29; default: break; } // gen-jump
             if (name == "ds_priority_create" || name == "ds_priority_create_managed") {
                 const int id = next_ds++;
                 priorities[id] = {};
                 return std::int32_t{id};
             }
+            jump_1: // gen-jump
             if (name == "ds_priority_add") {
                 priorities.at(static_cast<int>(n(0))).push_back({args[1], n(2)});
                 return std::monostate{};
             }
+            jump_2: // gen-jump
             if (name == "ds_priority_clear") {
                 priorities.at(static_cast<int>(n(0))).clear();
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "ds_priority_destroy") {
                 priorities.erase(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_4: // gen-jump
             if (name == "ds_priority_copy") {
                 priorities.at(static_cast<int>(n(0))) = priorities.at(static_cast<int>(n(1)));
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             if (name == "ds_priority_empty")
                 return priorities.at(static_cast<int>(n(0))).empty();
+            jump_6: // gen-jump
             if (name == "ds_priority_delete_min" || name == "ds_priority_delete_max") {
                 auto &queue = priorities.at(static_cast<int>(n(0)));
                 if (queue.empty())
@@ -7335,11 +8623,13 @@ struct GameSession::Impl {
                 queue.erase(found);
                 return value;
             }
+            jump_7: // gen-jump
             if (name == "ds_map_create") {
                 const int id = next_ds++;
                 maps.try_emplace(id);
                 return std::int32_t{id};
             }
+            jump_8: // gen-jump
             if (name == "ds_map_set" || name == "ds_map_replace" || name == "ds_map_add" ||
                 name == "ds_map_set_post") {
                 auto &map = maps.at(static_cast<int>(n(0)));
@@ -7351,6 +8641,7 @@ struct GameSession::Impl {
                     return inserted;
                 return true;
             }
+            jump_9: // gen-jump
             if (name == "ds_map_add_list" || name == "ds_map_replace_list") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, std::string(name) + " requires a map, key, and list");
@@ -7365,6 +8656,7 @@ struct GameSession::Impl {
                 map.set({true, key}, nested, name == "ds_map_add_list", &args[1]);
                 return std::monostate{};
             }
+            jump_10: // gen-jump
             if (name == "ds_map_exists" || name == "ds_map_find_value") {
                 const auto &map = maps.at(static_cast<int>(n(0)));
                 std::string key_storage;
@@ -7374,21 +8666,26 @@ struct GameSession::Impl {
                     return it != nullptr;
                 return it == nullptr ? Value{std::monostate{}} : it->second.to_value();
             }
+            jump_11: // gen-jump
             if (name == "ds_map_destroy") {
                 maps.erase(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_12: // gen-jump
             if (name == "ds_map_clear") {
                 maps.at(number(args[0])).clear();
                 return std::monostate{};
             }
+            jump_13: // gen-jump
             if (name == "ds_map_delete") {
                 auto &map = maps.at(static_cast<int>(n(0)));
                 std::string key_storage;
                 return map.erase({value_is_string(args[1]), text_view(1, key_storage)}) != 0;
             }
+            jump_14: // gen-jump
             if (name == "ds_map_size")
                 return static_cast<std::int32_t>(maps.at(static_cast<int>(n(0))).size());
+            jump_15: // gen-jump
             if (name == "ds_map_keys_to_array") {
                 const auto &map = maps.at(static_cast<int>(n(0)));
                 std::vector<std::string> keys;
@@ -7413,6 +8710,7 @@ struct GameSession::Impl {
                 }
                 return result;
             }
+            jump_16: // gen-jump
             if (name == "ds_map_find_first" || name == "ds_map_find_next") {
                 if (name == "ds_map_find_next" && args.size() < 2)
                     throw Error(ErrorKind::vm, "ds_map_find_next requires a map ID and key");
@@ -7440,6 +8738,7 @@ struct GameSession::Impl {
                 return found == keys.end() || found + 1 == keys.end() ? Value{std::int32_t{-1}}
                                                                       : key_value(*(found + 1));
             }
+            jump_17: // gen-jump
             if (name == "json_encode") {
                 const auto &map = maps.at(static_cast<int>(n(0)));
                 JsonObject object;
@@ -7481,6 +8780,7 @@ struct GameSession::Impl {
                 }
                 return json_encode(object);
             }
+            jump_18: // gen-jump
             if (name == "json_decode") {
                 const int id = next_ds++;
                 auto &map = maps[id];
@@ -7501,21 +8801,25 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{id};
             }
+            jump_19: // gen-jump
             if (name == "ds_list_create") {
                 const int id = next_ds++;
                 lists[id] = {};
                 return std::int32_t{id};
             }
+            jump_20: // gen-jump
             if (name == "ds_list_copy") {
                 const int id = next_ds++;
                 lists[id] = lists.at(number(args[0]));
                 return std::int32_t{id};
             }
+            jump_21: // gen-jump
             if (name == "ds_queue_create" || name == "ds_stack_create") {
                 const int id = next_ds++;
                 (name == "ds_queue_create" ? ds_queues : ds_stacks)[id] = {};
                 return std::int32_t{id};
             }
+            jump_22: // gen-jump
             if (name == "ds_grid_create") {
                 const int width = number(args[0]), height = number(args[1]);
                 if (width <= 0 || height <= 0 || width > 32000 || height > 32000 ||
@@ -7529,15 +8833,18 @@ struct GameSession::Impl {
                 ds_grids.emplace(id, std::move(grid));
                 return std::int32_t{id};
             }
+            jump_23: // gen-jump
             if (name == "ds_list_add") {
                 auto &list = lists.at(static_cast<int>(n(0)));
                 list.insert(list.end(), args.begin() + 1, args.end());
                 return std::monostate{};
             }
+            jump_24: // gen-jump
             if (name == "ds_list_clear") {
                 lists.at(static_cast<int>(n(0))).clear();
                 return std::monostate{};
             }
+            jump_25: // gen-jump
             if (name == "ds_list_delete" || name == "ds_list_insert" || name == "ds_list_replace" ||
                 name == "ds_list_set") {
                 auto &list = lists.at(static_cast<int>(n(0)));
@@ -7557,6 +8864,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_26: // gen-jump
             if (name == "ds_list_find_index") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "ds_list_find_index requires a value");
@@ -7579,11 +8887,13 @@ struct GameSession::Impl {
                 return found == list.end() ? Value{std::int32_t{-1}}
                                            : Value{static_cast<std::int32_t>(found - list.begin())};
             }
+            jump_27: // gen-jump
             if (name == "ds_list_shuffle") {
                 auto &list = lists.at(static_cast<int>(n(0)));
                 std::shuffle(list.begin(), list.end(), random);
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "ds_list_sort") {
                 auto &list = lists.at(static_cast<int>(n(0)));
                 auto less = [&](const Value &left, const Value &right) {
@@ -7602,6 +8912,7 @@ struct GameSession::Impl {
                     std::reverse(list.begin(), list.end());
                 return std::monostate{};
             }
+            jump_29: // gen-jump
             auto encode_ds_value = [&](std::string &encoded, const Value &value) {
                 char tag = 's';
                 std::string payload;
@@ -7623,6 +8934,8 @@ struct GameSession::Impl {
                     payload = value_text(value);
                 encoded += tag + std::to_string(payload.size()) + ":" + payload;
             };
+            switch (jump) { case 31: goto jump_30; case 32: goto jump_30; case 33: goto jump_30; case 34: goto jump_30; case 35: goto jump_30; case 36: goto jump_30; case 37: goto jump_30; case 38: goto jump_30; case 39: goto jump_30; case 40: goto jump_30; case 41: goto jump_30; case 42: goto jump_30; case 43: goto jump_30; case 44: goto jump_30; case 45: goto jump_30; case 46: goto jump_30; case 47: goto jump_30; case 48: goto jump_30; default: break; } // gen-jump
+            jump_30: // gen-jump
             auto decode_ds_values = [](const std::string &serialized, std::size_t cursor, std::size_t count,
                                        std::vector<Value> &out) {
                 out.reserve(count);
@@ -7660,6 +8973,8 @@ struct GameSession::Impl {
                     out.push_back(std::move(value));
                 }
             };
+            switch (jump) { case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; default: break; } // gen-jump
+            jump_31: // gen-jump
             if (name == "ds_list_write") {
                 const auto &list = lists.at(static_cast<int>(n(0)));
                 std::string encoded = "RGML1:" + std::to_string(list.size()) + ":";
@@ -7667,6 +8982,7 @@ struct GameSession::Impl {
                     encode_ds_value(encoded, value);
                 return encoded;
             }
+            jump_32: // gen-jump
             if (name == "ds_list_read") {
                 auto &list = lists.at(static_cast<int>(n(0)));
                 list.clear();
@@ -7688,10 +9004,13 @@ struct GameSession::Impl {
                 decode_ds_values(serialized, count_end + 1, count, list);
                 return std::monostate{};
             }
+            jump_33: // gen-jump
             if (name == "ds_list_empty")
                 return lists.at(static_cast<int>(n(0))).empty();
+            jump_34: // gen-jump
             if (name == "ds_list_size")
                 return static_cast<double>(lists.at(static_cast<int>(n(0))).size());
+            jump_35: // gen-jump
             if (name == "ds_list_find_value") {
                 const auto &list = lists.at(number(n(0)));
                 const int index = number(n(1));
@@ -7699,15 +9018,18 @@ struct GameSession::Impl {
                     return std::monostate{};
                 return list[static_cast<std::size_t>(index)];
             }
+            jump_36: // gen-jump
             if (name == "ds_list_destroy") {
                 lists.erase(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_37: // gen-jump
             if (name == "ds_stack_push" || name == "ds_queue_enqueue") {
                 auto &values = (name == "ds_stack_push" ? ds_stacks : ds_queues).at(number(args[0]));
                 values.insert(values.end(), args.begin() + 1, args.end());
                 return std::monostate{};
             }
+            jump_38: // gen-jump
             if (name == "ds_stack_pop" || name == "ds_stack_top" || name == "ds_queue_dequeue" ||
                 name == "ds_queue_head" || name == "ds_queue_tail") {
                 const bool stack = name.starts_with("ds_stack_");
@@ -7723,31 +9045,38 @@ struct GameSession::Impl {
                     values.erase(values.begin() + static_cast<std::ptrdiff_t>(index));
                 return result;
             }
+            jump_39: // gen-jump
             if (name == "ds_stack_size" || name == "ds_queue_size") {
                 const auto &values = (name == "ds_stack_size" ? ds_stacks : ds_queues).at(number(args[0]));
                 return static_cast<std::int32_t>(values.size());
             }
+            jump_40: // gen-jump
             if (name == "ds_stack_empty" || name == "ds_queue_empty") {
                 const auto &values = (name == "ds_stack_empty" ? ds_stacks : ds_queues).at(number(args[0]));
                 return values.empty();
             }
+            jump_41: // gen-jump
             if (name == "ds_stack_clear" || name == "ds_queue_clear") {
                 auto &values = (name == "ds_stack_clear" ? ds_stacks : ds_queues).at(number(args[0]));
                 values.clear();
                 return std::monostate{};
             }
+            jump_42: // gen-jump
             if (name == "ds_stack_destroy") {
                 ds_stacks.erase(number(args[0]));
                 return std::monostate{};
             }
+            jump_43: // gen-jump
             if (name == "ds_queue_destroy") {
                 ds_queues.erase(number(args[0]));
                 return std::monostate{};
             }
+            jump_44: // gen-jump
             if (name == "ds_grid_destroy") {
                 ds_grids.erase(number(args[0]));
                 return std::monostate{};
             }
+            jump_45: // gen-jump
             if (name == "ds_grid_write") {
                 const auto found = ds_grids.find(number(args[0]));
                 if (found == ds_grids.end())
@@ -7759,6 +9088,7 @@ struct GameSession::Impl {
                     encode_ds_value(encoded, cell);
                 return encoded;
             }
+            jump_46: // gen-jump
             if (name == "ds_grid_read") {
                 const auto found = ds_grids.find(number(args[0]));
                 if (found == ds_grids.end())
@@ -7793,6 +9123,7 @@ struct GameSession::Impl {
                 grid.cells = std::move(cells);
                 return std::monostate{};
             }
+            jump_47: // gen-jump
             if (name == "ds_grid_clear_all" || name == "ds_grid_clear" || name == "ds_grid_get" ||
                 name == "ds_grid_set" || name == "ds_grid_add" || name == "ds_grid_multiply" ||
                 name == "ds_grid_resize") {
@@ -7846,6 +9177,7 @@ struct GameSession::Impl {
                     cell = value_number(cell) * n(3);
                 return std::monostate{};
             }
+            jump_48: // gen-jump
             if (name == "ds_exists") {
                 const int id = static_cast<int>(n(0)), type = static_cast<int>(n(1));
                 if (type == 1)
@@ -7867,8 +9199,11 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(2, dispatch_builtins_2))
             return std::move(*handled);
         auto dispatch_builtins_3 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 12: goto jump_11; case 13: goto jump_11; case 14: goto jump_11; case 15: goto jump_11; case 16: goto jump_11; case 18: goto jump_11; case 19: goto jump_11; case 20: goto jump_11; case 21: goto jump_11; case 22: goto jump_11; case 23: goto jump_11; case 24: goto jump_11; case 25: goto jump_11; case 26: goto jump_11; case 27: goto jump_11; case 28: goto jump_11; case 29: goto jump_11; case 30: goto jump_11; case 31: goto jump_11; case 32: goto jump_11; case 33: goto jump_11; case 34: goto jump_11; case 35: goto jump_11; case 36: goto jump_11; case 37: goto jump_11; case 38: goto jump_11; case 39: goto jump_11; case 40: goto jump_11; case 41: goto jump_11; default: break; } // gen-jump
             if (name == "buffer_exists")
                 return buffers.contains(number(args[0]));
+            jump_1: // gen-jump
             if (name == "buffer_create") {
                 const auto size = static_cast<std::size_t>(std::clamp(n(0), 0.0, 64.0 * 1024 * 1024));
                 const int id = next_buffer++;
@@ -7880,6 +9215,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{id};
             }
+            jump_2: // gen-jump
             if (name == "buffer_load") {
                 const auto requested_text = text(0);
                 const std::filesystem::path requested(requested_text);
@@ -7915,8 +9251,10 @@ struct GameSession::Impl {
                 buffers.emplace(id, GameBuffer{std::move(bytes), 0, 0});
                 return std::int32_t{id};
             }
+            jump_3: // gen-jump
             if (name == "buffer_get_size")
                 return static_cast<double>(buffers.at(static_cast<int>(n(0))).bytes.size());
+            jump_4: // gen-jump
             if (name == "buffer_seek") {
                 auto &buffer = buffers.at(static_cast<int>(n(0)));
                 const int base = static_cast<int>(n(1));
@@ -7937,6 +9275,7 @@ struct GameSession::Impl {
                         destination, 0, static_cast<std::int64_t>(buffer.bytes.size())));
                 return static_cast<double>(buffer.position);
             }
+            jump_5: // gen-jump
             if (name == "buffer_copy") {
                 if (args.size() < 5)
                     throw Error(ErrorKind::vm, "buffer_copy requires source, source offset, size, "
@@ -7971,6 +9310,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_6: // gen-jump
             if (name == "buffer_md5") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "buffer_md5 requires a buffer, offset and size");
@@ -7981,6 +9321,7 @@ struct GameSession::Impl {
                     std::clamp(n(2), 0.0, static_cast<double>(bytes.size() - offset)));
                 return md5_hex(std::span<const std::uint8_t>(bytes).subspan(offset, size));
             }
+            jump_7: // gen-jump
             if (name == "buffer_get_surface" || name == "buffer_set_surface") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, std::string(name) + " requires a buffer, surface and offset");
@@ -8023,10 +9364,12 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_8: // gen-jump
             if (name == "buffer_delete") {
                 buffers.erase(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_9: // gen-jump
             if (name == "buffer_write") {
                 auto &buffer = buffers.at(static_cast<int>(n(0)));
                 const int type = static_cast<int>(n(1));
@@ -8064,6 +9407,7 @@ struct GameSession::Impl {
                 buffer.position += encoded.size();
                 return std::monostate{};
             }
+            jump_10: // gen-jump
             if (name == "buffer_read") {
                 auto &buffer = buffers.at(static_cast<int>(n(0)));
                 const int type = static_cast<int>(n(1));
@@ -8106,12 +9450,15 @@ struct GameSession::Impl {
                 }
                 return static_cast<double>(value);
             }
+            jump_11: // gen-jump
             auto save_path = [&](std::string str) {
                 const std::filesystem::path p(str);
                 if (is_absolute_or_device_path(p, str) || p.has_parent_path())
                     throw Error(ErrorKind::unsupported, "save path must be a filename");
                 return save_dir / p;
             };
+            switch (jump) { case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 18: goto jump_17; case 19: goto jump_17; case 20: goto jump_17; case 21: goto jump_17; case 22: goto jump_17; case 23: goto jump_17; case 24: goto jump_17; case 25: goto jump_17; case 26: goto jump_17; case 27: goto jump_17; case 28: goto jump_17; case 29: goto jump_17; case 30: goto jump_17; case 31: goto jump_17; case 32: goto jump_17; case 33: goto jump_17; case 34: goto jump_17; case 35: goto jump_17; case 36: goto jump_17; case 37: goto jump_17; case 38: goto jump_17; case 39: goto jump_17; case 40: goto jump_17; case 41: goto jump_17; default: break; } // gen-jump
+            jump_12: // gen-jump
             if (name == "gif_open") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "gif_open requires width and height");
@@ -8133,6 +9480,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{id};
             }
+            jump_13: // gen-jump
             if (name == "gif_add_surface") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "gif_add_surface requires a GIF, surface, and delay");
@@ -8192,6 +9540,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{0};
             }
+            jump_14: // gen-jump
             if (name == "gif_save") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "gif_save requires a GIF and filename");
@@ -8216,6 +9565,7 @@ struct GameSession::Impl {
                     return std::int32_t{-1};
                 }
             }
+            jump_15: // gen-jump
             if (name == "screen_save" || name == "screen_save_part") {
                 if (args.empty() || (name == "screen_save_part" && args.size() < 5))
                     throw Error(ErrorKind::vm, std::string(name) + " requires a filename and crop bounds");
@@ -8262,6 +9612,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_16: // gen-jump
             if (name == "sprite_add") {
                 if (args.size() < 6 || number(args[1]) != 0)
                     return std::int32_t{-1};
@@ -8281,12 +9632,15 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-1};
             }
+            jump_17: // gen-jump
             auto text_file = [&](std::size_t index) -> std::fstream * {
                 if (index >= args.size())
                     throw Error(ErrorKind::vm, "missing built-in argument");
                 const auto found = files.find(static_cast<int>(value_number(args[index])));
                 return found == files.end() ? nullptr : found->second.get();
             };
+            switch (jump) { case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; default: break; } // gen-jump
+            jump_18: // gen-jump
             if (name == "file_exists") {
                 std::error_code error;
                 const auto requested_text = text(0);
@@ -8304,11 +9658,13 @@ struct GameSession::Impl {
                 error.clear();
                 return std::filesystem::is_regular_file(game_dir / requested, error);
             }
+            jump_19: // gen-jump
             if (name == "file_delete") {
                 std::error_code error;
                 std::filesystem::remove(save_path(text(0)), error);
                 return std::monostate{};
             }
+            jump_20: // gen-jump
             if (name == "file_copy") {
                 const auto requested_text = text(0);
                 const std::filesystem::path requested(requested_text);
@@ -8332,6 +9688,7 @@ struct GameSession::Impl {
                                            std::filesystem::copy_options::overwrite_existing, error);
                 return !error;
             }
+            jump_21: // gen-jump
             if (name == "file_rename") {
                 const auto from = save_path(text(0)), to = save_path(text(1));
                 std::error_code error;
@@ -8340,11 +9697,13 @@ struct GameSession::Impl {
                 std::filesystem::rename(from, to, error);
                 return !error;
             }
+            jump_22: // gen-jump
             if (name == "steam_file_delete") {
                 std::error_code error;
                 std::filesystem::remove(save_path(text(0)), error);
                 return !error;
             }
+            jump_23: // gen-jump
             if (name == "steam_file_write_file") {
                 const auto path = save_path(text(0));
                 if (!prepare_save_directory())
@@ -8362,9 +9721,11 @@ struct GameSession::Impl {
                 }
                 return static_cast<bool>(output);
             }
+            jump_24: // gen-jump
             if (name == "buffer_async_group_begin" || name == "buffer_async_group_end" ||
                 name == "buffer_async_group_option")
                 return std::monostate{};
+            jump_25: // gen-jump
             if (name == "buffer_load_async" || name == "buffer_save_async") {
                 if (args.size() < 4)
                     throw Error(ErrorKind::vm,
@@ -8422,6 +9783,7 @@ struct GameSession::Impl {
                 maps.erase(map_id);
                 return std::int32_t{request_id};
             }
+            jump_26: // gen-jump
             if (name == "file_text_open_write" || name == "file_text_open_read" ||
                 name == "file_text_open_append") {
                 const auto requested_text = text(0);
@@ -8455,15 +9817,18 @@ struct GameSession::Impl {
                 files.emplace(id, std::move(file));
                 return std::int32_t{id};
             }
+            jump_27: // gen-jump
             if (name == "file_text_close") {
                 files.erase(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "file_text_write_string" || name == "file_text_write_real") {
                 if (auto *file = text_file(0))
                     *file << text(1);
                 return std::monostate{};
             }
+            jump_29: // gen-jump
             if (name == "file_text_read_real") {
                 auto *file = text_file(0);
                 if (!file)
@@ -8472,6 +9837,7 @@ struct GameSession::Impl {
                 *file >> value;
                 return value;
             }
+            jump_30: // gen-jump
             if (name == "file_text_read_string") {
                 auto *file = text_file(0);
                 if (!file)
@@ -8482,6 +9848,7 @@ struct GameSession::Impl {
                     value.push_back(static_cast<char>(file->get()));
                 return value;
             }
+            jump_31: // gen-jump
             if (name == "file_text_readln") {
                 auto *file = text_file(0);
                 if (!file)
@@ -8490,10 +9857,12 @@ struct GameSession::Impl {
                 std::getline(*file, line);
                 return std::monostate{};
             }
+            jump_32: // gen-jump
             if (name == "file_text_eof") {
                 auto *file = text_file(0);
                 return !file || file->peek() == std::char_traits<char>::eof();
             }
+            jump_33: // gen-jump
             if (name == "file_text_eoln") {
                 auto *file = text_file(0);
                 if (!file)
@@ -8501,11 +9870,13 @@ struct GameSession::Impl {
                 const auto ch = file->peek();
                 return ch == '\r' || ch == '\n' || ch == std::char_traits<char>::eof();
             }
+            jump_34: // gen-jump
             if (name == "file_text_writeln") {
                 if (auto *file = text_file(0))
                     *file << '\n';
                 return std::monostate{};
             }
+            jump_35: // gen-jump
             if (name == "ini_open" || name == "ini_open_from_string") {
                 if (ini.opened())
                     call("ini_close", {}, self, other);
@@ -8518,6 +9889,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_36: // gen-jump
             if (name == "ini_read_real" || name == "ini_read_string") {
                 std::string section_storage, key_storage;
                 const auto section = text_view(0, section_storage);
@@ -8526,25 +9898,30 @@ struct GameSession::Impl {
                     return ini.read_string(section, key, args[2]);
                 return ini.read_real(section, key, args[2]);
             }
+            jump_37: // gen-jump
             if (name == "ini_write_real" || name == "ini_write_string") {
                 std::string section_storage, key_storage, value_storage;
                 ini.write(text_view(0, section_storage), text_view(1, key_storage),
                           text_view(2, value_storage));
                 return std::monostate{};
             }
+            jump_38: // gen-jump
             if (name == "ini_section_exists") {
                 std::string section_storage;
                 return ini.section_exists(text_view(0, section_storage));
             }
+            jump_39: // gen-jump
             if (name == "ini_key_exists") {
                 std::string section_storage, key_storage;
                 return ini.key_exists(text_view(0, section_storage), text_view(1, key_storage));
             }
+            jump_40: // gen-jump
             if (name == "ini_section_delete") {
                 std::string section_storage;
                 ini.delete_section(text_view(0, section_storage));
                 return std::monostate{};
             }
+            jump_41: // gen-jump
             if (name == "ini_key_delete") {
                 std::string section_storage, key_storage;
                 ini.delete_key(text_view(0, section_storage), text_view(1, key_storage));
@@ -8559,11 +9936,15 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(3, dispatch_builtins_3))
             return std::move(*handled);
         auto dispatch_builtins_4 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 8: goto jump_5; case 9: goto jump_5; case 10: goto jump_5; case 11: goto jump_5; case 12: goto jump_5; case 13: goto jump_5; case 16: goto jump_5; case 17: goto jump_5; case 18: goto jump_5; case 19: goto jump_5; case 20: goto jump_5; case 21: goto jump_5; case 22: goto jump_5; case 23: goto jump_5; case 24: goto jump_5; case 25: goto jump_5; case 26: goto jump_5; case 27: goto jump_5; case 28: goto jump_5; case 29: goto jump_5; case 30: goto jump_5; case 31: goto jump_5; case 32: goto jump_5; case 33: goto jump_5; case 34: goto jump_5; default: break; } // gen-jump
             if (name == "steam_initialised" || name == "steam_is_overlay_enabled" ||
                 name == "steam_file_exists")
                 return false;
+            jump_1: // gen-jump
             if (name == "math_get_epsilon")
                 return comparison_epsilon;
+            jump_2: // gen-jump
             if (name == "math_set_epsilon") {
                 const double epsilon = n(0);
                 if (!std::isfinite(epsilon) || epsilon < 0 || epsilon >= 1)
@@ -8571,6 +9952,7 @@ struct GameSession::Impl {
                 comparison_epsilon = epsilon;
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "randomize" || name == "randomise") {
                 const auto seed = fixed_seed
                     ? *fixed_seed
@@ -8580,12 +9962,14 @@ struct GameSession::Impl {
                     random.seed(seed);
                 return static_cast<double>(seed);
             }
+            jump_4: // gen-jump
             if (name == "random_set_seed") {
                 const auto seed = static_cast<std::uint32_t>(number(args[0]));
                 fixed_seed = seed;
                 random.seed(seed);
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             auto animation_channel_struct = [](const AnimationCurveChannel &channel) {
                 StructPtr result = make_struct();
                 result->variables["name"] = std::string(channel.name);
@@ -8602,6 +9986,8 @@ struct GameSession::Impl {
                 result->variables["points"] = std::move(points);
                 return result;
             };
+            switch (jump) { case 8: goto jump_6; case 9: goto jump_6; case 10: goto jump_6; case 11: goto jump_6; case 12: goto jump_6; case 13: goto jump_6; case 16: goto jump_6; case 17: goto jump_6; case 18: goto jump_6; case 19: goto jump_6; case 20: goto jump_6; case 21: goto jump_6; case 22: goto jump_6; case 23: goto jump_6; case 24: goto jump_6; case 25: goto jump_6; case 26: goto jump_6; case 27: goto jump_6; case 28: goto jump_6; case 29: goto jump_6; case 30: goto jump_6; case 31: goto jump_6; case 32: goto jump_6; case 33: goto jump_6; case 34: goto jump_6; default: break; } // gen-jump
+            jump_6: // gen-jump
             auto find_animation_curve = [&](const Value &value) -> const AnimationCurve * {
                 if (value_is_string(value)) {
                     const auto curve_name = value_text(value);
@@ -8628,6 +10014,8 @@ struct GameSession::Impl {
                 }
                 return nullptr;
             };
+            switch (jump) { case 8: goto jump_7; case 9: goto jump_7; case 10: goto jump_7; case 11: goto jump_7; case 12: goto jump_7; case 13: goto jump_7; case 16: goto jump_7; case 17: goto jump_7; case 18: goto jump_7; case 19: goto jump_7; case 20: goto jump_7; case 21: goto jump_7; case 22: goto jump_7; case 23: goto jump_7; case 24: goto jump_7; case 25: goto jump_7; case 26: goto jump_7; case 27: goto jump_7; case 28: goto jump_7; case 29: goto jump_7; case 30: goto jump_7; case 31: goto jump_7; case 32: goto jump_7; case 33: goto jump_7; case 34: goto jump_7; default: break; } // gen-jump
+            jump_7: // gen-jump
             auto evaluate_animation_points = [](std::span<const AnimationCurvePoint> points, int type,
                                                 double position) {
                 if (points.empty())
@@ -8677,8 +10065,11 @@ struct GameSession::Impl {
                               (2 * p0.value - 5 * left.value + 4 * right.value - p3.value) * t2 +
                               (-p0.value + 3 * left.value - 3 * right.value + p3.value) * t3);
             };
+            switch (jump) { case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 16: goto jump_14; case 17: goto jump_14; case 18: goto jump_14; case 19: goto jump_14; case 20: goto jump_14; case 21: goto jump_14; case 22: goto jump_14; case 23: goto jump_14; case 24: goto jump_14; case 25: goto jump_14; case 26: goto jump_14; case 27: goto jump_14; case 28: goto jump_14; case 29: goto jump_14; case 30: goto jump_14; case 31: goto jump_14; case 32: goto jump_14; case 33: goto jump_14; case 34: goto jump_14; default: break; } // gen-jump
+            jump_8: // gen-jump
             if (name == "audio_get_recorder_count")
                 return std::int32_t{audio_recorder_count()};
+            jump_9: // gen-jump
             if (name == "audio_get_recorder_info") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "audio_get_recorder_info requires a recorder index");
@@ -8699,6 +10090,7 @@ struct GameSession::Impl {
                 info->second.set({true, "channels"}, Value{std::int32_t{1}}, false);
                 return std::int32_t{map_id};
             }
+            jump_10: // gen-jump
             if (name == "audio_start_recording") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "audio_start_recording requires a recorder index");
@@ -8744,6 +10136,7 @@ struct GameSession::Impl {
                 return std::int32_t{-1};
 #endif
             }
+            jump_11: // gen-jump
             if (name == "audio_stop_recording") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "audio_stop_recording requires a recording channel");
@@ -8757,6 +10150,7 @@ struct GameSession::Impl {
 #endif
                 return std::monostate{};
             }
+            jump_12: // gen-jump
             if (name == "animcurve_get" || name == "animcurve_get_channel" ||
                 name == "animcurve_get_channel_index") {
                 if (args.empty())
@@ -8800,6 +10194,7 @@ struct GameSession::Impl {
                            ? Value{static_cast<std::int32_t>(channel_index)}
                            : Value{animation_channel_struct(curve->channels[channel_index])};
             }
+            jump_13: // gen-jump
             if (name == "animcurve_channel_evaluate") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "animcurve_channel_evaluate requires channel and position");
@@ -8834,6 +10229,7 @@ struct GameSession::Impl {
                 return evaluate_animation_points(values, static_cast<int>(value_number(type_value->second)),
                                                  position);
             }
+            jump_14: // gen-jump
             auto audio_falloff_gain = [&](double x, double y, double z, double reference, double maximum,
                                           double factor) {
                 if (audio_falloff_model == 0)
@@ -8877,6 +10273,8 @@ struct GameSession::Impl {
                 }
                 return gain;
             };
+            switch (jump) { case 16: goto jump_15; case 17: goto jump_15; case 18: goto jump_15; case 19: goto jump_15; case 20: goto jump_15; case 21: goto jump_15; case 22: goto jump_15; case 23: goto jump_15; case 24: goto jump_15; case 25: goto jump_15; case 26: goto jump_15; case 27: goto jump_15; case 28: goto jump_15; case 29: goto jump_15; case 30: goto jump_15; case 31: goto jump_15; case 32: goto jump_15; case 33: goto jump_15; case 34: goto jump_15; default: break; } // gen-jump
+            jump_15: // gen-jump
             auto refresh_audio_emitter = [&](AudioEmitterState &emitter) {
                 std::erase_if(emitter.voices, [&](const auto &entry) {
                     const int voice = entry.first;
@@ -8890,19 +10288,24 @@ struct GameSession::Impl {
                     return false;
                 });
             };
+            switch (jump) { case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; default: break; } // gen-jump
+            jump_16: // gen-jump
             if (name == "audio_falloff_set_model") {
                 audio_falloff_model = std::clamp(number(args[0]), 0, 8);
                 for (auto &[id, emitter] : audio_emitters)
                     refresh_audio_emitter(emitter);
                 return std::monostate{};
             }
+            jump_17: // gen-jump
             if (name == "audio_emitter_create") {
                 const int id = next_audio_emitter++;
                 audio_emitters.try_emplace(id);
                 return std::int32_t{id};
             }
+            jump_18: // gen-jump
             if (name == "audio_emitter_exists")
                 return audio_emitters.contains(number(args[0]));
+            jump_19: // gen-jump
             if (name == "audio_emitter_free") {
                 const int id = number(args[0]);
                 if (const auto emitter = audio_emitters.find(id); emitter != audio_emitters.end()) {
@@ -8912,17 +10315,20 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_20: // gen-jump
             if (name == "audio_listener_position") {
                 audio_listener_position = {n(0), n(1), n(2)};
                 for (auto &[id, emitter] : audio_emitters)
                     refresh_audio_emitter(emitter);
                 return std::monostate{};
             }
+            jump_21: // gen-jump
             if (name == "audio_listener_orientation") {
                 for (std::size_t i = 0; i < audio_listener_orientation.size(); ++i)
                     audio_listener_orientation[i] = n(i);
                 return std::monostate{};
             }
+            jump_22: // gen-jump
             if (name == "audio_emitter_position" || name == "audio_emitter_velocity" ||
                 name == "audio_emitter_falloff" || name == "audio_emitter_gain" ||
                 name == "audio_emitter_pitch" || name == "audio_emitter_get_gain" ||
@@ -8969,6 +10375,7 @@ struct GameSession::Impl {
                     return emitter.vz;
                 return std::monostate{};
             }
+            jump_23: // gen-jump
             if (name == "audio_play_sound_on") {
                 auto &emitter = audio_emitters.at(number(args[0]));
                 const int voice = audio.play(number(args[1]), n(2) != 0, n(3));
@@ -8986,6 +10393,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{voice};
             }
+            jump_24: // gen-jump
             if (name == "audio_play_sound_at") {
                 const double x = n(1), y = n(2), z = n(3);
                 const double reference = n(4), maximum = n(5), factor = n(6);
@@ -9000,6 +10408,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{voice};
             }
+            jump_25: // gen-jump
             if (name == "audio_set_master_gain") {
                 const auto listener = static_cast<int>(n(0));
                 const auto gain = n(1);
@@ -9011,6 +10420,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_26: // gen-jump
             if (name == "audio_master_gain") {
                 const auto gain = n(0);
                 if (!std::isfinite(gain))
@@ -9019,24 +10429,32 @@ struct GameSession::Impl {
                                         std::memory_order_relaxed);
                 return std::monostate{};
             }
+            jump_27: // gen-jump
             if (name == "audio_group_load")
                 return audio.load_group(static_cast<int>(n(0)));
+            jump_28: // gen-jump
             if (name == "audio_group_is_loaded")
                 return audio.group_is_loaded(static_cast<int>(n(0)));
+            jump_29: // gen-jump
             if (name == "audio_group_set_gain") {
                 audio.group_gain(static_cast<int>(n(0)), n(1), args.size() > 2 ? n(2) : 0);
                 return std::monostate{};
             }
+            jump_30: // gen-jump
             if (name == "audio_group_get_gain")
                 return audio.group_gain(static_cast<int>(n(0)));
+            jump_31: // gen-jump
             if (name == "audio_channel_num") {
                 audio.channel_limit(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_32: // gen-jump
             if (name == "audio_exists")
                 return audio.sound_exists(static_cast<int>(n(0)));
+            jump_33: // gen-jump
             if (name == "audio_get_name")
                 return std::string(audio.sound_name(static_cast<int>(n(0))));
+            jump_34: // gen-jump
             if (gmrt_project && name.starts_with("audio_")) {
                 if (name == "audio_play_sound" || name == "audio_create_stream")
                     return std::int32_t{-1};
@@ -9102,6 +10520,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(4, dispatch_builtins_4))
             return std::move(*handled);
         auto dispatch_builtins_5 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; default: break; } // gen-jump
             if (name == "texture_prefetch") {
                 if (!args.empty() && value_is_string(args[0])) {
                     const auto group = text(0);
@@ -9114,6 +10534,7 @@ struct GameSession::Impl {
                     assets.prefetch(found->second.first);
                 return std::monostate{};
             }
+            jump_1: // gen-jump
             if (name == "texture_is_ready") {
                 if (!args.empty() && value_is_string(args[0]))
                     return loaded_texture_groups.contains(text(0));
@@ -9121,6 +10542,7 @@ struct GameSession::Impl {
                        (texture_surfaces.contains(static_cast<int>(n(0))) &&
                         surface_exists(texture_surfaces.at(static_cast<int>(n(0)))));
             }
+            jump_2: // gen-jump
             if (name == "texture_flush") {
                 if (!args.empty() && value_is_string(args[0])) {
                     const auto group = text(0);
@@ -9129,10 +10551,13 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "texturegroup_get_textures")
                 return ArrayPtr(new ArrayValue);
+            jump_4: // gen-jump
             if (name == "sprite_get_texture")
                 return std::int32_t{sprite_texture_handle(static_cast<int>(n(0)), n(1))};
+            jump_5: // gen-jump
             if (name == "sprite_get_uvs" || name == "texture_get_uvs") {
                 int sprite_id = -1;
                 double frame = 0;
@@ -9159,6 +10584,7 @@ struct GameSession::Impl {
                     result->elements[static_cast<std::int32_t>(index)] = values[index];
                 return result;
             }
+            jump_6: // gen-jump
             if (name == "texture_get_texel_width" || name == "texture_get_texel_height" ||
                 name == "texture_get_width" || name == "texture_get_height") {
                 const auto texture = sprite_textures.find(number(args[0]));
@@ -9182,18 +10608,22 @@ struct GameSession::Impl {
                 return name == "texture_get_width" ? (texel_width > 0 ? 1.0 / texel_width : 0.0)
                                                    : (texel_height > 0 ? 1.0 / texel_height : 0.0);
             }
+            jump_7: // gen-jump
             if (name == "gpu_set_texrepeat" || name == "gpu_set_tex_repeat" || name == "gpu_set_texrepeat_ext" ||
                 name == "gpu_set_tex_repeat_ext") {
                 const std::size_t val_idx = name.ends_with("_ext") ? 1 : 0;
                 gpu_texture_repeat = args.size() <= val_idx || n(val_idx) != 0;
                 return std::monostate{};
             }
+            jump_8: // gen-jump
             if (name == "gpu_get_texrepeat" || name == "gpu_get_tex_repeat" || name == "gpu_get_texrepeat_ext" ||
                 name == "gpu_get_tex_repeat_ext")
                 return gpu_texture_repeat;
+            jump_9: // gen-jump
             if (name == "gpu_set_texfilter" || name == "gpu_set_tex_filter" || name == "gpu_set_texfilter_ext" ||
                 name == "gpu_set_tex_filter_ext")
                 return std::monostate{};
+            jump_10: // gen-jump
             if (name == "gpu_get_texfilter" || name == "gpu_get_tex_filter" || name == "gpu_get_texfilter_ext" ||
                 name == "gpu_get_tex_filter_ext")
                 return false;
@@ -9202,6 +10632,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(5, dispatch_builtins_5))
             return std::move(*handled);
         auto dispatch_builtins_6 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; case 70: goto jump_70; case 71: goto jump_71; case 72: goto jump_72; case 73: goto jump_73; case 74: goto jump_74; case 75: goto jump_75; case 76: goto jump_76; case 77: goto jump_77; case 78: goto jump_78; case 79: goto jump_79; case 80: goto jump_80; case 81: goto jump_81; case 82: goto jump_82; case 83: goto jump_83; case 84: goto jump_84; case 85: goto jump_85; case 86: goto jump_86; case 87: goto jump_87; case 88: goto jump_88; case 89: goto jump_89; case 90: goto jump_90; case 91: goto jump_91; case 92: goto jump_92; case 93: goto jump_93; case 94: goto jump_94; case 95: goto jump_95; case 96: goto jump_96; case 97: goto jump_97; case 98: goto jump_98; case 99: goto jump_99; default: break; } // gen-jump
             if (name == "layer_background_create") {
                 auto *layer = find_layer(layer_id_argument(0));
                 const int sprite_id = static_cast<int>(n(1));
@@ -9213,10 +10645,12 @@ struct GameSession::Impl {
                 layer->backgrounds.push_back(background);
                 return std::int32_t{background.id};
             }
+            jump_1: // gen-jump
             if (name == "layer_background_exists") {
                 const auto element = find_layer_background(static_cast<int>(n(1)));
                 return element.second && element.first && element.first->id == layer_id_argument(0);
             }
+            jump_2: // gen-jump
             if (name == "layer_background_destroy") {
                 const int layer_id = layer_id_argument(0), element_id = static_cast<int>(n(1));
                 if (auto *layer = find_layer(layer_id))
@@ -9225,6 +10659,7 @@ struct GameSession::Impl {
                     });
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "layer_background_get_id") {
                 if (const auto *layer = find_layer(layer_id_argument(0)))
                     return std::int32_t{layer->backgrounds.empty() ? -1 : layer->backgrounds.front().id};
@@ -9233,6 +10668,7 @@ struct GameSession::Impl {
                         return std::int32_t{background.second->id};
                 return std::int32_t{-1};
             }
+            jump_4: // gen-jump
             if (name == "layer_background_get_sprite" ||
                 name == "layer_background_get_index" || name == "layer_background_get_blend" ||
                 name == "layer_background_get_alpha" || name == "layer_background_get_htiled" ||
@@ -9265,6 +10701,7 @@ struct GameSession::Impl {
                     return value.speed;
                 return value.visible;
             }
+            jump_5: // gen-jump
             if (name == "layer_background_change" || name == "layer_background_sprite" ||
                 name == "layer_background_blend" || name == "layer_background_alpha" ||
                 name == "layer_background_htiled" || name == "layer_background_vtiled" ||
@@ -9306,6 +10743,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_6: // gen-jump
             if (name == "layer_get_all") {
                 std::vector<int> ids;
                 if (current_room >= 0 && static_cast<std::size_t>(current_room) < rooms.size()) {
@@ -9316,6 +10754,7 @@ struct GameSession::Impl {
                 }
                 return make_id_array(ids);
             }
+            jump_7: // gen-jump
             if (name == "layer_get_id") {
                 if (current_room >= 0 && static_cast<std::size_t>(current_room) < rooms.size()) {
                     const auto &current = rooms[static_cast<std::size_t>(current_room)];
@@ -9327,25 +10766,31 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-1};
             }
+            jump_8: // gen-jump
             if (name == "layer_exists")
                 return find_layer(layer_id_argument(0)) != nullptr;
+            jump_9: // gen-jump
             if (name == "layer_set_visible") {
                 if (auto *layer = find_layer(layer_id_argument(0)))
                     layer->visible = n(1) != 0;
                 return std::monostate{};
             }
+            jump_10: // gen-jump
             if (name == "layer_get_visible") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 return layer && layer->visible;
             }
+            jump_11: // gen-jump
             if (name == "layer_get_name") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 return layer ? Value{layer->name} : Value{std::string{}};
             }
+            jump_12: // gen-jump
             if (name == "layer_get_depth") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 return std::int32_t{layer ? layer->depth : 0};
             }
+            jump_13: // gen-jump
             if (name == "layer_depth") {
                 const int layer_id = layer_id_argument(0);
                 const int depth = static_cast<int>(n(1));
@@ -9367,6 +10812,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_14: // gen-jump
             if (name == "layer_x" || name == "layer_y") {
                 if (auto *layer = find_layer(layer_id_argument(0))) {
                     const auto x = name == "layer_x" ? n(1) : layer->x;
@@ -9375,6 +10821,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_15: // gen-jump
             if (name == "layer_hspeed" || name == "layer_vspeed") {
                 if (auto *layer = find_layer(layer_id_argument(0))) {
                     if (name == "layer_hspeed")
@@ -9384,6 +10831,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_16: // gen-jump
             if (name == "layer_get_x" || name == "layer_get_y" || name == "layer_get_hspeed" ||
                 name == "layer_get_vspeed") {
                 const auto *layer = find_layer(layer_id_argument(0));
@@ -9397,15 +10845,19 @@ struct GameSession::Impl {
                     return layer->hspeed;
                 return layer->vspeed;
             }
+            jump_17: // gen-jump
             if (name == "layer_force_draw_depth") {
                 force_draw_depth = n(0) != 0;
                 forced_depth = static_cast<int>(n(1));
                 return std::monostate{};
             }
+            jump_18: // gen-jump
             if (name == "layer_is_draw_depth_forced")
                 return force_draw_depth;
+            jump_19: // gen-jump
             if (name == "layer_get_forced_depth")
                 return force_draw_depth ? forced_depth : 0;
+            jump_20: // gen-jump
             if (name == "layer_destroy") {
                 if (current_room < 0 || static_cast<std::size_t>(current_room) >= rooms.size())
                     return std::monostate{};
@@ -9433,11 +10885,13 @@ struct GameSession::Impl {
                 tile_layer_offsets.erase(layer_id);
                 return std::monostate{};
             }
+            jump_21: // gen-jump
             if (name == "layer_shader") {
                 if (auto *layer = find_layer(layer_id_argument(0)))
                     layer->shader = static_cast<int>(n(1));
                 return std::monostate{};
             }
+            jump_22: // gen-jump
             if (name == "layer_script_begin" || name == "layer_script_end") {
                 if (auto *layer = find_layer(layer_id_argument(0))) {
                     Value script = args.size() > 1 ? args[1] : Value{std::monostate{}};
@@ -9450,6 +10904,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_23: // gen-jump
             if (name == "layer_get_id_at_depth") {
                 const int depth = static_cast<int>(n(0));
                 std::vector<int> ids;
@@ -9463,6 +10918,7 @@ struct GameSession::Impl {
                     ids.push_back(-1);
                 return make_id_array(ids);
             }
+            jump_24: // gen-jump
             if (name == "layer_create") {
                 if (current_room < 0 || static_cast<std::size_t>(current_room) >= rooms.size())
                     return std::int32_t{-1};
@@ -9476,14 +10932,17 @@ struct GameSession::Impl {
                 current.layer_indices.try_emplace(current.layers.back().id, current.layers.size() - 1);
                 return std::int32_t{next_dynamic_layer_id - 1};
             }
+            jump_25: // gen-jump
             if (name == "layer_tilemap_get_id") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 return std::int32_t{layer ? layer->tile_element_id : -1};
             }
+            jump_26: // gen-jump
             if (name == "layer_tilemap_exists") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 return layer && layer->tile_element_id == static_cast<int>(n(1));
             }
+            jump_27: // gen-jump
             if (name == "draw_tile") {
                 if (args.size() < 5)
                     throw Error(ErrorKind::vm,
@@ -9509,6 +10968,7 @@ struct GameSession::Impl {
                                  tile_data);
                 return std::int32_t{0};
             }
+            jump_28: // gen-jump
             if (name == "draw_tilemap") {
                 if (args.size() < 3)
                     throw Error(ErrorKind::vm, "draw_tilemap requires a tilemap ID and position");
@@ -9545,6 +11005,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_29: // gen-jump
             if (name == "tilemap_set" || name == "tilemap_set_at_pixel") {
                 if (args.size() < 4)
                     throw Error(ErrorKind::vm, std::string(name) + " requires tile data and coordinates");
@@ -9616,6 +11077,7 @@ struct GameSession::Impl {
                 }
                 return true;
             }
+            jump_30: // gen-jump
             if (name == "tilemap_clear" || name == "tilemap_set_width" || name == "tilemap_set_height" ||
                 name == "tilemap_tileset") {
                 auto *layer = find_tilemap_layer(static_cast<int>(n(0)));
@@ -9660,8 +11122,10 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_31: // gen-jump
             if (name == "tilemap_get_frame")
                 return 0.0;
+            jump_32: // gen-jump
             if (name == "tilemap_get" || name == "tilemap_get_at_pixel" ||
                 name == "tilemap_get_tileset" || name == "tilemap_get_width" ||
                 name == "tilemap_get_height" || name == "tilemap_get_tile_width" ||
@@ -9720,6 +11184,7 @@ struct GameSession::Impl {
                 return tile == room.tiles.end() ? Value{std::int32_t{0}}
                                                 : Value{static_cast<std::int32_t>(tile->tile_data)};
             }
+            jump_33: // gen-jump
             if (name == "layer_get_all_elements") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 std::vector<int> ids;
@@ -9736,6 +11201,7 @@ struct GameSession::Impl {
                 }
                 return make_id_array(ids);
             }
+            jump_34: // gen-jump
             if (name == "layer_get_element_type") {
                 const int id = static_cast<int>(n(0));
                 const auto sprite = find_layer_sprite(id);
@@ -9760,11 +11226,13 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-1};
             }
+            jump_35: // gen-jump
             if (name == "layer_instance_get_instance") {
                 const int element_id = number(args[0]);
                 const auto instance = find_alive_instance_by_id(element_id);
                 return std::int32_t{instance ? instance->id : -1};
             }
+            jump_36: // gen-jump
             if (name == "layer_get_element_layer") {
                 const int element_id = number(args[0]);
                 if (const auto sprite = find_layer_sprite(element_id); sprite.first)
@@ -9782,6 +11250,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-1};
             }
+            jump_37: // gen-jump
             if (name == "layer_tile_get_x" || name == "layer_tile_get_y") {
                 const auto tile = find_layer_tile(static_cast<int>(n(0)));
                 if (!tile.second)
@@ -9795,6 +11264,7 @@ struct GameSession::Impl {
                 return name == "layer_tile_get_x" ? tile.second->x + layer_x + legacy_x
                                                   : tile.second->y + layer_y + legacy_y;
             }
+            jump_38: // gen-jump
             if (name == "layer_tile_x" || name == "layer_tile_y" || name == "layer_tile_alpha" ||
                 name == "layer_tile_visible") {
                 auto tile = find_layer_tile(static_cast<int>(n(0)));
@@ -9836,6 +11306,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_39: // gen-jump
             if (name == "layer_sprite_get_id") {
                 const auto *layer = find_layer(layer_id_argument(0));
                 if (!layer)
@@ -9845,10 +11316,12 @@ struct GameSession::Impl {
                                  [&](const LayerSprite &sprite) { return sprite.name == text(1); });
                 return std::int32_t{found == layer->sprites.end() ? -1 : found->id};
             }
+            jump_40: // gen-jump
             if (name == "layer_sprite_exists") {
                 const auto sprite = find_layer_sprite(number(args[1]));
                 return sprite.first && sprite.second && sprite.first->id == layer_id_argument(0);
             }
+            jump_41: // gen-jump
             if (name == "layer_sprite_destroy") {
                 const int id = static_cast<int>(n(0));
                 const auto sprite = find_layer_sprite(id);
@@ -9857,12 +11330,14 @@ struct GameSession::Impl {
                                   [id](const LayerSprite &item) { return item.id == id; });
                 return std::monostate{};
             }
+            jump_42: // gen-jump
             if (name == "layer_sprite_get_x" || name == "layer_sprite_get_y") {
                 const auto sprite = find_layer_sprite(static_cast<int>(n(0)));
                 if (!sprite.second)
                     return 0.0;
                 return name == "layer_sprite_get_x" ? sprite.second->x : sprite.second->y;
             }
+            jump_43: // gen-jump
             if (name == "layer_sprite_get_xscale" || name == "layer_sprite_get_yscale" ||
                 name == "layer_sprite_get_angle" || name == "layer_sprite_get_speed" ||
                 name == "layer_sprite_get_index" || name == "layer_sprite_get_alpha" ||
@@ -9884,10 +11359,12 @@ struct GameSession::Impl {
                     return static_cast<double>((sprite.second->color >> 24) & 0xff) / 255.0;
                 return static_cast<std::int32_t>(sprite.second->color & 0xffffffU);
             }
+            jump_44: // gen-jump
             if (name == "layer_sprite_get_sprite") {
                 const auto sprite = find_layer_sprite(static_cast<int>(n(0)));
                 return std::int32_t{sprite.second ? sprite.second->sprite : -1};
             }
+            jump_45: // gen-jump
             if (name == "layer_sprite_change" || name == "layer_sprite_index" ||
                 name == "layer_sprite_speed" || name == "layer_sprite_x" || name == "layer_sprite_y" ||
                 name == "layer_sprite_xscale" || name == "layer_sprite_yscale" ||
@@ -9925,6 +11402,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_46: // gen-jump
             if (name == "layer_sprite_create") {
                 auto *layer = find_layer(layer_id_argument(0));
                 const int sprite_id = static_cast<int>(n(3));
@@ -9938,6 +11416,7 @@ struct GameSession::Impl {
                 layer->sprites.push_back(sprite);
                 return std::int32_t{sprite.id};
             }
+            jump_47: // gen-jump
             if (name == "layer_element_move") {
                 auto *target = find_layer(layer_id_argument(0));
                 const int element_id = static_cast<int>(n(1));
@@ -9950,10 +11429,13 @@ struct GameSession::Impl {
                 target->sprites.push_back(element);
                 return std::monostate{};
             }
+            jump_48: // gen-jump
             if (name == "sprite_get_number")
                 return static_cast<double>(assets.sprite(static_cast<int>(n(0))).frames.size());
+            jump_49: // gen-jump
             if (name == "sprite_duplicate")
                 return std::int32_t{assets.duplicate_sprite(number(args[0]))};
+            jump_50: // gen-jump
             if (name == "sprite_get_info") {
                 const int id = number(args[0]);
                 const GameAssets::Sprite *sprite = assets.sprite_exists(id) ? &assets.sprite(id) : nullptr;
@@ -10000,19 +11482,24 @@ struct GameSession::Impl {
                 info->variables["frames"] = frames;
                 return info;
             }
+            jump_51: // gen-jump
             if (name == "sprite_get_speed_type")
                 return std::int32_t{0};
+            jump_52: // gen-jump
             if (name == "sprite_exists")
                 return assets.sprite_exists(static_cast<int>(n(0)));
+            jump_53: // gen-jump
             if (name == "sprite_get_name") {
                 const int id = static_cast<int>(n(0));
                 return assets.sprite_exists(id) ? std::string(assets.sprite_name(id)) : std::string{};
             }
+            jump_54: // gen-jump
             if (name == "sprite_set_offset") {
                 assets.set_sprite_offset(static_cast<int>(n(0)), static_cast<int>(n(1)),
                                          static_cast<int>(n(2)));
                 return std::monostate{};
             }
+            jump_55: // gen-jump
             if (name == "sprite_create_from_surface") {
                 const int surface_id = static_cast<int>(n(0));
                 const Canvas *source = nullptr;
@@ -10033,16 +11520,21 @@ struct GameSession::Impl {
                 return std::int32_t{assets.create_sprite_from_surface(
                     *source, x, y, width, height, remove_background, smooth, origin_x, origin_y)};
             }
+            jump_56: // gen-jump
             if (name == "sprite_delete")
                 return assets.delete_sprite(number(args[0]));
+            jump_57: // gen-jump
             if (name == "sprite_replace")
                 return false;
+            jump_58: // gen-jump
             if (name == "sprite_collision_mask")
                 return std::monostate{};
+            jump_59: // gen-jump
             if (name == "background_get_width" || name == "background_get_height") {
                 const auto [width, height] = assets.background_size(static_cast<int>(n(0)));
                 return std::int32_t{name == "background_get_width" ? width : height};
             }
+            jump_60: // gen-jump
             if (name == "sprite_get_width" || name == "sprite_get_height" || name == "sprite_get_xoffset" ||
                 name == "sprite_get_yoffset") {
                 const int id = static_cast<int>(n(0));
@@ -10057,19 +11549,23 @@ struct GameSession::Impl {
                     return std::int32_t{spr.ox};
                 return std::int32_t{spr.oy};
             }
+            jump_61: // gen-jump
             if (name == "sprite_set_bbox") {
                 assets.set_sprite_bbox(number(args[0]), number(args[1]), number(args[2]), number(args[3]),
                                        number(args[4]));
                 return std::monostate{};
             }
+            jump_62: // gen-jump
             if (name == "sprite_set_bbox_mode") {
                 assets.set_sprite_bbox_mode(number(args[0]), number(args[1]));
                 return std::monostate{};
             }
+            jump_63: // gen-jump
             if (name == "sprite_get_bbox_mode") {
                 const int id = number(args[0]);
                 return std::int32_t{assets.sprite_exists(id) ? assets.sprite_bbox_mode(id) : -1};
             }
+            jump_64: // gen-jump
             if (name == "sprite_get_bbox_left" || name == "sprite_get_bbox_right" ||
                 name == "sprite_get_bbox_top" || name == "sprite_get_bbox_bottom") {
                 const int id = static_cast<int>(n(0));
@@ -10084,37 +11580,48 @@ struct GameSession::Impl {
                     return std::int32_t{sprite.top};
                 return std::int32_t{sprite.bottom};
             }
+            jump_65: // gen-jump
             if (name == "draw_set_color" || name == "draw_set_colour") {
                 draw_color = static_cast<unsigned>(n(0));
                 current_canvas().color(draw_color);
                 return std::monostate{};
             }
+            jump_66: // gen-jump
             if (name == "draw_get_color")
                 return static_cast<double>(draw_color);
+            jump_67: // gen-jump
             if (name == "draw_set_alpha") {
                 draw_alpha = n(0);
                 current_canvas().alpha(draw_alpha);
                 return std::monostate{};
             }
+            jump_68: // gen-jump
             if (name == "draw_get_alpha")
                 return draw_alpha;
+            jump_69: // gen-jump
             if (name == "font_add_sprite_ext")
                 return static_cast<std::int32_t>(assets.add_sprite_font(static_cast<int>(n(0)), text(1),
                                                                         n(2) != 0, static_cast<int>(n(3))));
+            jump_70: // gen-jump
             if (name == "draw_set_font") {
                 draw_font = static_cast<int>(n(0));
                 return std::monostate{};
             }
+            jump_71: // gen-jump
             if (name == "draw_get_font")
                 return std::int32_t{draw_font};
+            jump_72: // gen-jump
             if (name == "draw_set_halign") {
                 halign = static_cast<int>(n(0));
                 return std::monostate{};
             }
+            jump_73: // gen-jump
             if (name == "draw_get_halign")
                 return std::int32_t{halign};
+            jump_74: // gen-jump
             if (name == "matrix_build_identity")
                 return matrix_value(identity_matrix());
+            jump_75: // gen-jump
             if (name == "matrix_get" || name == "matrix_set") {
                 const int type = number(args[0]);
                 if (type < 0 || type >= static_cast<int>(transform_matrices.size()))
@@ -10124,6 +11631,7 @@ struct GameSession::Impl {
                 transform_matrices[static_cast<std::size_t>(type)] = matrix_from_value(args[1]);
                 return std::monostate{};
             }
+            jump_76: // gen-jump
             if (name == "matrix_multiply") {
                 Matrix4 result = multiply_matrix(matrix_from_value(args[0]), matrix_from_value(args[1]));
                 if (args.size() > 2) {
@@ -10137,6 +11645,7 @@ struct GameSession::Impl {
                 }
                 return matrix_value(result);
             }
+            jump_77: // gen-jump
             if (name == "matrix_build_lookat" || name == "matrix_build_projection_ortho" ||
                 name == "matrix_build_projection_perspective" ||
                 name == "matrix_build_projection_perspective_fov") {
@@ -10246,6 +11755,7 @@ struct GameSession::Impl {
                 }
                 return matrix_value(result);
             }
+            jump_78: // gen-jump
             if (name == "camera_create" || name == "camera_create_view") {
                 const int id = next_camera_id++;
                 Camera camera;
@@ -10272,6 +11782,7 @@ struct GameSession::Impl {
                 cameras.emplace(id, camera);
                 return std::int32_t{id};
             }
+            jump_79: // gen-jump
             if (name == "camera_destroy") {
                 const int id = static_cast<int>(n(0));
                 cameras.erase(id);
@@ -10282,10 +11793,13 @@ struct GameSession::Impl {
                     active_camera_id = -1;
                 return std::monostate{};
             }
+            jump_80: // gen-jump
             if (name == "camera_get_active")
                 return std::int32_t{active_camera_id >= 0 ? active_camera_id : camera_for_view(0)};
+            jump_81: // gen-jump
             if (name == "camera_get_default")
                 return std::int32_t{camera_for_view(0)};
+            jump_82: // gen-jump
             if (name == "camera_set_default") {
                 const int id = number(args[0]);
                 (void)camera_for_id(id);
@@ -10294,6 +11808,7 @@ struct GameSession::Impl {
                 sync_camera_to_views(id);
                 return std::monostate{};
             }
+            jump_83: // gen-jump
             if (name == "room_get_camera") {
                 if (args.size() < 2)
                     throw Error(ErrorKind::vm, "room_get_camera requires a room and view index");
@@ -10310,25 +11825,30 @@ struct GameSession::Impl {
                     return std::int32_t{number(value->second)};
                 return std::int32_t{-1};
             }
+            jump_84: // gen-jump
             if (name == "camera_set_view_mat" || name == "camera_set_proj_mat") {
                 auto &camera = camera_for_id(number(args[0]));
                 auto &target = name == "camera_set_view_mat" ? camera.view_matrix : camera.projection_matrix;
                 target = matrix_from_value(args[1]);
                 return std::monostate{};
             }
+            jump_85: // gen-jump
             if (name == "camera_get_view_mat" || name == "camera_get_proj_mat") {
                 const auto &camera = camera_for_id(number(args[0]));
                 return matrix_value(name == "camera_get_view_mat" ? camera.view_matrix
                                                                   : camera.projection_matrix);
             }
+            jump_86: // gen-jump
             if (name == "camera_apply") {
                 active_camera_id = static_cast<int>(n(0));
                 (void)camera_for_id(active_camera_id);
                 sync_camera_to_views(active_camera_id);
                 return true;
             }
+            jump_87: // gen-jump
             if (name == "view_get_camera")
                 return std::int32_t{camera_for_view(view_index())};
+            jump_88: // gen-jump
             if (name == "view_set_camera") {
                 const int view = view_index();
                 const int id = number(n(1));
@@ -10345,6 +11865,7 @@ struct GameSession::Impl {
                 engine["view_object" + view_suffix(view)] = std::int32_t{camera.target};
                 return std::monostate{};
             }
+            jump_89: // gen-jump
             if (name == "camera_get_view_x" || name == "camera_get_view_y" ||
                 name == "camera_get_view_width" || name == "camera_get_view_height" ||
                 name == "camera_get_view_angle" || name == "camera_get_view_target" ||
@@ -10371,6 +11892,7 @@ struct GameSession::Impl {
                     return camera.speed_x;
                 return camera.speed_y;
             }
+            jump_90: // gen-jump
             if (name == "camera_set_view_pos" || name == "camera_set_view_size" ||
                 name == "camera_set_view_angle" || name == "camera_set_view_target" ||
                 name == "camera_set_view_border" || name == "camera_set_view_speed") {
@@ -10395,6 +11917,7 @@ struct GameSession::Impl {
                 sync_camera_to_views(static_cast<int>(n(0)));
                 return std::monostate{};
             }
+            jump_91: // gen-jump
             if (name == "view_get_visible" || name == "view_get_xport" || name == "view_get_yport" ||
                 name == "view_get_wport" || name == "view_get_hport" || name == "view_get_surface_id") {
                 const int view = view_index();
@@ -10406,6 +11929,7 @@ struct GameSession::Impl {
                                                                           : "view_surface_id";
                 return view_value(field, view, std::int32_t{field == "view_surface_id" ? -1 : 0});
             }
+            jump_92: // gen-jump
             if (name == "view_set_visible" || name == "view_set_xport" || name == "view_set_yport" ||
                 name == "view_set_wport" || name == "view_set_hport" || name == "view_set_surface_id") {
                 const int view = view_index();
@@ -10418,18 +11942,22 @@ struct GameSession::Impl {
                 engine[std::string(field) + view_suffix(view)] = n(1);
                 return std::monostate{};
             }
+            jump_93: // gen-jump
             if (name == "draw_set_valign") {
                 valign = static_cast<int>(n(0));
                 return std::monostate{};
             }
+            jump_94: // gen-jump
             if (name == "draw_get_valign")
                 return std::int32_t{valign};
+            jump_95: // gen-jump
             if (name == "draw_text") {
                 std::string storage;
                 assets.draw_text(current_canvas(), draw_font, n(0), n(1), text_view(2, storage), draw_color,
                                  draw_alpha, halign, valign);
                 return std::monostate{};
             }
+            jump_96: // gen-jump
             if (name == "draw_text_color" || name == "draw_text_colour") {
                 const unsigned color = static_cast<unsigned>((n(3) + n(4) + n(5) + n(6)) / 4);
                 std::string storage;
@@ -10437,18 +11965,21 @@ struct GameSession::Impl {
                                  halign, valign);
                 return std::monostate{};
             }
+            jump_97: // gen-jump
             if (name == "draw_text_transformed") {
                 std::string storage;
                 assets.draw_text(current_canvas(), draw_font, n(0), n(1), text_view(2, storage), draw_color,
                                  draw_alpha, halign, valign, n(3), n(4), n(5));
                 return std::monostate{};
             }
+            jump_98: // gen-jump
             if (name == "draw_text_transformed_color") {
                 std::string storage;
                 assets.draw_text(current_canvas(), draw_font, n(0), n(1), text_view(2, storage),
                                  static_cast<unsigned>(n(6)), draw_alpha, halign, valign, n(3), n(4), n(5));
                 return std::monostate{};
             }
+            jump_99: // gen-jump
             if (name == "draw_text_ext" || name == "draw_text_ext_color" || name == "draw_text_ext_colour" ||
                 name == "draw_text_ext_transformed" || name == "draw_text_ext_transformed_color" ||
                 name == "draw_text_ext_transformed_colour") {
@@ -10520,6 +12051,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(6, dispatch_builtins_6))
             return std::move(*handled);
         auto dispatch_builtins_7 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 31: goto jump_30; case 32: goto jump_30; case 33: goto jump_30; case 34: goto jump_30; case 35: goto jump_30; case 36: goto jump_30; case 37: goto jump_30; case 38: goto jump_30; case 39: goto jump_30; case 40: goto jump_30; case 41: goto jump_30; case 42: goto jump_30; case 43: goto jump_30; case 44: goto jump_30; case 45: goto jump_30; case 46: goto jump_30; case 47: goto jump_30; case 48: goto jump_30; case 49: goto jump_30; case 50: goto jump_30; case 51: goto jump_30; case 52: goto jump_30; case 53: goto jump_30; case 54: goto jump_30; case 55: goto jump_30; case 56: goto jump_30; case 57: goto jump_30; case 58: goto jump_30; case 59: goto jump_30; case 60: goto jump_30; case 61: goto jump_30; case 62: goto jump_30; case 63: goto jump_30; case 64: goto jump_30; case 65: goto jump_30; case 66: goto jump_30; case 67: goto jump_30; case 68: goto jump_30; case 69: goto jump_30; case 70: goto jump_30; case 71: goto jump_30; case 72: goto jump_30; case 73: goto jump_30; case 74: goto jump_30; case 75: goto jump_30; case 76: goto jump_30; case 77: goto jump_30; default: break; } // gen-jump
             if (name == "video_open") {
                 video_player.close();
                 video_start_event_sent = false;
@@ -10555,6 +12088,7 @@ struct GameSession::Impl {
                 dispatch_video_async_event("video_start");
                 return std::monostate{};
             }
+            jump_1: // gen-jump
             if (name == "video_close") {
                 video_player.close();
                 video_start_event_sent = false;
@@ -10566,32 +12100,42 @@ struct GameSession::Impl {
                 video_surface = -1;
                 return std::monostate{};
             }
+            jump_2: // gen-jump
             if (name == "video_enable_loop") {
                 video_player.enable_loop(n(0) != 0);
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "video_pause") {
                 video_player.pause();
                 return std::monostate{};
             }
+            jump_4: // gen-jump
             if (name == "video_resume") {
                 video_player.resume();
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             if (name == "video_set_volume") {
                 video_player.set_volume(n(0));
                 return std::monostate{};
             }
+            jump_6: // gen-jump
             if (name == "video_get_volume")
                 return video_player.volume();
+            jump_7: // gen-jump
             if (name == "video_get_duration")
                 return video_player.duration_ms();
+            jump_8: // gen-jump
             if (name == "video_get_position")
                 return video_player.position_ms();
+            jump_9: // gen-jump
             if (name == "video_get_status")
                 return std::int32_t{video_player.status()};
+            jump_10: // gen-jump
             if (name == "video_get_format")
                 return std::int32_t{0}; // desktop decode output is rgba
+            jump_11: // gen-jump
             if (name == "video_draw") {
                 auto result = ArrayPtr(new ArrayValue);
                 if (!video_player.loaded() || video_surface < 0 || !surfaces.contains(video_surface)) {
@@ -10640,16 +12184,20 @@ struct GameSession::Impl {
                 result->elements[1] = std::int32_t{video_surface};
                 return result;
             }
+            jump_12: // gen-jump
             if (name == "surface_depth_disable") {
                 surface_depth_disabled = n(0) != 0;
                 return std::monostate{};
             }
+            jump_13: // gen-jump
             if (name == "surface_get_depth_disable")
                 return surface_depth_disabled;
+            jump_14: // gen-jump
             if (name == "surface_has_depth") {
                 (void)n(0);
                 return false;
             }
+            jump_15: // gen-jump
             if (name == "surface_create") {
                 const int width = static_cast<int>(std::clamp(n(0), 1.0, 8192.0));
                 const int height = static_cast<int>(std::clamp(n(1), 1.0, 8192.0));
@@ -10677,6 +12225,7 @@ struct GameSession::Impl {
                 surfaces.at(id).alpha_test_ref(alpha_test_reference);
                 return std::int32_t{id};
             }
+            jump_16: // gen-jump
             if (name == "surface_resize") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10739,12 +12288,15 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_17: // gen-jump
             if (name == "surface_exists") {
                 const int id = static_cast<int>(n(0));
                 return surface_exists(id);
             }
+            jump_18: // gen-jump
             if (name == "surface_get_texture")
                 return std::int32_t{surface_texture_handle(static_cast<int>(n(0)))};
+            jump_19: // gen-jump
             if (name == "surface_get_width" || name == "surface_get_height") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10756,6 +12308,7 @@ struct GameSession::Impl {
                 const auto &surface = surfaces.at(id);
                 return std::int32_t{name == "surface_get_width" ? surface.width() : surface.height()};
             }
+            jump_20: // gen-jump
             if (name == "surface_getpixel" || name == "surface_getpixel_ext") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10779,6 +12332,7 @@ struct GameSession::Impl {
                     return std::int32_t{static_cast<std::int32_t>(bgr)};
                 return std::int32_t{static_cast<std::int32_t>((pixel & 0xff000000U) | bgr)};
             }
+            jump_21: // gen-jump
             if (name == "surface_set_target") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10792,6 +12346,7 @@ struct GameSession::Impl {
                 sync_target_draw_state(current_canvas());
                 return true;
             }
+            jump_22: // gen-jump
             if (name == "surface_reset_target") {
                 surface_target = surface_target_stack.empty() ? 0 : surface_target_stack.back();
                 if (!surface_target_stack.empty())
@@ -10804,6 +12359,7 @@ struct GameSession::Impl {
                 sync_target_draw_state(current_canvas());
                 return std::monostate{};
             }
+            jump_23: // gen-jump
             if (name == "surface_free") {
                 const int id = static_cast<int>(n(0));
                 if (surface_target == id) {
@@ -10817,6 +12373,7 @@ struct GameSession::Impl {
                 sync_target_draw_state(current_canvas());
                 return std::monostate{};
             }
+            jump_24: // gen-jump
             if (name == "draw_surface_part_ext") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10841,6 +12398,7 @@ struct GameSession::Impl {
                     draw(*source);
                 return std::monostate{};
             }
+            jump_25: // gen-jump
             if (name == "draw_surface" || name == "draw_surface_ext" || name == "draw_surface_stretched") {
                 const int raw_id = static_cast<int>(n(0));
                 const int id = (raw_id == 0 && app_surface_id != 0) ? app_surface_id : raw_id;
@@ -10873,6 +12431,7 @@ struct GameSession::Impl {
                     draw(*source);
                 return std::monostate{};
             }
+            jump_26: // gen-jump
             if (name == "draw_surface_tiled" || name == "draw_surface_tiled_ext") {
                 const bool extended = name == "draw_surface_tiled_ext";
                 const int id = static_cast<int>(n(0));
@@ -10911,6 +12470,7 @@ struct GameSession::Impl {
                     draw_tiles(*source_ptr);
                 return std::monostate{};
             }
+            jump_27: // gen-jump
             if (name == "surface_copy" || name == "surface_copy_part") {
                 const bool is_part = name == "surface_copy_part";
                 const int raw_dst = static_cast<int>(n(0));
@@ -10936,10 +12496,13 @@ struct GameSession::Impl {
                 bind_gpu_target(current_canvas());
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "string_width")
                 return assets.text_width(draw_font, text(0));
+            jump_29: // gen-jump
             if (name == "string_height")
                 return assets.text_height(draw_font);
+            jump_30: // gen-jump
             auto average_color_arguments = [&](std::size_t first, std::size_t count) {
                 std::array<unsigned, 3> channels{};
                 for (std::size_t i = 0; i < count; ++i) {
@@ -10950,14 +12513,18 @@ struct GameSession::Impl {
                 }
                 return ((channels[0] / count) << 16) | ((channels[1] / count) << 8) | (channels[2] / count);
             };
+            switch (jump) { case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; case 70: goto jump_70; case 71: goto jump_71; case 72: goto jump_72; case 73: goto jump_73; case 74: goto jump_74; case 75: goto jump_75; case 76: goto jump_76; case 77: goto jump_77; default: break; } // gen-jump
+            jump_31: // gen-jump
             if (name == "draw_rectangle") {
                 assets.rectangle(current_canvas(), n(0), n(1), n(2), n(3), n(4) != 0);
                 return std::monostate{};
             }
+            jump_32: // gen-jump
             if (name == "ossafe_fill_rectangle") {
                 assets.rectangle(current_canvas(), n(0), n(1), n(2), n(3), false);
                 return std::monostate{};
             }
+            jump_33: // gen-jump
             if (name == "draw_circle" || name == "draw_circle_color" || name == "draw_circle_colour") {
                 const bool colored = name != "draw_circle";
                 if (colored) {
@@ -10967,6 +12534,7 @@ struct GameSession::Impl {
                 assets.draw_circle(current_canvas(), n(0), n(1), n(2), n(colored ? 5 : 3) != 0);
                 return std::monostate{};
             }
+            jump_34: // gen-jump
             if (name == "draw_line" || name == "draw_line_width" || name == "draw_line_color" ||
                 name == "draw_line_width_color" || name == "draw_line_colour" ||
                 name == "draw_line_width_colour") {
@@ -10981,6 +12549,7 @@ struct GameSession::Impl {
                 assets.draw_line(current_canvas(), n(0), n(1), n(2), n(3), thick ? n(4) : 1);
                 return std::monostate{};
             }
+            jump_35: // gen-jump
             if (name == "draw_triangle" || name == "draw_triangle_color" || name == "draw_triangle_colour") {
                 const bool colored = name != "draw_triangle";
                 const unsigned outline_index = colored ? 9U : 6U;
@@ -10992,6 +12561,7 @@ struct GameSession::Impl {
                                      n(outline_index) != 0);
                 return std::monostate{};
             }
+            jump_36: // gen-jump
             if (name == "draw_ellipse" || name == "draw_ellipse_color" || name == "draw_ellipse_colour") {
                 const bool colored = name != "draw_ellipse";
                 if (colored) {
@@ -11001,6 +12571,7 @@ struct GameSession::Impl {
                 assets.draw_ellipse(current_canvas(), n(0), n(1), n(2), n(3), n(colored ? 6 : 4) != 0);
                 return std::monostate{};
             }
+            jump_37: // gen-jump
             if (name == "draw_roundrect" || name == "draw_roundrect_color" ||
                 name == "draw_roundrect_colour" || name == "draw_roundrect_ext" ||
                 name == "draw_roundrect_color_ext" || name == "draw_roundrect_colour_ext") {
@@ -11021,12 +12592,14 @@ struct GameSession::Impl {
                                             outline);
                 return std::monostate{};
             }
+            jump_38: // gen-jump
             if (name == "draw_rectangle_color" || name == "draw_rectangle_colour") {
                 draw_color = average_color_arguments(4, 4);
                 current_canvas().color(draw_color);
                 assets.rectangle(current_canvas(), n(0), n(1), n(2), n(3), n(8) != 0);
                 return std::monostate{};
             }
+            jump_39: // gen-jump
             if (name == "draw_healthbar") {
                 const double left = std::min(n(0), n(2));
                 const double top = std::min(n(1), n(3));
@@ -11065,6 +12638,7 @@ struct GameSession::Impl {
                 current_canvas().color(draw_color);
                 return std::monostate{};
             }
+            jump_40: // gen-jump
             if (name == "draw_primitive_begin" || name == "draw_primitive_begin_texture") {
                 primitive_building = true;
                 primitive_kind = static_cast<int>(n(0));
@@ -11077,6 +12651,7 @@ struct GameSession::Impl {
                 primitive_vertices.clear();
                 return std::monostate{};
             }
+            jump_41: // gen-jump
             if (name == "draw_vertex" || name == "draw_vertex_color" || name == "draw_vertex_colour" ||
                 name == "draw_vertex_texture" || name == "draw_vertex_texture_color" ||
                 name == "draw_vertex_texture_colour") {
@@ -11106,6 +12681,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_42: // gen-jump
             if (name == "draw_primitive_end") {
                 if (!primitive_building)
                     return std::monostate{};
@@ -11116,6 +12692,7 @@ struct GameSession::Impl {
                 primitive_texture.reset();
                 return std::monostate{};
             }
+            jump_43: // gen-jump
             if (name == "draw_point" || name == "draw_point_color" || name == "draw_point_colour") {
                 if (name != "draw_point") {
                     draw_color = average_color_arguments(2, 2);
@@ -11124,6 +12701,7 @@ struct GameSession::Impl {
                 assets.draw_line(current_canvas(), n(0), n(1), n(0), n(1));
                 return std::monostate{};
             }
+            jump_44: // gen-jump
             if (name == "draw_arrow") {
                 const double x1 = n(0), y1 = n(1), x2 = n(2), y2 = n(3);
                 const double size = std::max(0.0, n(4));
@@ -11137,6 +12715,7 @@ struct GameSession::Impl {
                                  y2 - size * std::sin(angle + spread), wing);
                 return std::monostate{};
             }
+            jump_45: // gen-jump
             if (name == "draw_path") {
                 const int path_id = static_cast<int>(n(0));
                 if (path_id < 0 || static_cast<std::size_t>(path_id) >= paths.size())
@@ -11156,6 +12735,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_46: // gen-jump
             if (name == "gpu_set_colorwriteenable" || name == "gpu_set_colourwriteenable") {
                 auto enabled = std::array<bool, 4>{true, true, true, true};
                 if (!args.empty()) {
@@ -11178,6 +12758,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_47: // gen-jump
             if (name == "gpu_get_colorwriteenable" || name == "gpu_get_colourwriteenable") {
                 ArrayPtr result(new ArrayValue);
                 result->row_lengths[0] = 4;
@@ -11185,6 +12766,7 @@ struct GameSession::Impl {
                     result->elements[static_cast<std::int32_t>(i)] = color_write_enable[i];
                 return result;
             }
+            jump_48: // gen-jump
             if (name == "gpu_set_blendenable" || name == "draw_enable_alphablend") {
                 blend_enabled = !args.empty() && value_number(args[0]) != 0;
                 this->canvas.blend_enable(blend_enabled);
@@ -11194,8 +12776,10 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_49: // gen-jump
             if (name == "gpu_get_blendenable")
                 return blend_enabled;
+            jump_50: // gen-jump
             if (name == "gpu_set_alphatestenable") {
                 alpha_test_enabled = !args.empty() && value_number(args[0]) != 0;
                 this->canvas.alpha_test_enable(alpha_test_enabled);
@@ -11205,8 +12789,10 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_51: // gen-jump
             if (name == "gpu_get_alphatestenable")
                 return alpha_test_enabled;
+            jump_52: // gen-jump
             if (name == "gpu_set_alphatestref") {
                 const double reference = args.empty() ? 0 : value_number(args[0]);
                 alpha_test_reference = static_cast<unsigned>(std::clamp(reference, 0.0, 255.0));
@@ -11217,8 +12803,10 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_53: // gen-jump
             if (name == "gpu_get_alphatestref")
                 return static_cast<double>(alpha_test_reference);
+            jump_54: // gen-jump
             if (name == "gpu_get_blendmode_ext" || name == "gpu_get_blendmode_ext_sepalpha") {
                 ArrayPtr factors(new ArrayValue);
                 const int count = name == "gpu_get_blendmode_ext" ? 2 : 4;
@@ -11227,10 +12815,13 @@ struct GameSession::Impl {
                     factors->elements[i] = std::int32_t{gpu_blend_factors[static_cast<std::size_t>(i)]};
                 return factors;
             }
+            jump_55: // gen-jump
             if (name == "gpu_get_blendmode")
                 return std::int32_t{gpu_blend_mode};
+            jump_56: // gen-jump
             if (name == "gpu_get_blendequation")
                 return std::int32_t{gpu_blend_equations[0]};
+            jump_57: // gen-jump
             if (name == "gpu_get_blendequation_sepalpha") {
                 ArrayPtr equations(new ArrayValue);
                 equations->row_lengths[0] = 2;
@@ -11238,6 +12829,7 @@ struct GameSession::Impl {
                 equations->elements[1] = std::int32_t{gpu_blend_equations[1]};
                 return equations;
             }
+            jump_58: // gen-jump
             if (name == "gpu_set_blendmode" || name == "draw_set_blend_mode") {
                 gpu_blend_mode = number(args[0]);
                 gpu_blend_equations = {0, 0};
@@ -11260,6 +12852,7 @@ struct GameSession::Impl {
                 configure_blend();
                 return std::monostate{};
             }
+            jump_59: // gen-jump
             if (name == "gpu_set_blendequation" || name == "gpu_set_blendequation_sepalpha") {
                 if (args.empty() || (name == "gpu_set_blendequation_sepalpha" && args.size() < 2))
                     throw Error(ErrorKind::vm, std::string(name) + " requires an equation");
@@ -11269,6 +12862,7 @@ struct GameSession::Impl {
                 configure_blend();
                 return std::monostate{};
             }
+            jump_60: // gen-jump
             if (name == "gpu_set_blendmode_ext" || name == "gpu_set_blendmode_ext_sepalpha" ||
                 name == "draw_set_blend_mode_ext") {
                 const bool separate_alpha = name == "gpu_set_blendmode_ext_sepalpha";
@@ -11303,11 +12897,13 @@ struct GameSession::Impl {
                 configure_blend();
                 return std::monostate{};
             }
+            jump_61: // gen-jump
             if (name == "gpu_set_fog" || name == "gpu_set_texfilter" || name == "gpu_set_tex_filter" ||
                 name == "gpu_set_ztestenable" || name == "gpu_set_zwriteenable" ||
                 name == "gpu_set_cullmode" || name == "draw_set_circle_precision") {
                 return std::monostate{};
             }
+            jump_62: // gen-jump
             if (name == "draw_clear_alpha") {
                 // GameMaker drawing operations only take effect from Draw events.
                 // Scripts called by an event inherit the event frame, so checking
@@ -11317,27 +12913,32 @@ struct GameSession::Impl {
                 current_canvas().clear(static_cast<unsigned>(n(0)), n(1));
                 return std::monostate{};
             }
+            jump_63: // gen-jump
             if (name == "draw_clear") {
                 if (event_stack.empty() || event_stack.back().type != event_draw)
                     return std::monostate{};
                 current_canvas().clear(static_cast<unsigned>(n(0)));
                 return std::monostate{};
             }
+            jump_64: // gen-jump
             if (name == "draw_background") {
                 assets.draw_background(current_canvas(), static_cast<int>(n(0)), n(1), n(2));
                 return std::monostate{};
             }
+            jump_65: // gen-jump
             if (name == "draw_background_stretched") {
                 assets.draw_background_stretched(current_canvas(), static_cast<int>(n(0)), n(1), n(2), n(3),
                                                  n(4));
                 return std::monostate{};
             }
+            jump_66: // gen-jump
             if (name == "draw_background_part_ext") {
                 assets.draw_background_part_ext(current_canvas(), static_cast<int>(n(0)), n(1), n(2), n(3),
                                                 n(4), n(5), n(6), n(7), n(8), static_cast<unsigned>(n(9)),
                                                 n(10));
                 return std::monostate{};
             }
+            jump_67: // gen-jump
             if (name == "draw_sprite_tiled" || name == "draw_sprite_tiled_ext") {
                 const int sprite = static_cast<int>(n(0));
                 if (!assets.sprite_exists(sprite))
@@ -11372,12 +12973,14 @@ struct GameSession::Impl {
                                            col, alpha);
                 return std::monostate{};
             }
+            jump_68: // gen-jump
             if (name == "draw_sprite") {
                 const auto f = n(1) < 0 ? value_number(self->vars.at("image_index")) : n(1);
                 assets.draw_sprite(current_canvas(), static_cast<int>(n(0)), f, n(2), n(3), 1, 1, 0, 0xffffff,
                                    draw_alpha);
                 return std::monostate{};
             }
+            jump_69: // gen-jump
             if (name == "draw_sprite_pos") {
                 if (args.size() < 11)
                     throw Error(ErrorKind::vm, "draw_sprite_pos requires 11 arguments");
@@ -11388,12 +12991,14 @@ struct GameSession::Impl {
                 assets.draw_sprite_pos(current_canvas(), static_cast<int>(n(0)), frame, corners, n(10));
                 return std::monostate{};
             }
+            jump_70: // gen-jump
             if (name == "draw_sprite_ext") {
                 assets.draw_sprite(current_canvas(), static_cast<int>(n(0)),
                                    n(1) < 0 ? value_number(self->vars.at("image_index")) : n(1), n(2), n(3),
                                    n(4), n(5), n(6), static_cast<unsigned>(n(7)), n(8));
                 return std::monostate{};
             }
+            jump_71: // gen-jump
             if (name == "draw_sprite_stretched") {
                 const auto sprite = static_cast<int>(n(0));
                 if (!assets.sprite_exists(sprite))
@@ -11406,6 +13011,7 @@ struct GameSession::Impl {
                                    sx, sy, 0, 0xffffff, draw_alpha);
                 return std::monostate{};
             }
+            jump_72: // gen-jump
             if (name == "draw_sprite_stretched_ext") {
                 const int sprite = static_cast<int>(n(0));
                 if (!assets.sprite_exists(sprite))
@@ -11418,6 +13024,7 @@ struct GameSession::Impl {
                                    static_cast<unsigned>(n(6)), n(7));
                 return std::monostate{};
             }
+            jump_73: // gen-jump
             if (name == "draw_self") {
                 const int sprite = static_cast<int>(value_number(self->vars.at("sprite_index")));
                 if (sprite >= 0)
@@ -11430,6 +13037,7 @@ struct GameSession::Impl {
                                        value_number(self->vars.at("image_alpha")));
                 return std::monostate{};
             }
+            jump_74: // gen-jump
             if (name == "draw_getpixel") {
                 const int x = static_cast<int>(n(0)), y = static_cast<int>(n(1));
                 if (x < 0 || y < 0 || x >= current_canvas().logical_width() ||
@@ -11441,12 +13049,14 @@ struct GameSession::Impl {
                 return std::int32_t{
                     static_cast<int>(((pixel >> 16) & 0xff) | (pixel & 0xff00) | ((pixel & 0xff) << 16))};
             }
+            jump_75: // gen-jump
             if (name == "draw_sprite_part") {
                 assets.draw_sprite_part(current_canvas(), static_cast<int>(n(0)),
                                         n(1) < 0 ? value_number(self->vars.at("image_index")) : n(1), n(2),
                                         n(3), n(4), n(5), n(6), n(7), 1, 1, 0xffffff, draw_alpha);
                 return std::monostate{};
             }
+            jump_76: // gen-jump
             if (name == "draw_sprite_part_ext") {
                 assets.draw_sprite_part(current_canvas(), static_cast<int>(n(0)),
                                         n(1) < 0 ? value_number(self->vars.at("image_index")) : n(1), n(2),
@@ -11454,6 +13064,7 @@ struct GameSession::Impl {
                                         static_cast<unsigned>(n(10)), n(11));
                 return std::monostate{};
             }
+            jump_77: // gen-jump
             if (name == "draw_sprite_general") {
                 if (args.size() < 16)
                     throw Error(ErrorKind::vm, "draw_sprite_general requires 16 arguments");
@@ -11470,6 +13081,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(7, dispatch_builtins_7))
             return std::move(*handled);
         auto dispatch_builtins_8 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; default: break; } // gen-jump
             if (name == "collision_line") {
                 const double x = n(0), y = n(1), dx = n(2) - x, dy = n(3) - y;
                 const bool exclude = n(6) != 0;
@@ -11495,6 +13108,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-4};
             }
+            jump_1: // gen-jump
             if (name == "collision_point" || name == "collision_rectangle") {
                 const bool point = name == "collision_point";
                 const double x1 = n(0), y1 = n(1), x2 = point ? x1 : n(2), y2 = point ? y1 : n(3);
@@ -11513,6 +13127,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-4};
             }
+            jump_2: // gen-jump
             if (name == "place_free") {
                 // GameMaker's place_free checks the caller's collision mask against
                 // solid instances only. Coordinates are quantized to whole pixels
@@ -11536,6 +13151,7 @@ struct GameSession::Impl {
                 }
                 return true;
             }
+            jump_3: // gen-jump
             if (name == "place_meeting" || name == "instance_place") {
                 const int target = static_cast<int>(n(2));
                 const double x = n(0), y = n(1);
@@ -11559,6 +13175,7 @@ struct GameSession::Impl {
                 }
                 return name == "place_meeting" ? Value{false} : Value{std::int32_t{-4}};
             }
+            jump_4: // gen-jump
             if (name == "move_bounce_all") {
                 const bool advanced = n(0) != 0;
                 double hspeed = value_number(self->vars.at("hspeed"));
@@ -11624,6 +13241,7 @@ struct GameSession::Impl {
                         std::fmod(std::atan2(-vspeed, hspeed) * 180 / 3.141592653589793 + 360, 360);
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             if (name == "keyboard_clear") {
                 const auto key = static_cast<int>(n(0));
                 if (key >= 0 && key < 256) {
@@ -11639,6 +13257,7 @@ struct GameSession::Impl {
                 }
                 return 0.0;
             }
+            jump_6: // gen-jump
             if (name == "action_move") {
                 const auto directions = text(0);
                 if (directions.size() != 9)
@@ -11660,6 +13279,7 @@ struct GameSession::Impl {
                 self->vars["vspeed"] = -speed * std::sin(rad);
                 return 0.0;
             }
+            jump_7: // gen-jump
             if (name == "action_move_point") {
                 double target_x = n(0), target_y = n(1);
                 if (auto it = globals.find("__argument_relative");
@@ -11682,6 +13302,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_8: // gen-jump
             if (name == "action_set_motion") {
                 double direction = n(0), speed = n(1);
                 if (auto it = globals.find("__argument_relative");
@@ -11697,6 +13318,7 @@ struct GameSession::Impl {
                 self->vars["vspeed"] = -speed * std::sin(radians);
                 return std::monostate{};
             }
+            jump_9: // gen-jump
             if (name == "action_set_alarm") {
                 const int alarm = static_cast<int>(n(1));
                 if (alarm < 0 || alarm >= 12)
@@ -11704,6 +13326,7 @@ struct GameSession::Impl {
                 self->vars["alarm[" + std::to_string(alarm) + "]"] = std::int32_t{static_cast<int>(n(0))};
                 return 0.0;
             }
+            jump_10: // gen-jump
             if (name == "action_set_friction") {
                 double value = n(0);
                 if (auto it = globals.find("__argument_relative");
@@ -11712,6 +13335,7 @@ struct GameSession::Impl {
                 self->vars["friction"] = value;
                 return 0.0;
             }
+            jump_11: // gen-jump
             if (name == "action_set_gravity") {
                 double direction = n(0), gravity = n(1);
                 if (auto it = globals.find("__argument_relative");
@@ -11723,6 +13347,7 @@ struct GameSession::Impl {
                 self->vars["gravity"] = gravity;
                 return std::monostate{};
             }
+            jump_12: // gen-jump
             if (name == "action_set_hspeed" || name == "action_set_vspeed") {
                 const auto component = name == "action_set_hspeed" ? "hspeed" : "vspeed";
                 double value = n(0);
@@ -11732,10 +13357,12 @@ struct GameSession::Impl {
                 set_velocity(component, value);
                 return std::monostate{};
             }
+            jump_13: // gen-jump
             if (name == "action_set_relative") {
                 globals["__argument_relative"] = n(0) != 0;
                 return std::monostate{};
             }
+            jump_14: // gen-jump
             if (name == "mp_grid_create") {
                 if (args.size() < 6)
                     throw Error(ErrorKind::vm, "mp_grid_create requires six arguments");
@@ -11757,6 +13384,7 @@ struct GameSession::Impl {
                 mp_grids.emplace(id, std::move(grid));
                 return std::int32_t{id};
             }
+            jump_15: // gen-jump
             if (name == "mp_grid_draw") {
                 const auto found = mp_grids.find(number(args[0]));
                 if (found == mp_grids.end())
@@ -11778,6 +13406,7 @@ struct GameSession::Impl {
                 current_canvas().alpha(saved_alpha);
                 return true;
             }
+            jump_16: // gen-jump
             if (name == "mp_grid_destroy" || name == "mp_grid_clear_all" || name == "mp_grid_add_cell" ||
                 name == "mp_grid_clear_cell" || name == "mp_grid_add_rectangle" ||
                 name == "mp_grid_clear_rectangle" || name == "mp_grid_add_instances") {
@@ -11833,6 +13462,7 @@ struct GameSession::Impl {
                 });
                 return std::monostate{};
             }
+            jump_17: // gen-jump
             if (name == "mp_grid_path") {
                 const int grid_id = number(args[0]), path_id = number(args[1]);
                 const auto grid_it = mp_grids.find(grid_id);
@@ -11936,12 +13566,15 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(8, dispatch_builtins_8))
             return std::move(*handled);
         auto dispatch_builtins_9 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; default: break; } // gen-jump
             if (name == "path_add") {
                 Path path;
                 path.closed = true;
                 paths.push_back(std::move(path));
                 return static_cast<std::int32_t>(paths.size() - 1);
             }
+            jump_1: // gen-jump
             if (name == "path_exists" || name == "path_delete" || name == "path_clear_points" ||
                 name == "path_add_point" || name == "path_set_closed" || name == "path_set_kind" ||
                 name == "path_set_precision" || name == "path_get_x" || name == "path_get_y" ||
@@ -12009,10 +13642,12 @@ struct GameSession::Impl {
                     return value.y;
                 return value.speed;
             }
+            jump_2: // gen-jump
             if (name == "path_end") {
                 self->vars["path_index"] = std::int32_t{-1};
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "path_start") {
                 const int id = number(args[0]);
                 if (id < 0 || static_cast<std::size_t>(id) >= paths.size())
@@ -12031,6 +13666,7 @@ struct GameSession::Impl {
                 self->vars["path_ystart"] = n(3) != 0 ? 0.0 : value_number(self->vars.at("y")) - first.y;
                 return std::monostate{};
             }
+            jump_4: // gen-jump
             if (name == "motion_set" || name == "motion_add") {
                 const double radians = n(0) * 3.141592653589793 / 180.0;
                 double hspeed = n(1) * std::cos(radians);
@@ -12047,6 +13683,7 @@ struct GameSession::Impl {
                         std::fmod(std::atan2(-vspeed, hspeed) * 180 / 3.141592653589793 + 360, 360);
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             if (name == "move_towards_point") {
                 const double dx = n(0) - value_number(self->vars.at("x")),
                              dy = n(1) - value_number(self->vars.at("y")), length = std::hypot(dx, dy),
@@ -12057,42 +13694,57 @@ struct GameSession::Impl {
                 self->vars["vspeed"] = length != 0 ? dy * speed / length : 0;
                 return 0.0;
             }
+            jump_6: // gen-jump
             if (name == "distance_to_point") {
                 const auto b = bounds(*self);
                 return std::hypot(std::max({b.left - n(0), 0.0, n(0) - b.right}),
                                   std::max({b.top - n(1), 0.0, n(1) - b.bottom}));
             }
+            jump_7: // gen-jump
             if (name == "point_distance")
                 return std::hypot(n(2) - n(0), n(3) - n(1));
+            jump_8: // gen-jump
             if (name == "point_distance_3d")
                 return std::sqrt((n(3) - n(0)) * (n(3) - n(0)) + (n(4) - n(1)) * (n(4) - n(1)) +
                                  (n(5) - n(2)) * (n(5) - n(2)));
+            jump_9: // gen-jump
             if (name == "dot_product")
                 return n(0) * n(2) + n(1) * n(3);
+            jump_10: // gen-jump
             if (name == "dot_product_3d")
                 return n(0) * n(3) + n(1) * n(4) + n(2) * n(5);
+            jump_11: // gen-jump
             if (name == "point_direction")
                 return std::fmod(std::atan2(n(1) - n(3), n(2) - n(0)) * 180 / 3.141592653589793 + 360, 360);
+            jump_12: // gen-jump
             if (name == "lengthdir_x")
                 return n(0) * std::cos(n(1) * 3.141592653589793 / 180);
+            jump_13: // gen-jump
             if (name == "lengthdir_y")
                 return -n(0) * std::sin(n(1) * 3.141592653589793 / 180);
+            jump_14: // gen-jump
             if (name == "degtorad")
                 return n(0) * 3.141592653589793 / 180;
+            jump_15: // gen-jump
             if (name == "darctan2")
                 return std::atan2(n(0), n(1)) * 180 / 3.141592653589793;
+            jump_16: // gen-jump
             if (name == "arctan2")
                 return std::atan2(n(0), n(1));
+            jump_17: // gen-jump
             if (name == "tan")
                 return std::tan(n(0));
+            jump_18: // gen-jump
             if (name == "log2")
                 return std::log2(n(0));
+            jump_19: // gen-jump
             if (name == "make_color_rgb" || name == "make_colour_rgb") {
                 const auto channel = [&](std::size_t i) {
                     return static_cast<unsigned>(std::clamp(n(i), 0.0, 255.0));
                 };
                 return std::int32_t{static_cast<int>((channel(2) << 16) | (channel(1) << 8) | channel(0))};
             }
+            jump_20: // gen-jump
             if (name == "make_color_hsv" || name == "make_colour_hsv") {
                 const double hue = std::fmod(std::fmod(n(0), 256.0) + 256.0, 256.0) * 6 / 256;
                 const double saturation = std::clamp(n(1), 0.0, 255.0) / 255;
@@ -12124,16 +13776,19 @@ struct GameSession::Impl {
                 };
                 return std::int32_t{static_cast<int>((channel(b) << 16) | (channel(g) << 8) | channel(r))};
             }
+            jump_21: // gen-jump
             if (name == "merge_color" || name == "merge_colour") {
                 return std::int32_t{static_cast<int>(
                     lerp_color(static_cast<unsigned>(n(0)), static_cast<unsigned>(n(1)), n(2)))};
             }
+            jump_22: // gen-jump
             if (name == "color_get_red" || name == "colour_get_red" || name == "color_get_green" ||
                 name == "colour_get_green" || name == "color_get_blue" || name == "colour_get_blue") {
                 const auto color = static_cast<std::uint32_t>(number(args[0]));
                 const unsigned shift = name.ends_with("red") ? 0U : name.ends_with("green") ? 8U : 16U;
                 return std::int32_t{static_cast<std::int32_t>((color >> shift) & 0xffU)};
             }
+            jump_23: // gen-jump
             if (name == "color_get_hue" || name == "color_get_saturation" || name == "color_get_value") {
                 const auto color = static_cast<std::uint32_t>(number(args[0]));
                 const double red = static_cast<double>(color & 255U) / 255.0;
@@ -12158,11 +13813,13 @@ struct GameSession::Impl {
                 }
                 return hue * 256.0 / 360.0;
             }
+            jump_24: // gen-jump
             if (name == "point_in_rectangle") {
                 const double left = std::min(n(2), n(4)), right = std::max(n(2), n(4));
                 const double top = std::min(n(3), n(5)), bottom = std::max(n(3), n(5));
                 return n(0) >= left && n(0) <= right && n(1) >= top && n(1) <= bottom;
             }
+            jump_25: // gen-jump
             if (name == "rectangle_in_rectangle") {
                 const double sl = std::min(n(0), n(2)), sr = std::max(n(0), n(2));
                 const double st = std::min(n(1), n(3)), sb = std::max(n(1), n(3));
@@ -12172,6 +13829,7 @@ struct GameSession::Impl {
                     return std::int32_t{0};
                 return std::int32_t{sl >= dl && sr <= dr && st >= dt && sb <= db ? 1 : 2};
             }
+            jump_26: // gen-jump
             if (name == "instance_nearest") {
                 const double x = n(0), y = n(1);
                 InstancePtr nearest;
@@ -12187,6 +13845,7 @@ struct GameSession::Impl {
                 }
                 return nearest ? Value{std::int32_t{nearest->id}} : Value{std::int32_t{-4}};
             }
+            jump_27: // gen-jump
             if (name == "position_meeting") {
                 const double x = n(0), y = n(1);
                 for (const auto &instance : targets(static_cast<int>(n(2)), self, other)) {
@@ -12200,6 +13859,7 @@ struct GameSession::Impl {
                 }
                 return false;
             }
+            jump_28: // gen-jump
             if (name == "instance_position") {
                 const double x = n(0), y = n(1);
                 for (const auto &i : targets(static_cast<int>(n(2)), self, other)) {
@@ -12211,6 +13871,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-4};
             }
+            jump_29: // gen-jump
             if (name == "instance_place_list") {
                 if (args.size() < 5 || !self)
                     throw Error(ErrorKind::vm,
@@ -12235,6 +13896,7 @@ struct GameSession::Impl {
                     list.emplace_back(std::int32_t{instance->id});
                 return static_cast<std::int32_t>(hits.size());
             }
+            jump_30: // gen-jump
             if (name == "collision_rectangle_list") {
                 if (args.size() < 9)
                     throw Error(
@@ -12287,6 +13949,7 @@ struct GameSession::Impl {
                     list.emplace_back(std::int32_t{instance->id});
                 return static_cast<std::int32_t>(hits.size());
             }
+            jump_31: // gen-jump
             if (name == "collision_line_list" || name == "collision_circle_list") {
                 if (args.size() < (name == "collision_line_list" ? 9U : 8U))
                     throw Error(ErrorKind::vm, std::string(name) + " received too few arguments");
@@ -12346,6 +14009,7 @@ struct GameSession::Impl {
                 }
                 return static_cast<std::int32_t>(hits.size());
             }
+            jump_32: // gen-jump
             if (name == "distance_to_object") {
                 const auto source = bounds(*self);
                 double nearest = std::numeric_limits<double>::infinity();
@@ -12362,6 +14026,7 @@ struct GameSession::Impl {
                 }
                 return std::isfinite(nearest) ? nearest : -1.0;
             }
+            jump_33: // gen-jump
             if (name == "collision_circle") {
                 const double x = n(0), y = n(1), radius = std::max(0.0, n(2));
                 const bool not_me = args.size() > 5 && n(5) != 0;
@@ -12377,6 +14042,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-4};
             }
+            jump_34: // gen-jump
             if (name == "collision_ellipse") {
                 const double left = std::min(n(0), n(2)), right = std::max(n(0), n(2));
                 const double top = std::min(n(1), n(3)), bottom = std::max(n(1), n(3));
@@ -12400,6 +14066,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{-4};
             }
+            jump_35: // gen-jump
             if (name == "move_snap") {
                 const double sx = n(0), sy = n(1);
                 bool repositioned = false;
@@ -12422,6 +14089,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(9, dispatch_builtins_9))
             return std::move(*handled);
         auto dispatch_builtins_10 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; default: break; } // gen-jump
             if (name == "instance_exists") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "instance_exists requires an instance or object id");
@@ -12435,6 +14104,7 @@ struct GameSession::Impl {
                     return false;
                 return first_target(static_cast<int>(n(0)), self, other) != nullptr;
             }
+            jump_1: // gen-jump
             if (name == "event_inherited") {
                 if (event_stack.empty())
                     throw Error(ErrorKind::vm, "event_inherited outside an event");
@@ -12444,6 +14114,7 @@ struct GameSession::Impl {
                     event(self, f.type, f.subtype, parent, other);
                 return std::monostate{};
             }
+            jump_2: // gen-jump
             if (name == "event_perform") {
                 const int type = static_cast<int>(n(0)), subtype = static_cast<int>(n(1));
                 if (type < 0 || type > 12)
@@ -12451,10 +14122,12 @@ struct GameSession::Impl {
                 event(self, type, subtype, -1, other);
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "event_user") {
                 event(self, 7, 10 + static_cast<int>(n(0)), -1, other);
                 return std::monostate{};
             }
+            jump_4: // gen-jump
             if (name == "action_move_to") {
                 self->vars["x"] = n(0);
                 self->vars["y"] = n(1);
@@ -12462,6 +14135,7 @@ struct GameSession::Impl {
                 update_spatial_instance(*self);
                 return std::monostate{};
             }
+            jump_5: // gen-jump
             if (name == "instance_number") {
                 const int target = static_cast<int>(n(0));
                 if (target == -1 || target == -2)
@@ -12474,6 +14148,7 @@ struct GameSession::Impl {
                 });
                 return static_cast<double>(count);
             }
+            jump_6: // gen-jump
             if (name == "instance_find") {
                 const int target = static_cast<int>(n(0));
                 auto index = static_cast<std::size_t>(n(1));
@@ -12494,6 +14169,7 @@ struct GameSession::Impl {
                 });
                 return std::int32_t{found};
             }
+            jump_7: // gen-jump
             if (name == "instance_id_get") {
                 int position = number(args[0]);
                 if (position < 0)
@@ -12505,6 +14181,7 @@ struct GameSession::Impl {
                     }
                 return std::int32_t{-4};
             }
+            jump_8: // gen-jump
             if (name == "instance_create") {
                 Placement p;
                 p.x = n(0);
@@ -12516,6 +14193,7 @@ struct GameSession::Impl {
                 event(i, 0, 0);
                 return std::int32_t{i->id};
             }
+            jump_9: // gen-jump
             if (name == "alarm_set") {
                 const int alarm = number(args[0]);
                 if (alarm < 0 || alarm >= 12)
@@ -12523,6 +14201,7 @@ struct GameSession::Impl {
                 self->vars["alarm[" + std::to_string(alarm) + "]"] = n(1);
                 return std::monostate{};
             }
+            jump_10: // gen-jump
             if (name == "instance_create_layer") {
                 Placement p;
                 p.x = n(0);
@@ -12546,6 +14225,7 @@ struct GameSession::Impl {
                 event(i, 0, 0);
                 return std::int32_t{i->id};
             }
+            jump_11: // gen-jump
             if (name == "instance_create_depth") {
                 Placement p;
                 p.x = n(0);
@@ -12568,6 +14248,7 @@ struct GameSession::Impl {
                 event(i, 0, 0);
                 return std::int32_t{i->id};
             }
+            jump_12: // gen-jump
             if (name == "instance_copy") {
                 Placement p;
                 p.object = self->object;
@@ -12588,6 +14269,7 @@ struct GameSession::Impl {
                 }
                 return std::int32_t{copy->id};
             }
+            jump_13: // gen-jump
             if (name == "instance_change") {
                 const int object = static_cast<int>(n(0));
                 const bool perform = n(1) != 0;
@@ -12620,6 +14302,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_14: // gen-jump
             if (name == "instance_destroy" || name == "action_kill_object") {
                 const bool execute_destroy_event =
                     name == "action_kill_object" || args.size() < 2 || n(1) != 0;
@@ -12658,6 +14341,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_15: // gen-jump
             if (name == "instance_deactivate_layer" || name == "instance_activate_layer") {
                 const int layer_id = layer_id_argument(0);
                 const bool deactivate = name == "instance_deactivate_layer";
@@ -12666,6 +14350,7 @@ struct GameSession::Impl {
                         instance->deactivated = deactivate;
                 return std::monostate{};
             }
+            jump_16: // gen-jump
             if (name == "instance_deactivate_all" || name == "instance_activate_all") {
                 const bool deactivate = name == "instance_deactivate_all";
                 const bool keep_self = deactivate && args.size() > 0 && n(0) != 0;
@@ -12674,6 +14359,7 @@ struct GameSession::Impl {
                         i->deactivated = deactivate;
                 return std::monostate{};
             }
+            jump_17: // gen-jump
             if (name == "instance_activate_object") {
                 const int object = static_cast<int>(n(0));
                 visit_target_candidates(object, [&](const InstancePtr &instance) {
@@ -12683,6 +14369,7 @@ struct GameSession::Impl {
                 });
                 return std::monostate{};
             }
+            jump_18: // gen-jump
             if (name == "instance_deactivate_object") {
                 const int object = static_cast<int>(n(0));
                 visit_target_candidates(object, [&](const InstancePtr &instance) {
@@ -12692,6 +14379,7 @@ struct GameSession::Impl {
                 });
                 return std::monostate{};
             }
+            jump_19: // gen-jump
             if (name == "room_set_persistent") {
                 const int id = static_cast<int>(n(0));
                 if (id < 0 || static_cast<std::size_t>(id) >= rooms.size())
@@ -12704,20 +14392,24 @@ struct GameSession::Impl {
                     saved->second.engine["room_persistent"] = std::int32_t{persistent};
                 return std::monostate{};
             }
+            jump_20: // gen-jump
             if (name == "room_get_name") {
                 const int id = number(args[0]);
                 if (id < 0 || static_cast<std::size_t>(id) >= rooms.size())
                     throw Error(ErrorKind::vm, "room ID out of range");
                 return std::string(rooms[static_cast<std::size_t>(id)].name);
             }
+            jump_21: // gen-jump
             if (name == "room_goto") {
                 pending_room = static_cast<int>(n(0));
                 return std::monostate{};
             }
+            jump_22: // gen-jump
             if (name == "room_restart") {
                 pending_room = current_room;
                 return std::monostate{};
             }
+            jump_23: // gen-jump
             if (name == "room_goto_previous" || name == "action_previous_room") {
                 const auto it = std::find(order.begin(), order.end(), current_room);
                 if (it == order.end() || it == order.begin())
@@ -12725,6 +14417,7 @@ struct GameSession::Impl {
                 pending_room = *(it - 1);
                 return std::monostate{};
             }
+            jump_24: // gen-jump
             if (name == "room_goto_next") {
                 const auto it = std::find(order.begin(), order.end(), current_room);
                 if (it == order.end() || it + 1 == order.end())
@@ -12732,6 +14425,7 @@ struct GameSession::Impl {
                 pending_room = *(it + 1);
                 return std::monostate{};
             }
+            jump_25: // gen-jump
             if (name == "room_previous" || name == "room_next") {
                 const int id = args.empty() ? current_room : static_cast<int>(n(0));
                 const auto it = std::find(order.begin(), order.end(), id);
@@ -12741,14 +14435,17 @@ struct GameSession::Impl {
                     return std::int32_t{it == order.begin() ? -1 : *(it - 1)};
                 return std::int32_t{it + 1 == order.end() ? -1 : *(it + 1)};
             }
+            jump_26: // gen-jump
             if (name == "game_restart") {
                 pending_room = order.front();
                 return std::monostate{};
             }
+            jump_27: // gen-jump
             if (name == "game_end") {
                 engine["game_end"] = std::int32_t{1};
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "action_create_object") {
                 Placement p;
                 p.object = static_cast<int>(n(0));
@@ -12765,6 +14462,7 @@ struct GameSession::Impl {
                 event(instance, 0, 0);
                 return std::int32_t{instance->id};
             }
+            jump_29: // gen-jump
             if (name == "tile_layer_hide" || name == "tile_layer_show") {
                 const int id = static_cast<int>(n(0));
                 if (name == "tile_layer_hide")
@@ -12773,6 +14471,7 @@ struct GameSession::Impl {
                     hidden_tile_layers.erase(id);
                 return std::monostate{};
             }
+            jump_30: // gen-jump
             if (name == "tile_layer_shift") {
                 const int id = static_cast<int>(n(0));
                 auto &offset = tile_layer_offsets[id];
@@ -12785,6 +14484,8 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(10, dispatch_builtins_10))
             return std::move(*handled);
         auto dispatch_builtins_11 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; default: break; } // gen-jump
             if (name == "keyboard_check" || name == "keyboard_check_direct" ||
                 name == "keyboard_check_pressed" || name == "keyboard_check_released") {
                 const auto key = static_cast<int>(n(0));
@@ -12799,10 +14500,12 @@ struct GameSession::Impl {
                 }
                 return state[static_cast<std::size_t>(key)];
             }
+            jump_1: // gen-jump
             if (name == "mouse_check_button" || name == "mouse_check_button_pressed" ||
                 name == "mouse_check_button_released" || name == "device_mouse_check_button" ||
                 name == "device_mouse_check_button_pressed" || name == "device_mouse_check_button_released")
                 return false;
+            jump_2: // gen-jump
             if (name == "keyboard_key_press" || name == "keyboard_key_release") {
                 const auto key = static_cast<int>(n(0));
                 if (key >= 0 && key < 256) {
@@ -12811,21 +14514,28 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_3: // gen-jump
             if (name == "gamepad_is_supported")
                 return true;
+            jump_4: // gen-jump
             if (name == "gamepad_get_device_count")
                 return std::int32_t{gamepad.connected ? 1 : 0};
+            jump_5: // gen-jump
             if (name == "gamepad_axis_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{4} : std::int32_t{0};
+            jump_6: // gen-jump
             if (name == "gamepad_button_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{16} : std::int32_t{0};
+            jump_7: // gen-jump
             if (name == "gamepad_set_axis_deadzone") {
                 if (n(0) == 0)
                     gamepad_axis_deadzone = std::clamp(n(1), 0.0, 1.0);
                 return std::monostate{};
             }
+            jump_8: // gen-jump
             if (name == "gamepad_get_axis_deadzone")
                 return n(0) == 0 ? gamepad_axis_deadzone : 0.0;
+            jump_9: // gen-jump
             if (name == "gamepad_get_description") {
                 if (!gamepad.connected || n(0) != 0)
                     return std::string();
@@ -12837,13 +14547,16 @@ struct GameSession::Impl {
                 return std::string("Xbox 360 Controller (XInput STANDARD GAMEPAD)");
 #endif
             }
+            jump_10: // gen-jump
             if (name == "gamepad_set_button_threshold" || name == "gamepad_get_button_threshold") {
                 if (name == "gamepad_set_button_threshold")
                     return std::monostate{};
                 return 0.5;
             }
+            jump_11: // gen-jump
             if (name == "gamepad_hat_count")
                 return gamepad.connected && n(0) == 0 ? std::int32_t{1} : std::int32_t{0};
+            jump_12: // gen-jump
             if (name == "gamepad_hat_value") {
                 if (!gamepad.connected || n(0) != 0 || n(1) != 0)
                     return std::int32_t{0};
@@ -12854,16 +14567,22 @@ struct GameSession::Impl {
                 if (gamepad.buttons[14]) mask |= 8;
                 return mask;
             }
+            jump_13: // gen-jump
             if (name == "gamepad_set_vibration" || name == "gamepad_set_colour" || name == "gamepad_set_color")
                 return std::monostate{};
+            jump_14: // gen-jump
             if (name == "gamepad_get_guid")
                 return std::string{"none"};
+            jump_15: // gen-jump
             if (name == "gamepad_test_mapping")
                 return gamepad.connected && n(0) == 0;
+            jump_16: // gen-jump
             if (name == "gamepad_is_connected")
                 return gamepad.connected && n(0) == 0;
+            jump_17: // gen-jump
             if (name == "joystick_exists")
                 return false;
+            jump_18: // gen-jump
             if (name == "gamepad_button_check" || name == "gamepad_button_check_pressed" ||
                 name == "gamepad_button_check_released") {
                 const int button = static_cast<int>(n(1)) - 32769;
@@ -12873,6 +14592,7 @@ struct GameSession::Impl {
                        : name == "gamepad_button_check_released" ? gamepad_released[button]
                                                                  : gamepad.buttons[button];
             }
+            jump_19: // gen-jump
             if (name == "gamepad_button_value") {
                 if (args.size() < 2)
                     return 0.0;
@@ -12882,6 +14602,7 @@ struct GameSession::Impl {
                            ? (gamepad.buttons[static_cast<std::size_t>(button)] ? 1.0 : 0.0)
                            : 0.0;
             }
+            jump_20: // gen-jump
             if (name == "gamepad_axis_value") {
                 const int axis = static_cast<int>(n(1)) - 32785;
                 if (!gamepad.connected || n(0) != 0 || axis < 0 || axis >= 4)
@@ -12893,41 +14614,50 @@ struct GameSession::Impl {
                 return std::copysign((magnitude - gamepad_axis_deadzone) / (1.0 - gamepad_axis_deadzone),
                                      value);
             }
+            jump_21: // gen-jump
             if (name == "joystick_check_button" || name == "joystick_buttons" || name == "joystick_has_pov")
                 return false;
+            jump_22: // gen-jump
             if (name == "joystick_pov" || name == "joystick_direction" || name == "joystick_xpos" ||
                 name == "joystick_ypos")
                 return 0.0;
+            jump_23: // gen-jump
             if (name == "vertex_format_begin") {
                 vertex_format_building = true;
                 vertex_format_attributes.clear();
                 return std::monostate{};
             }
+            jump_24: // gen-jump
             if (name == "vertex_format_add_position") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(1);
                 return std::monostate{};
             }
+            jump_25: // gen-jump
             if (name == "vertex_format_add_position_3d") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(2);
                 return std::monostate{};
             }
+            jump_26: // gen-jump
             if (name == "vertex_format_add_normal") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(3);
                 return std::monostate{};
             }
+            jump_27: // gen-jump
             if (name == "vertex_format_add_colour" || name == "vertex_format_add_color") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(4);
                 return std::monostate{};
             }
+            jump_28: // gen-jump
             if (name == "vertex_format_add_textcoord" || name == "vertex_format_add_texcoord") {
                 if (vertex_format_building)
                     vertex_format_attributes.push_back(5);
                 return std::monostate{};
             }
+            jump_29: // gen-jump
             if (name == "vertex_format_end") {
                 vertex_format_building = false;
                 const int format = next_vertex_format++;
@@ -12935,11 +14665,13 @@ struct GameSession::Impl {
                 vertex_format_attributes.clear();
                 return std::int32_t{format};
             }
+            jump_30: // gen-jump
             if (name == "vertex_create_buffer") {
                 const int buffer = next_vertex_buffer++;
                 vertex_buffers.try_emplace(buffer);
                 return std::int32_t{buffer};
             }
+            jump_31: // gen-jump
             if (name == "vertex_begin") {
                 const int buffer_id = number(args[0]), format_id = number(args[1]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -12960,6 +14692,7 @@ struct GameSession::Impl {
                 active_vertex_buffer = buffer_id;
                 return std::monostate{};
             }
+            jump_32: // gen-jump
             if (name == "vertex_position" || name == "vertex_position_3d" || name == "vertex_normal" ||
                 name == "vertex_colour" || name == "vertex_color" || name == "vertex_texcoord") {
                 const int buffer_id = number(args[0]);
@@ -12994,6 +14727,7 @@ struct GameSession::Impl {
                 }
                 return std::monostate{};
             }
+            jump_33: // gen-jump
             if (name == "vertex_end") {
                 const int buffer_id = args.empty() ? active_vertex_buffer : number(args[0]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -13003,6 +14737,7 @@ struct GameSession::Impl {
                     active_vertex_buffer = -1;
                 return std::monostate{};
             }
+            jump_34: // gen-jump
             if (name == "vertex_delete_buffer") {
                 const int buffer_id = number(args[0]);
                 vertex_buffers.erase(buffer_id);
@@ -13010,6 +14745,7 @@ struct GameSession::Impl {
                     active_vertex_buffer = -1;
                 return std::monostate{};
             }
+            jump_35: // gen-jump
             if (name == "vertex_submit" || name == "vertex_submit_ext") {
                 const int buffer_id = number(args[0]), primitive = number(args[1]);
                 const auto buffer = vertex_buffers.find(buffer_id);
@@ -13037,14 +14773,20 @@ struct GameSession::Impl {
         if (auto handled = dispatch_builtin(11, dispatch_builtins_11))
             return std::move(*handled);
         auto dispatch_builtins_12 = [&]() REGML_NOINLINE_LAMBDA -> std::optional<Value> {
+            const std::uint16_t jump = std::exchange(pending_builtin_label, std::uint16_t{0}); // gen-jump
+            switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; case 18: goto jump_18; case 19: goto jump_19; case 20: goto jump_20; case 21: goto jump_21; case 22: goto jump_22; case 23: goto jump_23; case 24: goto jump_24; case 25: goto jump_25; case 26: goto jump_26; case 27: goto jump_27; case 28: goto jump_28; case 29: goto jump_29; case 30: goto jump_30; case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; default: break; } // gen-jump
             if (name == "switch_accounts_is_user_open")
                 return false;
+            jump_1: // gen-jump
             if (name == "switch_controller_support_get_selected_id")
                 return std::int32_t{-1};
+            jump_2: // gen-jump
             if (name == "switch_language_get_desired_language")
                 return std::string("en");
+            jump_3: // gen-jump
             if (name == "switch_save_data_mount")
                 return true;
+            jump_4: // gen-jump
             if (name == "switch_accounts_open_user" || name == "switch_accounts_select_account" ||
                 name == "switch_controller_support_show" ||
                 name == "switch_controller_set_supported_styles" ||
@@ -13055,44 +14797,61 @@ struct GameSession::Impl {
                 name == "psn_np_commerce_dialog_tick" || name == "psn_post_uds_event" || name == "psn_tick" ||
                 name == "psn_unlock_trophy")
                 return std::monostate{};
+            jump_5: // gen-jump
             if (name == "psn_get_trophy_unlock_state")
                 return std::int32_t{0};
+            jump_6: // gen-jump
             if (name == "sqr")
                 return n(0) * n(0);
+            jump_7: // gen-jump
             if (name == "power")
                 return std::pow(n(0), n(1));
+            jump_8: // gen-jump
             if (name == "log10")
                 return std::log10(n(0));
+            jump_9: // gen-jump
             if (name == "logn")
                 return std::log(n(1)) / std::log(n(0));
+            jump_10: // gen-jump
             if (name == "abs")
                 return std::fabs(n(0));
+            jump_11: // gen-jump
             if (name == "sign") {
                 const double value = n(0);
                 return std::int32_t{value > 0 ? 1 : value < 0 ? -1 : 0};
             }
+            jump_12: // gen-jump
             if (name == "floor")
                 return std::floor(n(0));
+            jump_13: // gen-jump
             if (name == "ceil")
                 return std::ceil(n(0));
+            jump_14: // gen-jump
             if (name == "round")
                 return std::nearbyint(n(0));
+            jump_15: // gen-jump
             if (name == "sin")
                 return std::sin(n(0));
+            jump_16: // gen-jump
             if (name == "dsin")
                 return std::sin(n(0) * 3.141592653589793 / 180.0);
+            jump_17: // gen-jump
             if (name == "cos")
                 return std::cos(n(0));
+            jump_18: // gen-jump
             if (name == "dcos")
                 return std::cos(n(0) * 3.141592653589793 / 180.0);
+            jump_19: // gen-jump
             if (name == "sqrt")
                 return std::sqrt(n(0));
+            jump_20: // gen-jump
             if (name == "min" || name == "max") {
                 double v = n(0);
                 for (std::size_t i = 1; i < args.size(); ++i)
                     v = name == "min" ? std::min(v, n(i)) : std::max(v, n(i));
                 return v;
             }
+            jump_21: // gen-jump
             if (name == "mean" || name == "median") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, std::string(name) + " requires at least one value");
@@ -13110,18 +14869,25 @@ struct GameSession::Impl {
                 std::nth_element(values.begin(), middle, values.end());
                 return *middle;
             }
+            jump_22: // gen-jump
             if (name == "frac")
                 return n(0) - std::floor(n(0));
+            jump_23: // gen-jump
             if (name == "arcsin")
                 return std::asin(n(0)) * 180.0 / 3.141592653589793;
+            jump_24: // gen-jump
             if (name == "arccos")
                 return std::acos(n(0)) * 180.0 / 3.141592653589793;
+            jump_25: // gen-jump
             if (name == "radtodeg")
                 return n(0) * 180.0 / 3.141592653589793;
+            jump_26: // gen-jump
             if (name == "clamp")
                 return std::clamp(n(0), n(1), n(2));
+            jump_27: // gen-jump
             if (name == "lerp")
                 return n(0) + (n(1) - n(0)) * n(2);
+            jump_28: // gen-jump
             if (name == "angle_difference") {
                 double difference = std::fmod(n(0) - n(1), 360.0);
                 if (difference < -180)
@@ -13130,43 +14896,53 @@ struct GameSession::Impl {
                     difference -= 360;
                 return difference;
             }
+            jump_29: // gen-jump
             if (name == "random_range") {
                 const double low = std::min(n(0), n(1)), high = std::max(n(0), n(1));
                 if (low == high)
                     return low;
                 return std::uniform_real_distribution<double>(low, high)(random);
             }
+            jump_30: // gen-jump
             if (name == "irandom_range") {
                 const int first = static_cast<int>(std::floor(n(0)));
                 const int second = static_cast<int>(std::floor(n(1)));
                 return std::int32_t{std::uniform_int_distribution<int>(std::min(first, second),
                                                                        std::max(first, second))(random)};
             }
+            jump_31: // gen-jump
             if (name == "random")
                 return std::generate_canonical<double, 53>(random) * n(0);
+            jump_32: // gen-jump
             if (name == "irandom")
                 return std::floor(std::generate_canonical<double, 53>(random) * (n(0) + 1));
+            jump_33: // gen-jump
             if (name == "choose") {
                 if (args.empty())
                     throw Error(ErrorKind::vm, "choose requires at least one argument");
                 return args[std::uniform_int_distribution<std::size_t>(0, args.size() - 1)(random)];
             }
+            jump_34: // gen-jump
             if (name == "window_set_caption") {
                 engine["window_caption"] = text(0);
                 return std::monostate{};
             }
+            jump_35: // gen-jump
             if (name == "window_set_size") {
                 engine["window_width"] = std::max(1.0, n(0));
                 engine["window_height"] = std::max(1.0, n(1));
                 return std::monostate{};
             }
+            jump_36: // gen-jump
             if (name == "window_set_cursor")
                 return std::monostate{};
+            jump_37: // gen-jump
             if (name == "game_get_speed") {
                 const double fps =
                     value_number(engine.contains("room_speed") ? engine.at("room_speed") : Value{60.0});
                 return args.empty() || n(0) == 0 ? Value{fps} : Value{fps > 0 ? 1000000.0 / fps : 0.0};
             }
+            jump_38: // gen-jump
             if (name == "display_set_gui_size") {
                 const double width = n(0), height = n(1);
                 if (width == -1 && height == -1) {
@@ -13180,99 +14956,130 @@ struct GameSession::Impl {
                     update_gui_transform();
                 return std::monostate{};
             }
+            jump_39: // gen-jump
             if (name == "display_get_width")
                 return static_cast<double>(render_width);
+            jump_40: // gen-jump
             if (name == "display_get_height")
                 return static_cast<double>(render_height);
+            jump_41: // gen-jump
             if (name == "display_get_gui_width")
                 return engine.contains("gui_width") ? engine.at("gui_width")
                                                     : Value{static_cast<double>(render_width)};
+            jump_42: // gen-jump
             if (name == "display_get_gui_height")
                 return engine.contains("gui_height") ? engine.at("gui_height")
                                                      : Value{static_cast<double>(render_height)};
+            jump_43: // gen-jump
             if (name == "window_get_width")
                 return engine.contains("window_width") ? engine.at("window_width")
                                                        : Value{static_cast<double>(render_width)};
+            jump_44: // gen-jump
             if (name == "window_get_height")
                 return engine.contains("window_height") ? engine.at("window_height")
                                                         : Value{static_cast<double>(render_height)};
+            jump_45: // gen-jump
             if (name == "window_get_x")
                 return engine.contains("window_x") ? engine.at("window_x") : Value{0.0};
+            jump_46: // gen-jump
             if (name == "window_get_y")
                 return engine.contains("window_y") ? engine.at("window_y") : Value{0.0};
+            jump_47: // gen-jump
             if (name == "window_get_fullscreen")
                 return engine.contains("window_fullscreen") &&
                        value_number(engine.at("window_fullscreen")) != 0;
+            jump_48: // gen-jump
             if (name == "window_enable_borderless_fullscreen") {
                 engine["window_borderless_fullscreen"] = n(0) != 0;
                 return std::monostate{};
             }
+            jump_49: // gen-jump
             if (name == "window_get_borderless_fullscreen")
                 return engine.contains("window_borderless_fullscreen") &&
                        value_number(engine.at("window_borderless_fullscreen")) != 0;
+            jump_50: // gen-jump
             if (name == "window_set_position") {
                 engine["window_x"] = n(0);
                 engine["window_y"] = n(1);
                 return std::monostate{};
             }
+            jump_51: // gen-jump
             if (name == "window_center") {
                 engine["window_x"] = 0.0;
                 engine["window_y"] = 0.0;
                 return std::monostate{};
             }
+            jump_52: // gen-jump
             if (name == "window_set_fullscreen") {
                 engine["window_fullscreen"] = n(0) != 0;
                 return std::monostate{};
             }
+            jump_53: // gen-jump
             if (name == "os_is_paused")
                 return false;
+            jump_54: // gen-jump
             if (name == "get_timer")
                 return static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                std::chrono::steady_clock::now() - start_time)
                                                .count());
+            jump_55: // gen-jump
             if (name == "get_string")
                 return args.size() > 1 ? Value{text(1)} : Value{std::string{}};
+            jump_56: // gen-jump
             if (name == "get_integer")
                 return args.size() > 1 ? Value{n(1)} : Value{0.0};
+            jump_57: // gen-jump
             if (name == "show_question")
                 return false;
+            jump_58: // gen-jump
             if (name == "get_string_async")
                 return std::int32_t{next_async_request++};
+            jump_59: // gen-jump
             if (name == "extension_stubfunc_real")
                 return 0.0;
+            jump_60: // gen-jump
             if (name == "shader_replace_simple_init_raw")
                 return shoujo_shader >= 0 && !this->canvas.gpu_target();
+            jump_61: // gen-jump
             if (name == "shader_replace_simple_raw")
                 return args.empty() ? Value{std::int32_t{-1}} : args[0];
+            jump_62: // gen-jump
             if (name == "shader_replace_simple_sync") {
                 active_shader = args.empty() ? -1 : number(args[0]);
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
+            jump_63: // gen-jump
             if (name == "shaders_are_supported")
 #if REGML_WII || REGML_DSI
                 return !this->canvas.gpu_target() && shoujo_shader >= 0;
 #else
                 return this->canvas.gpu_target() || shoujo_shader >= 0;
 #endif
+            jump_64: // gen-jump
             if (name == "shader_is_compiled")
                 return shader_is_supported(static_cast<int>(n(0)));
+            jump_65: // gen-jump
             if (name == "shader_get_uniform" || name == "shader_get_sampler_index")
                 return std::int32_t{shader_uniform_handle(static_cast<int>(n(0)), text(1),
                                                           name == "shader_get_sampler_index")};
+            jump_66: // gen-jump
             if (name == "shader_current")
                 return std::int32_t{active_shader};
+            jump_67: // gen-jump
             if (name == "shader_set") {
                 active_shader = static_cast<int>(n(0));
                 shoujo_texture_failed.fill(false);
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
+            jump_68: // gen-jump
             if (name == "shader_reset") {
                 active_shader = -1;
                 configure_shader(current_canvas());
                 return std::monostate{};
             }
+            jump_69: // gen-jump
             if (name.starts_with("shader_set_uniform_")) {
                 set_shader_uniform_values(args);
 #if REGML_WII || REGML_DSI
