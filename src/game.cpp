@@ -3915,6 +3915,7 @@ struct GameSession::Impl {
             return std::monostate{};
         auto &scratch = scratch_at(depth - 1);
         auto &locals = scratch.locals;
+        locals.set_scoped(true);
         locals.clear();
         if (locals.bucket_count() < 16)
             locals.reserve(16);
@@ -3964,6 +3965,16 @@ struct GameSession::Impl {
             scratch.variable_cache_generation = 1;
         }
         const auto variable_cache_generation = scratch.variable_cache_generation;
+        // Locals die with this call, so their cache entries use the per-call
+        // generation. Entries for instance/global/engine stores stay valid
+        // across calls until some store drops nodes (VariableStore::epoch).
+        const auto cache_entry_valid = [&](const VmScratch::VariableCacheEntry &entry) {
+            return entry.store == &locals ? entry.generation == variable_cache_generation
+                                          : entry.generation == VariableStore::epoch();
+        };
+        const auto cache_stamp = [&](const VariableStore *store) {
+            return store == &locals ? variable_cache_generation : VariableStore::epoch();
+        };
         std::size_t pc = package.code().at(static_cast<std::size_t>(code)).entry_offset;
         std::size_t instruction_index = 0;
         if (!streamed) {
@@ -4062,7 +4073,11 @@ struct GameSession::Impl {
                     opcode == Opcode::call || opcode == Opcode::call_v || opcode == Opcode::extended
                         ? DataType::variable
                         : ins.type1;
-                if (opcode == Opcode::cmp) {
+                // Only the arithmetic/compare opcodes (mul..cmp) refine the type;
+                // skip the chain below for everything else (push, pop, branches, calls).
+                if (static_cast<std::uint8_t>(opcode) < static_cast<std::uint8_t>(Opcode::mul) ||
+                    static_cast<std::uint8_t>(opcode) > static_cast<std::uint8_t>(Opcode::cmp)) {
+                } else if (opcode == Opcode::cmp) {
                     current_stack_type = DataType::boolean;
                 } else if (opcode == Opcode::neg || opcode == Opcode::bit_not) {
                     current_stack_type = ins.type2();
@@ -4123,8 +4138,7 @@ struct GameSession::Impl {
                     const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
                     if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
                         auto &cached = scratch.variable_cache[id & 255U];
-                        if (cached.generation == variable_cache_generation && cached.symbol == id &&
-                            cached.value) {
+                        if (cached.symbol == id && cached.value && cache_entry_valid(cached)) {
                             if (encoded_scope == -7 && cached.store == &locals) {
                                 if (writing) {
                                     *cached.value = value;
@@ -4344,8 +4358,8 @@ struct GameSession::Impl {
                             !multi_target && !explicit_struct && name != "depth" && name != "layer" &&
                             (store != &engine || (name != "event_type" && name != "event_number"));
                         auto &cached = scratch.variable_cache[id % scratch.variable_cache.size()];
-                        const bool cache_hit = cacheable && cached.generation == variable_cache_generation &&
-                                               cached.symbol == id && cached.store == store && cached.value;
+                        const bool cache_hit = cacheable && cached.symbol == id && cached.store == store &&
+                                               cached.value && cache_entry_valid(cached);
                         if (writing) {
                             Value *destination_pointer = nullptr;
                             if (cache_hit) {
@@ -4387,7 +4401,7 @@ struct GameSession::Impl {
                             }
                             if (cacheable)
                                 cached = {store, &destination, static_cast<std::uint32_t>(id),
-                                          variable_cache_generation,
+                                          cache_stamp(store),
                                           static_cast<std::uint32_t>(engine.size())};
                             if (store == &engine && name == "room")
                                 pending_room = number(value);
@@ -4420,7 +4434,7 @@ struct GameSession::Impl {
                                 found_value = &it->second;
                                 if (cacheable)
                                     cached = {store, found_value, static_cast<std::uint32_t>(id),
-                                              variable_cache_generation,
+                                              cache_stamp(store),
                                               static_cast<std::uint32_t>(engine.size())};
                             }
                         }

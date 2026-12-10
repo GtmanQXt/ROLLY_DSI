@@ -348,9 +348,59 @@ class VariableStore : public std::unordered_map<std::string_view, Value, Variabl
         return found == keys.end() ? *keys.emplace(key).first : *found;
     }
 
+    // Bumped whenever any non-scoped store drops or moves its nodes, so the
+    // VM may keep Value pointers into stores across script calls and still
+    // notice when one of them could dangle.
+    static inline std::uint32_t epoch_ = 1;
+    bool scoped_ = false;
+    void touch() noexcept {
+        if (!scoped_)
+            ++epoch_;
+    }
+
   public:
     using Base::Base;
-    using Base::operator=;
+    VariableStore() = default;
+    VariableStore(const VariableStore &) = default;
+    VariableStore(VariableStore &&other) noexcept : Base(std::move(static_cast<Base &>(other))) { ++epoch_; }
+    VariableStore &operator=(const VariableStore &other) {
+        touch();
+        Base::operator=(other);
+        return *this;
+    }
+    VariableStore &operator=(VariableStore &&other) noexcept {
+        ++epoch_;
+        Base::operator=(std::move(static_cast<Base &>(other)));
+        return *this;
+    }
+    ~VariableStore() { touch(); }
+    [[nodiscard]] static std::uint32_t epoch() noexcept { return epoch_; }
+    // Scoped stores (per-call locals) are tracked by the VM itself.
+    void set_scoped(bool scoped) noexcept { scoped_ = scoped; }
+    void clear() noexcept {
+        touch();
+        Base::clear();
+    }
+    template <class Key> size_type erase(const Key &key) {
+        touch();
+        return Base::erase(key);
+    }
+    iterator erase(const_iterator position) {
+        touch();
+        return Base::erase(position);
+    }
+    iterator erase(iterator position) {
+        touch();
+        return Base::erase(position);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        touch();
+        return Base::erase(first, last);
+    }
+    void swap(VariableStore &other) noexcept {
+        ++epoch_;
+        Base::swap(other);
+    }
 
     Value &at(std::string_view key) {
         const auto found = this->find(key);
