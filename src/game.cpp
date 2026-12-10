@@ -1350,8 +1350,9 @@ struct GameSession::Impl {
                 }
                 execute(global_initializers[gi], {}, {});
                 if ((gi & 15) == 15)
-                    linked.release_programs();
+                    linked.release_programs({}, true);
             }
+            linked.release_programs({}, true);
 #else
             for (const int code : global_initializers)
                 execute(code, {}, {});

@@ -1,5 +1,6 @@
 #include "linker.hpp"
 #if REGML_DSI
+#include <malloc.h>
 #include <nds.h>
 #endif
 #include <algorithm>
@@ -414,7 +415,8 @@ LinkedPackage link_legacy_package(const Package &package,
         }
         std::vector<std::uint8_t>().swap(optional_bits);
         result.lazy_programs = true;
-        result.release_programs();
+        // Linking decoded every program; free them all before the rest of the game loads.
+        result.release_programs({}, true);
     } else {
         for (const auto &program : result.programs)
             for (const auto &ins : program.instructions) {
@@ -542,17 +544,28 @@ bool LinkedPackage::program_budget_exceeded() const noexcept {
         return false;
 #if REGML_DSI
     // DS mode (4 MB) keeps the old 256 KB budget. In DSi mode (16 MB) decoded scripts stay
-    // until 6 MB, or until less than 1.5 MB of never-used heap is left (BlocksDS only).
+    // until 4 MB, or until less than 3 MB of heap is free (BlocksDS only).
     if (decoded_program_bytes <= 256 * 1024)
         return false;
     if (!isDSiMode())
         return true;
-    if (decoded_program_bytes > 6 * 1024 * 1024)
+    if (decoded_program_bytes > 4 * 1024 * 1024)
         return true;
 #if REGML_BLOCKSDS
-    const auto untouched = reinterpret_cast<std::uintptr_t>(getHeapLimit()) -
-                           reinterpret_cast<std::uintptr_t>(getHeapEnd());
-    return untouched < 1536 * 1024;
+    // Free heap = never-used heap + free malloc chunks. mallinfo() walks the free list, so the
+    // answer is reused until decoded code grows by 64 KB or 256 calls have passed.
+    static std::size_t checked_bytes = 0, calls = 0;
+    static bool exceeded = false;
+    if (++calls >= 256 || decoded_program_bytes > checked_bytes + 64 * 1024 ||
+        decoded_program_bytes + 64 * 1024 < checked_bytes) {
+        const struct mallinfo info = mallinfo();
+        const auto untouched = reinterpret_cast<std::uintptr_t>(getHeapLimit()) -
+                               reinterpret_cast<std::uintptr_t>(getHeapEnd());
+        exceeded = untouched + static_cast<std::size_t>(info.fordblks) < 3 * 1024 * 1024;
+        checked_bytes = decoded_program_bytes;
+        calls = 0;
+    }
+    return exceeded;
 #else
     return false;
 #endif
