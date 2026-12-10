@@ -5,7 +5,9 @@
 #if REGML_DSI
 #include <algorithm>
 #include <array>
+#if !REGML_BLOCKSDS
 #include <calico/system/tick.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +15,10 @@
 
 namespace regml {
 namespace {
+
+#if REGML_BLOCKSDS
+inline bool pmMainLoop() noexcept { return true; }
+#endif
 
 constexpr std::size_t kKeyLeft = 37;
 constexpr std::size_t kKeyUp = 38;

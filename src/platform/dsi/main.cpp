@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if !REGML_BLOCKSDS
 #include <dvm.h>
+#endif
 #include <exception>
 #include <fat.h>
 #include <filesystem>
@@ -21,6 +23,11 @@ extern "C" const unsigned int __stacksize__ = 256 * 1024;
 
 namespace {
 
+#if REGML_BLOCKSDS
+// BlocksDS: fatInitDefault() already mounts the DSi SD card as "sd:" and the flashcard as "fat:".
+inline bool pmMainLoop() noexcept { return true; }
+bool mount_twl_sd_fallback() noexcept { return false; }
+#else
 bool mount_twl_sd_fallback() noexcept {
     blkInit();
     if (!blkDevInit(BlkDevice_TwlSdCard) || !blkDevIsPresent(BlkDevice_TwlSdCard)) {
@@ -61,6 +68,7 @@ bool mount_twl_sd_fallback() noexcept {
     chdir("sd:/");
     return true;
 }
+#endif
 
 void wait_for_key_press() noexcept {
     std::printf("\nPress any button to exit...\n");
@@ -74,6 +82,13 @@ void wait_for_key_press() noexcept {
         }
         swiWaitForVBlank();
     }
+}
+
+// The throwing std::filesystem::exists() aborts the launch when a drive is not mounted
+// (for example "sd:" on a DS-mode flashcard), so always use the error_code overload.
+bool path_exists(const std::filesystem::path &path) noexcept {
+    std::error_code ec;
+    return std::filesystem::exists(path, ec) && !ec;
 }
 
 void ensure_directory_exists(const std::filesystem::path &dir) noexcept {
@@ -117,6 +132,12 @@ int main(int argc, char **argv) {
         std::printf("Mounting FAT...\n");
         std::fflush(stdout);
         if (!fatInitDefault() && !mount_twl_sd_fallback()) {
+#if REGML_BLOCKSDS
+            std::printf("fatInitDefault() failed\n");
+            std::fflush(stdout);
+            wait_for_key_press();
+            return 1;
+#else
             const bool sd_init = blkDevInit(BlkDevice_TwlSdCard);
             const bool sd_pres = blkDevIsPresent(BlkDevice_TwlSdCard);
             const std::uint32_t sd_secs = blkDevGetSectorCount(BlkDevice_TwlSdCard);
@@ -126,6 +147,7 @@ int main(int argc, char **argv) {
             std::fflush(stdout);
             wait_for_key_press();
             return 1;
+#endif
         }
         std::printf("FAT mounted\n");
         std::fflush(stdout);
@@ -133,7 +155,7 @@ int main(int argc, char **argv) {
         std::filesystem::path package = "/reGML/data.win";
         if (argc > 1 && argv[1] && argv[1][0] != '\0') {
             package = argv[1];
-        } else if (std::filesystem::exists("sd:/reGML/data.win")) {
+        } else if (path_exists("sd:/reGML/data.win")) {
             package = "sd:/reGML/data.win";
         }
 
@@ -142,7 +164,7 @@ int main(int argc, char **argv) {
 
         regml::PlayOptions options;
         const std::string pkg_str = package.string();
-        if (pkg_str.rfind("sd:", 0) == 0 || std::filesystem::exists("sd:/")) {
+        if (pkg_str.rfind("sd:", 0) == 0 || path_exists("sd:/")) {
             options.save_directory = "sd:/reGML/saves";
         } else {
             options.save_directory = "/reGML/saves";
@@ -150,7 +172,7 @@ int main(int argc, char **argv) {
         ensure_directory_exists(options.save_directory);
         options.speed_controls = true;
         const auto game_directory = package.parent_path();
-        if (std::filesystem::exists(game_directory / "regml-speed.txt")) {
+        if (path_exists(game_directory / "regml-speed.txt")) {
             std::ifstream sf(game_directory / "regml-speed.txt");
             std::string raw;
             if (sf >> raw) {
@@ -165,14 +187,14 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        options.debug_overlay = std::filesystem::exists(game_directory / regml::debug_overlay_marker);
-        if (std::filesystem::exists(game_directory / "regml-input.txt")) {
+        options.debug_overlay = path_exists(game_directory / regml::debug_overlay_marker);
+        if (path_exists(game_directory / "regml-input.txt")) {
             options.input_script = game_directory / "regml-input.txt";
         }
-        if (std::filesystem::exists(game_directory / "regml-trace.enabled")) {
+        if (path_exists(game_directory / "regml-trace.enabled")) {
             options.trace_log = game_directory / "regml-trace.log";
         }
-        if (std::filesystem::exists(game_directory / "regml-profile.enabled")) {
+        if (path_exists(game_directory / "regml-profile.enabled")) {
             options.profile_log = game_directory / "regml-profile.csv";
         }
 

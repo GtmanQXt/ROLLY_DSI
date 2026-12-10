@@ -81,3 +81,5 @@ desktop.ini
 *.log
 *.tmp
 *.bak
+/build-blocksds/
+/regml-dsi.nds
