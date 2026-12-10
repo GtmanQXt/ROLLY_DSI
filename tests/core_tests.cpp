@@ -908,7 +908,7 @@ int main(int argc, char **argv) {
              bindings.strings.emplace(1, "world");
              regml::ExecutionContext context;
              context.bindings = &bindings;
-             check(std::get<std::string>(*regml::execute(program, context).returned) == "hello world",
+             check(std::get<regml::GmlString>(*regml::execute(program, context).returned) == "hello world",
                    "dynamic strings");
              check(regml::value_text(std::monostate{}) == "undefined", "undefined return display");
              const auto number =

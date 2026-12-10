@@ -439,7 +439,7 @@ class GmrtInterpreter {
                         name = std::get<std::string>(target.value);
                     } else {
                         dynamic_callee = reg(1);
-                        if (const auto *text = std::get_if<std::string>(&dynamic_callee))
+                        if (const auto *text = std::get_if<GmlString>(&dynamic_callee))
                             name = *text;
                     }
                     const auto flags = a.size() > 2 ? a[2] : 0;

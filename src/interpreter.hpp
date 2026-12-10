@@ -88,10 +88,95 @@ class ArrayPtr {
   private:
     ArrayValue *value_ = nullptr;
 };
+// GML strings are immutable values that get copied a lot (every variable read
+// pushes a copy). Share one heap buffer with a plain refcount and copy only on
+// write, so reading a dialogue line no longer allocates and copies it.
+class GmlString {
+    struct Rep {
+        std::size_t references = 1;
+        std::string text;
+    };
+
+  public:
+    GmlString() : rep_(nullptr) {}
+    GmlString(std::string text) : rep_(make(std::string_view(text))) {
+        if (!rep_)
+            rep_ = new Rep{1, std::move(text)};
+    }
+    GmlString(std::string_view text) : rep_(make(text)) {
+        if (!rep_)
+            rep_ = new Rep{1, std::string(text)};
+    }
+    GmlString(const char *text) : GmlString(std::string_view(text)) {}
+    GmlString(const GmlString &other) noexcept : rep_(other.rep_) {
+        if (rep_)
+            ++rep_->references;
+    }
+    GmlString(GmlString &&other) noexcept : rep_(std::exchange(other.rep_, nullptr)) {}
+    GmlString &operator=(GmlString other) noexcept {
+        std::swap(rep_, other.rep_);
+        return *this;
+    }
+    ~GmlString() {
+        if (rep_ && --rep_->references == 0)
+            delete rep_;
+    }
+    const std::string &str() const noexcept { return rep_ ? rep_->text : empty_string(); }
+    operator const std::string &() const noexcept { return str(); }
+    operator std::string_view() const noexcept { return str(); }
+    // Unshares the buffer before handing out a mutable reference.
+    std::string &mut() {
+        if (!rep_)
+            rep_ = new Rep{};
+        else if (rep_->references > 1) {
+            auto *copy = new Rep{1, rep_->text};
+            --rep_->references;
+            rep_ = copy;
+        }
+        return rep_->text;
+    }
+    std::size_t size() const noexcept { return str().size(); }
+    std::size_t length() const noexcept { return str().size(); }
+    bool empty() const noexcept { return str().empty(); }
+    const char *data() const noexcept { return str().data(); }
+    const char *c_str() const noexcept { return str().c_str(); }
+    char operator[](std::size_t index) const noexcept { return str()[index]; }
+    auto begin() const noexcept { return str().begin(); }
+    auto end() const noexcept { return str().end(); }
+    char back() const noexcept { return str().back(); }
+    friend bool operator==(const GmlString &a, const GmlString &b) noexcept {
+        return a.rep_ == b.rep_ || a.str() == b.str();
+    }
+    friend bool operator==(const GmlString &a, std::string_view b) noexcept { return a.str() == b; }
+    friend bool operator==(const GmlString &a, const char *b) noexcept { return a.str() == b; }
+    friend bool operator==(const GmlString &a, const std::string &b) noexcept { return a.str() == b; }
+
+  private:
+    // Empty and one-byte strings (string_char_at, chr, ...) come from a shared
+    // table instead of the heap. The table keeps one reference forever.
+    static Rep *make(std::string_view text) {
+        if (text.size() > 1)
+            return nullptr;
+        static Rep *const table = [] {
+            auto *reps = new Rep[257];
+            for (int i = 0; i < 256; ++i)
+                reps[i].text.assign(1, static_cast<char>(i));
+            return reps;
+        }();
+        Rep *rep = text.empty() ? &table[256] : &table[static_cast<unsigned char>(text[0])];
+        ++rep->references;
+        return rep;
+    }
+    static const std::string &empty_string() noexcept {
+        static const std::string empty;
+        return empty;
+    }
+    Rep *rep_;
+};
 using Value = std::variant<std::int32_t,
                            double,
                            bool,
-                           std::string,
+                           GmlString,
                            PackageString,
                            std::monostate,
                            ArrayPtr,
@@ -118,10 +203,10 @@ inline CallablePtr make_callable() {
     return CallablePtr{new CallableValue};
 }
 inline bool value_is_string(const Value &value) noexcept {
-    return std::holds_alternative<std::string>(value) || std::holds_alternative<PackageString>(value);
+    return std::holds_alternative<GmlString>(value) || std::holds_alternative<PackageString>(value);
 }
 inline std::string_view value_string_view(const Value &value) noexcept {
-    if (const auto *string = std::get_if<std::string>(&value))
+    if (const auto *string = std::get_if<GmlString>(&value))
         return *string;
     if (const auto *string = std::get_if<PackageString>(&value))
         return string->value;

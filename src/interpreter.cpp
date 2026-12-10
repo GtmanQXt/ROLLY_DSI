@@ -555,7 +555,7 @@ bool value_truthy(const Value &value) {
         return *real > 0.5;
     if (const auto *boolean = std::get_if<bool>(&value))
         return *boolean;
-    if (const auto *string = std::get_if<std::string>(&value))
+    if (const auto *string = std::get_if<GmlString>(&value))
         return !string->empty();
     if (const auto *string = std::get_if<PackageString>(&value))
         return !string->value.empty();

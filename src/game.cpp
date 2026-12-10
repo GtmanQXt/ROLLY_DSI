@@ -873,42 +873,13 @@ struct GameSession::Impl {
     // ds maps can have any game data as keys, so they need their own storage
     // instead of sharing the bytecode name pool
     struct DynamicValue {
-        using Storage = std::variant<std::int32_t,
-                                     double,
-                                     bool,
-                                     PackageString,
-                                     std::monostate,
-                                     ArrayPtr,
-                                     FunctionReference,
-                                     CallablePtr,
-                                     StructPtr,
-                                     std::shared_ptr<std::string>>;
-        Storage stored = std::monostate{};
+        // Value strings are shared (GmlString), so a plain Value is cheap to keep.
+        Value stored = std::monostate{};
 
         DynamicValue() = default;
-        explicit DynamicValue(const Value &value) {
-            std::visit(
-                [&](const auto &item) {
-                    using T = std::decay_t<decltype(item)>;
-                    if constexpr (std::is_same_v<T, std::string>)
-                        stored = std::make_shared<std::string>(item);
-                    else
-                        stored = item;
-                },
-                value);
-        }
+        explicit DynamicValue(const Value &value) : stored(value) {}
 
-        Value to_value() const {
-            return std::visit(
-                [](const auto &item) -> Value {
-                    using T = std::decay_t<decltype(item)>;
-                    if constexpr (std::is_same_v<T, std::shared_ptr<std::string>>)
-                        return *item;
-                    else
-                        return item;
-                },
-                stored);
-        }
+        Value to_value() const { return stored; }
     };
     struct DynamicMapKeyView {
         bool string_key;
@@ -3806,7 +3777,7 @@ struct GameSession::Impl {
                 return std::holds_alternative<std::monostate>(value) ? Value{std::string(name)} : value;
             };
             context.get_property = [&](const Value &object, std::string_view name) -> Value {
-                if (const auto *function = std::get_if<std::string>(&object);
+                if (const auto *function = std::get_if<GmlString>(&object);
                     function && gmrt_functions.contains(*function)) {
                     const auto properties = gmrt_function_properties.find(*function);
                     if (properties == gmrt_function_properties.end())
@@ -3841,7 +3812,7 @@ struct GameSession::Impl {
                 return std::monostate{};
             };
             context.set_property = [&](const Value &object, std::string_view name, const Value &value) {
-                if (const auto *function = std::get_if<std::string>(&object);
+                if (const auto *function = std::get_if<GmlString>(&object);
                     function && gmrt_functions.contains(*function)) {
                     auto &properties = gmrt_function_properties[*function];
                     if (!properties)
@@ -5556,7 +5527,7 @@ struct GameSession::Impl {
                             };
                             std::size_t text_bytes = 0;
                             if (arguments.size() > 2) {
-                                if (const auto *value = std::get_if<std::string>(&arguments[2]))
+                                if (const auto *value = std::get_if<GmlString>(&arguments[2]))
                                     text_bytes = value->size();
                             }
                             std::ostringstream details;
@@ -14650,9 +14621,10 @@ GameSession::TickProfile GameSession::take_tick_profile() noexcept {
     return profile;
 }
 void GameSession::text_input(std::string_view text) {
-    auto *typed = std::get_if<std::string>(&impl_->engine.at("keyboard_string"));
-    if (!typed)
+    auto *typed_value = std::get_if<GmlString>(&impl_->engine.at("keyboard_string"));
+    if (!typed_value)
         return;
+    auto *typed = &typed_value->mut();
     for (const unsigned char character : text) {
         if (character == '\b') {
             if (!typed->empty()) {
