@@ -113,7 +113,45 @@ void ensure_directory_exists(const std::filesystem::path &dir) noexcept {
 
 } // namespace
 
+#if REGML_BLOCKSDS
+namespace {
+int regml_main(int argc, char **argv);
+struct MainArgs {
+    int argc;
+    char **argv;
+};
+int regml_main_thread(void *arg) {
+    auto *args = static_cast<MainArgs *>(arg);
+    return regml_main(args->argc, args->argv);
+}
+} // namespace
+
+// BlocksDS runs main() on a ~16 KB stack in DTCM (__stacksize__ is a devkitARM-only knob), which the
+// loader, the VM and C++ exception unwinding overflow on hardware ("data abort"). Run the real main
+// on a cothread with a large stack in main RAM instead.
 int main(int argc, char **argv) {
+    static MainArgs args{argc, argv};
+    constexpr std::size_t kStack = 512 * 1024;
+    cothread_t thread = cothread_create(regml_main_thread, &args, kStack, 0);
+    if (thread < 0) {
+        consoleDemoInit();
+        std::printf("reGML: cannot allocate %u KB stack\n", static_cast<unsigned>(kStack / 1024));
+        wait_for_key_press();
+        return 1;
+    }
+    while (!cothread_has_joined(thread)) {
+        cothread_yield_irq(IRQ_VBLANK);
+    }
+    const int result = cothread_get_exit_code(thread);
+    cothread_delete(thread);
+    return result;
+}
+
+namespace {
+int regml_main(int argc, char **argv) {
+#else
+int main(int argc, char **argv) {
+#endif
     defaultExceptionHandler();
     if (isDSiMode()) {
         setCpuClock(true);
@@ -216,3 +254,6 @@ int main(int argc, char **argv) {
         return 1;
     }
 }
+#if REGML_BLOCKSDS
+} // namespace
+#endif
