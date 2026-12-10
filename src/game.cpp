@@ -3532,7 +3532,7 @@ struct GameSession::Impl {
             ~Guard() {
                 --depth;
 #if REGML_DSI
-                if (linked.lazy_programs && linked.decoded_program_bytes > 256 * 1024)
+                if (linked.program_budget_exceeded())
                     linked.release_programs(std::span<const std::size_t>(active_programs.data(), depth));
 #else
                 if (depth == 0)
@@ -14455,7 +14455,7 @@ struct GameSession::Impl {
             return;
         } catch (const std::bad_alloc &) {
 #if REGML_WII || REGML_DSI
-            linked.release_programs();
+            linked.release_programs({}, true);
             assets.evict_cpu_caches();
             std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
 #if REGML_WII

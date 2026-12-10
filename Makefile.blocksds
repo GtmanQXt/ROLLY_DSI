@@ -47,6 +47,7 @@ $(BUILD)/%.o: %.cpp
 $(BUILD)/$(NAME).elf: $(OBJS)
 	@echo "  LD  $@"
 	@$(CXX) -o $@ $(OBJS) $(LDFLAGS)
+	@python3 tools/dsi_embed_symbols.py $@ $(ARM_NONE_EABI_PATH)arm-none-eabi-nm
 
 $(NAME).nds: $(BUILD)/$(NAME).elf
 	$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -7 $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf -9 $< \

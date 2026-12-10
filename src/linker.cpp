@@ -1,4 +1,7 @@
 #include "linker.hpp"
+#if REGML_DSI
+#include <nds.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -534,9 +537,38 @@ void LinkedPackage::release_program(std::size_t program_index) {
     std::vector<std::uint32_t>().swap(target.index_by_word);
     decoded_program_bytes = bytes > decoded_program_bytes ? 0 : decoded_program_bytes - bytes;
 }
-void LinkedPackage::release_programs(std::span<const std::size_t> active_programs) {
+bool LinkedPackage::program_budget_exceeded() const noexcept {
+    if (!lazy_programs)
+        return false;
+#if REGML_DSI
+    // DS mode (4 MB) keeps the old 256 KB budget. In DSi mode (16 MB) decoded scripts stay
+    // until 6 MB, or until less than 1.5 MB of never-used heap is left (BlocksDS only).
+    if (decoded_program_bytes <= 256 * 1024)
+        return false;
+    if (!isDSiMode())
+        return true;
+    if (decoded_program_bytes > 6 * 1024 * 1024)
+        return true;
+#if REGML_BLOCKSDS
+    const auto untouched = reinterpret_cast<std::uintptr_t>(getHeapLimit()) -
+                           reinterpret_cast<std::uintptr_t>(getHeapEnd());
+    return untouched < 1536 * 1024;
+#else
+    return false;
+#endif
+#elif REGML_WII || REGML_LOW_MEMORY
+    return decoded_program_bytes > 1024 * 1024;
+#else
+    return false;
+#endif
+}
+void LinkedPackage::release_programs(std::span<const std::size_t> active_programs, bool force) {
     if (!lazy_programs)
         return;
+#if REGML_DSI
+    if (!force && !program_budget_exceeded())
+        return;
+#endif
 #if REGML_WII || REGML_DSI || REGML_LOW_MEMORY
 #if REGML_DSI
     constexpr std::size_t retained_program_limit = 256 * 1024;

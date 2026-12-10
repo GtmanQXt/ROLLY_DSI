@@ -83,3 +83,4 @@ desktop.ini
 *.bak
 /build-blocksds/
 /regml-dsi.nds
+__pycache__/

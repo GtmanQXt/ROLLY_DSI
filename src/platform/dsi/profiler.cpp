@@ -28,6 +28,43 @@ volatile std::uint32_t g_samples = 0;
 volatile std::uint32_t g_bios_samples = 0; // BIOS halt or CP15 wait-for-interrupt, i.e. idle
 volatile std::uint32_t g_other_samples = 0;
 
+// Function table filled in after linking by tools/dsi_embed_symbols.py (it finds the magic in the
+// .nds and writes sorted {start address, name offset} pairs plus the names). While it is still
+// zero, the report falls back to raw code addresses.
+constexpr std::uint32_t kSymCapacity = 4800;
+constexpr std::uint32_t kSymNameBytes = 112 * 1024;
+struct SymbolBlob {
+    char magic[16];
+    std::uint32_t count;
+    std::uint32_t entries[kSymCapacity][2];
+    char names[kSymNameBytes];
+};
+__attribute__((used, aligned(4))) const SymbolBlob g_symbols = {{'R', 'G', 'M', 'L', '_', 'S', 'Y', 'M', 'T',
+                                                                'A', 'B', '_', 'v', '1', '_', '_'},
+                                                               0,
+                                                               {},
+                                                               {}};
+
+// Index of the function containing addr, or -1.
+int symbol_index(std::uint32_t addr) {
+    const volatile std::uint32_t *count_ptr = &g_symbols.count; // patched after linking
+    const std::uint32_t count = *count_ptr;
+    if (count == 0 || count > kSymCapacity) {
+        return -1;
+    }
+    std::uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        const std::uint32_t mid = (lo + hi) / 2;
+        const volatile std::uint32_t *e = g_symbols.entries[mid];
+        if (e[0] <= addr) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo == 0 ? -1 : static_cast<int>(lo - 1);
+}
+
 // Returns the IRQ-mode stack pointer. The handler runs in Undefined mode (see interruptDispatcher.s).
 __attribute__((target("arm"), naked, noinline)) std::uint32_t irq_mode_sp() {
     __asm__ volatile("mrs r1, cpsr\n"
@@ -138,34 +175,83 @@ void dsi_profiler_report_and_reset() {
         top_addr[i] = addr;
         top_count[i] = count;
     };
-    // 64-byte blocks: one function usually spans a few, so the top list names distinct hot spots.
-    constexpr std::uint32_t kBlock = 16;
-    for (std::uint32_t i = 0; i < g_text_buckets; i += kBlock) {
-        std::uint32_t sum = 0;
-        for (std::uint32_t j = i; j < i + kBlock && j < g_text_buckets; ++j) {
-            sum += g_text_hist[j];
-        }
-        if (sum) {
-            consider(g_text_base + (i << kBucketShift), sum);
-        }
-    }
-    for (std::uint32_t i = 0; i < (kItcmSize >> kBucketShift); i += kBlock) {
-        std::uint32_t sum = 0;
-        for (std::uint32_t j = i; j < i + kBlock; ++j) {
-            sum += g_itcm_hist[j];
-        }
-        if (sum) {
-            consider(kItcmBase + (i << kBucketShift), sum);
-        }
-    }
     const std::uint32_t total = g_samples ? g_samples : 1;
-    std::printf("PERF idle=%lu%% n=%lu\n", static_cast<unsigned long>(g_bios_samples * 100u / total),
-                static_cast<unsigned long>(g_samples));
-    for (int i = 0; i < kTop; i += 2) {
-        std::printf("%08lX %2lu%%  %08lX %2lu%%\n", static_cast<unsigned long>(top_addr[i]),
-                    static_cast<unsigned long>(top_count[i] * 100u / total),
-                    static_cast<unsigned long>(top_addr[i + 1]),
-                    static_cast<unsigned long>(top_count[i + 1] * 100u / total));
+    bool printed = false;
+    const volatile std::uint32_t *count_ptr = &g_symbols.count;
+    const std::uint32_t sym_count = *count_ptr;
+    if (sym_count != 0 && sym_count <= kSymCapacity) {
+        // Per function: sum every 4-byte bucket into the function that contains it.
+        auto *per_func = static_cast<std::uint32_t *>(std::calloc(sym_count, sizeof(std::uint32_t)));
+        if (per_func) {
+            auto add = [&](std::uint32_t addr, std::uint32_t count) {
+                const int idx = symbol_index(addr);
+                if (idx >= 0) {
+                    per_func[idx] += count;
+                }
+            };
+            for (std::uint32_t i = 0; i < g_text_buckets; ++i) {
+                if (g_text_hist[i]) {
+                    add(g_text_base + (i << kBucketShift), g_text_hist[i]);
+                }
+            }
+            for (std::uint32_t i = 0; i < (kItcmSize >> kBucketShift); ++i) {
+                if (g_itcm_hist[i]) {
+                    add(kItcmBase + (i << kBucketShift), g_itcm_hist[i]);
+                }
+            }
+            for (std::uint32_t i = 0; i < sym_count; ++i) {
+                consider(i, per_func[i]);
+            }
+            std::free(per_func);
+            std::printf("PERF idle=%lu%% n=%lu\n", static_cast<unsigned long>(g_bios_samples * 100u / total),
+                        static_cast<unsigned long>(g_samples));
+            for (int i = 0; i < kTop && top_count[i]; ++i) {
+                const volatile std::uint32_t *e = g_symbols.entries[top_addr[i]];
+                const std::uint32_t name_off = e[1];
+                char name[27];
+                std::uint32_t n = 0;
+                for (; n < sizeof(name) - 1 && name_off + n < kSymNameBytes; ++n) {
+                    const char c = *static_cast<const volatile char *>(&g_symbols.names[name_off + n]);
+                    if (!c) {
+                        break;
+                    }
+                    name[n] = c;
+                }
+                name[n] = '\0';
+                std::printf("%2lu%% %s\n", static_cast<unsigned long>(top_count[i] * 100u / total), name);
+            }
+            printed = true;
+        }
+    }
+    if (!printed) {
+        // 64-byte blocks: one function usually spans a few, so the top list names distinct hot spots.
+        constexpr std::uint32_t kBlock = 16;
+        for (std::uint32_t i = 0; i < g_text_buckets; i += kBlock) {
+            std::uint32_t sum = 0;
+            for (std::uint32_t j = i; j < i + kBlock && j < g_text_buckets; ++j) {
+                sum += g_text_hist[j];
+            }
+            if (sum) {
+                consider(g_text_base + (i << kBucketShift), sum);
+            }
+        }
+        for (std::uint32_t i = 0; i < (kItcmSize >> kBucketShift); i += kBlock) {
+            std::uint32_t sum = 0;
+            for (std::uint32_t j = i; j < i + kBlock; ++j) {
+                sum += g_itcm_hist[j];
+            }
+            if (sum) {
+                consider(kItcmBase + (i << kBucketShift), sum);
+            }
+        }
+        std::printf("PERF idle=%lu%% n=%lu\n", static_cast<unsigned long>(g_bios_samples * 100u / total),
+                    static_cast<unsigned long>(g_samples));
+        for (int i = 0; i < kTop; i += 2) {
+            std::printf("%08lX %2lu%%  %08lX %2lu%%\n", static_cast<unsigned long>(top_addr[i]),
+                        static_cast<unsigned long>(top_count[i] * 100u / total),
+                        static_cast<unsigned long>(top_addr[i + 1]),
+                        static_cast<unsigned long>(top_count[i + 1] * 100u / total));
+        }
     }
     std::fflush(stdout);
     for (std::uint32_t i = 0; i < g_text_buckets; ++i) {
