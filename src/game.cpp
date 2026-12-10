@@ -773,6 +773,37 @@ struct GameSession::Impl {
     std::unordered_map<std::string_view, std::uint8_t, VariableStoreHash, std::equal_to<>>
         builtin_dispatch_groups;
     std::vector<std::uint8_t> variable_symbol_flags;
+    struct CallTarget {
+        static constexpr std::uint8_t unresolved = 0, script = 1, builtin = 2, group_base = 16;
+        std::int32_t code = -1;
+        std::uint8_t kind = unresolved;
+    };
+    std::vector<CallTarget> call_targets;
+    int pending_builtin_group = -1;
+    int last_builtin_group = -1;
+    CallTarget &call_target(std::size_t symbol, std::string_view name) {
+        if (call_targets.size() != linked.functions.size())
+            call_targets.assign(linked.functions.size(), CallTarget{});
+        auto &target = call_targets[symbol];
+        if (target.kind != CallTarget::unresolved)
+            return target;
+        target.kind = CallTarget::builtin;
+        // A handful of names are intercepted by call() before the script
+        // table is consulted; never short-circuit those.
+        static constexpr std::string_view shadowed[] = {
+            "method", "length", "audio_destroy_stream", "external_define", "external_call",
+            "tilemap_get_cell_x_at_pixel", "tilemap_get_cell_y_at_pixel", "script_execute"};
+        bool is_shadowed = name.starts_with("@@");
+        for (const auto candidate : shadowed)
+            is_shadowed = is_shadowed || name == candidate;
+        if (!is_shadowed) {
+            if (const auto it = heterogeneous_find(script_names, name); it != script_names.end()) {
+                target.kind = CallTarget::script;
+                target.code = it->second;
+            }
+        }
+        return target;
+    }
     std::vector<InstancePtr> instances;
     std::vector<std::vector<std::size_t>> object_instance_indices;
     std::unordered_map<int, std::size_t> instance_id_indices;
@@ -4773,7 +4804,8 @@ struct GameSession::Impl {
                         push(static_cast<std::int32_t>(~number(pop())));
                     break;
                 case Opcode::call: {
-                    const auto &name = linked.functions.at(static_cast<std::size_t>(ins.symbol_id)).name;
+                    const auto symbol = static_cast<std::size_t>(ins.symbol_id);
+                    const auto &name = linked.functions.at(symbol).name;
                     const auto count = static_cast<std::size_t>(ins.word & 0xffff);
                     auto &args = scratch.arguments;
                     args.clear();
@@ -4782,7 +4814,21 @@ struct GameSession::Impl {
                     args.reserve(count);
                     for (std::size_t i = 0; i < count; ++i)
                         args.push_back(pop());
-                    auto result = call(name, args, self, other, struct_self);
+                    // Resolve each function symbol once: scripts jump straight to
+                    // execute(), built-ins skip the name hash and go to their group.
+                    auto &target = call_target(symbol, name);
+                    Value result;
+                    if (target.kind == CallTarget::script) {
+                        result = execute(target.code, self, args, other, struct_self);
+                    } else {
+                        if (target.kind >= CallTarget::group_base)
+                            pending_builtin_group = target.kind - CallTarget::group_base;
+                        last_builtin_group = -1;
+                        result = call(name, args, self, other, struct_self);
+                        if (last_builtin_group >= 0)
+                            call_targets[symbol].kind =
+                                static_cast<std::uint8_t>(CallTarget::group_base + last_builtin_group);
+                    }
                     args.clear();
                     push(std::move(result));
                     break;
@@ -5389,6 +5435,7 @@ struct GameSession::Impl {
                InstancePtr self,
                InstancePtr other,
                StructPtr struct_self = {}) {
+        const int hinted_builtin_group = std::exchange(pending_builtin_group, -1);
         int draw_builtin_category = -1;
         if (profile_tick_timing && draw_event_depth != 0) {
             if (name.starts_with("draw_text"))
@@ -5952,16 +5999,20 @@ struct GameSession::Impl {
             const int tile_size = x_axis ? layer->tile_width : layer->tile_height;
             return static_cast<std::int32_t>(std::floor((pixel - map) / tile_size));
         }
-        const auto cached_builtin = builtin_dispatch_groups.find(name);
         std::optional<std::uint8_t> cached_builtin_group;
-        if (cached_builtin != builtin_dispatch_groups.end())
+        if (hinted_builtin_group >= 0) {
+            cached_builtin_group = static_cast<std::uint8_t>(hinted_builtin_group);
+        } else if (const auto cached_builtin = builtin_dispatch_groups.find(name);
+                   cached_builtin != builtin_dispatch_groups.end()) {
             cached_builtin_group = cached_builtin->second;
+        }
         const auto dispatch_builtin = [&](std::uint8_t group, auto &&dispatcher) -> std::optional<Value> {
             if (cached_builtin_group && *cached_builtin_group != group)
                 return std::nullopt;
             if (auto handled = dispatcher()) {
                 if (!cached_builtin_group)
                     builtin_dispatch_groups.try_emplace(name, group);
+                last_builtin_group = group;
                 return std::move(handled);
             }
             if (cached_builtin_group) {
