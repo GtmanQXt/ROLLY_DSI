@@ -407,17 +407,38 @@ std::vector<std::uint8_t> resample_rgba(const DecodedRgba &src,
     const std::size_t src_stride = static_cast<std::size_t>(src.width) * 4;
 
     if (src.width >= dst_w && src.height >= dst_h) {
+        // Downscale with an area (box) filter instead of picking one source pixel: point sampling
+        // drops whole rows/columns, which makes small text unreadable once the DSi shrinks a 640x480
+        // game to 256x192. Colour is weighted by alpha so transparent texels do not darken edges;
+        // the 1-bit alpha of RGB5A1 then keeps the texels at least half covered.
         for (std::uint32_t dy = 0; dy < dst_h; ++dy) {
-            const auto sy = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dy) * src.height) / dst_h);
-            const std::uint8_t *row = src.rgba.data() + static_cast<std::size_t>(sy) * src_stride;
+            const auto sy0 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dy) * src.height) / dst_h);
+            auto sy1 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dy + 1) * src.height + dst_h - 1) / dst_h);
+            sy1 = std::clamp<std::uint32_t>(sy1, sy0 + 1, src.height);
             std::uint8_t *out = dst.data() + static_cast<std::size_t>(dy) * dst_w * 4;
             for (std::uint32_t dx = 0; dx < dst_w; ++dx) {
-                const auto sx = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dx) * src.width) / dst_w);
-                const std::size_t off = static_cast<std::size_t>(sx) * 4;
-                out[dx * 4 + 0] = row[off + 0];
-                out[dx * 4 + 1] = row[off + 1];
-                out[dx * 4 + 2] = row[off + 2];
-                out[dx * 4 + 3] = row[off + 3];
+                const auto sx0 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dx) * src.width) / dst_w);
+                auto sx1 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(dx + 1) * src.width + dst_w - 1) / dst_w);
+                sx1 = std::clamp<std::uint32_t>(sx1, sx0 + 1, src.width);
+                std::uint64_t r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (std::uint32_t sy = sy0; sy < sy1; ++sy) {
+                    const std::uint8_t *px = src.rgba.data() + static_cast<std::size_t>(sy) * src_stride + sx0 * 4;
+                    for (std::uint32_t sx = sx0; sx < sx1; ++sx, px += 4) {
+                        r += static_cast<std::uint64_t>(px[0]) * px[3];
+                        g += static_cast<std::uint64_t>(px[1]) * px[3];
+                        b += static_cast<std::uint64_t>(px[2]) * px[3];
+                        a += px[3];
+                        ++n;
+                    }
+                }
+                if (a == 0) {
+                    out[dx * 4 + 0] = out[dx * 4 + 1] = out[dx * 4 + 2] = out[dx * 4 + 3] = 0;
+                } else {
+                    out[dx * 4 + 0] = static_cast<std::uint8_t>((r + a / 2) / a);
+                    out[dx * 4 + 1] = static_cast<std::uint8_t>((g + a / 2) / a);
+                    out[dx * 4 + 2] = static_cast<std::uint8_t>((b + a / 2) / a);
+                    out[dx * 4 + 3] = static_cast<std::uint8_t>((a + n / 2) / n);
+                }
             }
         }
         return dst;
@@ -462,7 +483,8 @@ void encode_rgb5a1_le(std::span<const std::uint8_t> rgba, std::vector<std::uint8
         const std::uint16_t r = rgba[i + 0] >> 3;
         const std::uint16_t g = rgba[i + 1] >> 3;
         const std::uint16_t b = rgba[i + 2] >> 3;
-        const std::uint16_t a = rgba[i + 3] >= 128 ? 1U : 0U;
+        // Low threshold: after box-filter downscaling, 1-texel strokes (text!) keep ~25-50% coverage.
+        const std::uint16_t a = rgba[i + 3] >= 64 ? 1U : 0U;
         const std::uint16_t pixel = static_cast<std::uint16_t>(r | (g << 5) | (b << 10) | (a << 15));
         append_le16(out, pixel);
     }
