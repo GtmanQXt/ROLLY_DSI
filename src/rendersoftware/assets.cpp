@@ -4,6 +4,10 @@
 #include "platform/wii/gpu.hpp"
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
+#include <fcntl.h>
+#include <list>
+#include <unistd.h>
+#include <unordered_map>
 #endif
 #if REGML_GLMODERN
 #include "glmodern/gl_gpu.hpp"
@@ -27,6 +31,58 @@ extern "C" std::uint32_t SYS_GetArena2Size(void);
 #endif
 namespace regml {
 namespace {
+#if REGML_DSI
+// RAM copy of recently read texpack regions. VRAM only holds ~350 KB of textures, so scenes
+// that draw more than that keep re-uploading; this keeps those re-uploads off the SD card.
+constexpr std::size_t kDsiTexpackRamCacheBytes = 2U * 1024U * 1024U;
+constexpr std::size_t kDsiTexpackRamCacheMaxEntryBytes = 256U * 1024U;
+struct DsiRamRegion {
+    int w = 0;
+    int h = 0;
+    std::vector<std::uint16_t> texels;
+    std::list<std::uint64_t>::iterator lru;
+};
+std::unordered_map<std::uint64_t, DsiRamRegion> s_dsi_ram_regions;
+std::list<std::uint64_t> s_dsi_ram_lru;
+std::size_t s_dsi_ram_bytes = 0;
+void dsi_texpack_ram_cache_clear() noexcept {
+    s_dsi_ram_regions.clear();
+    s_dsi_ram_lru.clear();
+    s_dsi_ram_bytes = 0;
+}
+bool dsi_texpack_ram_cache_get(std::uint64_t key, int w, int h, std::vector<std::uint16_t> &out) {
+    const auto it = s_dsi_ram_regions.find(key);
+    if (it == s_dsi_ram_regions.end() || it->second.w != w || it->second.h != h)
+        return false;
+    s_dsi_ram_lru.splice(s_dsi_ram_lru.begin(), s_dsi_ram_lru, it->second.lru);
+    out.assign(it->second.texels.begin(), it->second.texels.end());
+    return true;
+}
+void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vector<std::uint16_t> &texels) noexcept {
+    const std::size_t bytes = texels.size() * sizeof(std::uint16_t);
+    if (bytes == 0 || bytes > kDsiTexpackRamCacheMaxEntryBytes || s_dsi_ram_regions.count(key) != 0)
+        return;
+    try {
+        while (!s_dsi_ram_lru.empty() && s_dsi_ram_bytes + bytes > kDsiTexpackRamCacheBytes) {
+            const auto victim = s_dsi_ram_regions.find(s_dsi_ram_lru.back());
+            if (victim != s_dsi_ram_regions.end()) {
+                s_dsi_ram_bytes -= victim->second.texels.size() * sizeof(std::uint16_t);
+                s_dsi_ram_regions.erase(victim);
+            }
+            s_dsi_ram_lru.pop_back();
+        }
+        s_dsi_ram_lru.push_front(key);
+        auto &entry = s_dsi_ram_regions[key];
+        entry.w = w;
+        entry.h = h;
+        entry.texels = texels;
+        entry.lru = s_dsi_ram_lru.begin();
+        s_dsi_ram_bytes += bytes;
+    } catch (const std::bad_alloc &) {
+        dsi_texpack_ram_cache_clear();
+    }
+}
+#endif
 #if REGML_WII
 std::size_t wii_available_memory_bytes() noexcept {
     const auto heap = mallinfo();
@@ -1332,22 +1388,68 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
         static_cast<std::uint32_t>(ry + rh) > tp_page.scaled_h) {
         return false;
     }
-    static std::filesystem::path s_cached_texpack_path;
-    static std::FILE *s_texpack_file = nullptr;
-    if (!s_texpack_file || s_cached_texpack_path != dsi_texpack_path_) {
-        if (s_texpack_file) {
-            std::fclose(s_texpack_file);
-            s_texpack_file = nullptr;
-        }
-        s_texpack_file = std::fopen(dsi_texpack_path_.string().c_str(), "rb");
-        if (s_texpack_file)
-            std::setvbuf(s_texpack_file, nullptr, _IONBF, 0);
-        s_cached_texpack_path = dsi_texpack_path_;
+    // Texpack reads go straight to the file descriptor. picolibc's fread can fall back to one
+    // fgetc (two recursive locks plus a FAT call) per byte, which cost most of the frame on DSi.
+    static std::string s_cached_texpack_path;
+    static int s_texpack_fd = -1;
+    const auto path_text = dsi_texpack_path_.string();
+    if (s_texpack_fd < 0 || s_cached_texpack_path != path_text) {
+        if (s_texpack_fd >= 0)
+            ::close(s_texpack_fd);
+        s_texpack_fd = ::open(path_text.c_str(), O_RDONLY);
+        s_cached_texpack_path = path_text;
+        dsi_texpack_ram_cache_clear();
     }
-    if (!s_texpack_file)
+    if (s_texpack_fd < 0)
         return false;
+    const auto read_at = [](std::uint64_t offset, void *dst, std::size_t bytes) noexcept {
+        if (::lseek(s_texpack_fd, static_cast<off_t>(offset), SEEK_SET) < 0)
+            return false;
+        auto *p = static_cast<std::uint8_t *>(dst);
+        while (bytes > 0) {
+            const auto got = ::read(s_texpack_fd, p, bytes);
+            if (got <= 0)
+                return false;
+            p += got;
+            bytes -= static_cast<std::size_t>(got);
+        }
+        return true;
+    };
+    // Reads rh rows of rw texels whose first texel is at first_off, rows src_stride texels apart.
+    const auto read_rows = [&](std::uint64_t first_off, std::size_t src_stride) {
+        const std::size_t row_elems = static_cast<std::size_t>(rw);
+        if (src_stride == row_elems)
+            return read_at(first_off, out.data(), out.size() * 2U);
+        const std::size_t span_elems = src_stride * static_cast<std::size_t>(rh - 1) + row_elems;
+        if (span_elems * 2U <= 512U * 1024U) {
+            static std::vector<std::uint16_t> span;
+            span.resize(span_elems);
+            if (!read_at(first_off, span.data(), span_elems * 2U))
+                return false;
+            for (int row = 0; row < rh; ++row)
+                std::memcpy(out.data() + static_cast<std::size_t>(row) * row_elems,
+                            span.data() + static_cast<std::size_t>(row) * src_stride, row_elems * 2U);
+            return true;
+        }
+        for (int row = 0; row < rh; ++row) {
+            if (!read_at(first_off + static_cast<std::uint64_t>(row) * src_stride * 2ULL,
+                         out.data() + static_cast<std::size_t>(row) * row_elems, row_elems * 2U))
+                return false;
+        }
+        return true;
+    };
+    const std::uint64_t cache_key = (static_cast<std::uint64_t>(page_id) << 48) ^
+                                    (static_cast<std::uint64_t>(rx) << 36) ^
+                                    (static_cast<std::uint64_t>(ry) << 24) ^
+                                    (static_cast<std::uint64_t>(rw) << 12) ^ static_cast<std::uint64_t>(rh);
     try {
+        if (dsi_texpack_ram_cache_get(cache_key, rw, rh, out)) {
+            ++g_dsi_stat_ram_hits;
+            return true;
+        }
+        ++g_dsi_stat_disk_reads;
         out.resize(static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh));
+        bool ok = false;
         if (!dsi_texpack_rects_.empty()) {
             const auto key = std::make_tuple(static_cast<std::uint32_t>(page_id), static_cast<std::uint16_t>(rx),
                                              static_cast<std::uint16_t>(ry), static_cast<std::uint16_t>(rw),
@@ -1358,57 +1460,37 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
                                        });
             if (it != dsi_texpack_rects_.end() &&
                 std::tie(it->page, it->rx, it->ry, it->rw, it->rh) == key) {
-                if (std::fseek(s_texpack_file, static_cast<long>(it->data_offset), SEEK_SET) != 0 ||
-                    std::fread(out.data(), 2U, out.size(), s_texpack_file) != out.size()) {
-                    out.clear();
-                    return false;
-                }
-                return true;
-            }
-            auto page_it = std::lower_bound(dsi_texpack_rects_.begin(), dsi_texpack_rects_.end(),
-                                            static_cast<std::uint32_t>(page_id),
-                                            [](const DsiTexpackRect &a, std::uint32_t pg) { return a.page < pg; });
-            for (; page_it != dsi_texpack_rects_.end() && page_it->page == static_cast<std::uint32_t>(page_id);
-                 ++page_it) {
-                if (rx >= page_it->rx && ry >= page_it->ry &&
-                    rx + rw <= static_cast<int>(page_it->rx) + page_it->rw &&
-                    ry + rh <= static_cast<int>(page_it->ry) + page_it->rh) {
-                    const std::size_t row_elems = static_cast<std::size_t>(rw);
-                    for (int row = 0; row < rh; ++row) {
+                ok = read_at(it->data_offset, out.data(), out.size() * 2U);
+            } else {
+                auto page_it = std::lower_bound(dsi_texpack_rects_.begin(), dsi_texpack_rects_.end(),
+                                                static_cast<std::uint32_t>(page_id),
+                                                [](const DsiTexpackRect &a, std::uint32_t pg) { return a.page < pg; });
+                for (; page_it != dsi_texpack_rects_.end() && page_it->page == static_cast<std::uint32_t>(page_id);
+                     ++page_it) {
+                    if (rx >= page_it->rx && ry >= page_it->ry &&
+                        rx + rw <= static_cast<int>(page_it->rx) + page_it->rw &&
+                        ry + rh <= static_cast<int>(page_it->ry) + page_it->rh) {
                         const std::uint64_t off =
                             page_it->data_offset +
-                            (static_cast<std::uint64_t>(ry - page_it->ry + row) * page_it->rw +
+                            (static_cast<std::uint64_t>(ry - page_it->ry) * page_it->rw +
                              static_cast<std::uint64_t>(rx - page_it->rx)) *
                                 2ULL;
-                        std::uint16_t *dst = out.data() + static_cast<std::size_t>(row) * row_elems;
-                        if (std::fseek(s_texpack_file, static_cast<long>(off), SEEK_SET) != 0 ||
-                            std::fread(dst, 2U, row_elems, s_texpack_file) != row_elems) {
-                            out.clear();
-                            return false;
-                        }
+                        ok = read_rows(off, page_it->rw);
+                        break;
                     }
-                    return true;
                 }
             }
-            out.clear();
-            return false;
-        }
-        if (tp_page.data_bytes == 0) {
-            out.clear();
-            return false;
-        }
-        const std::size_t row_elems = static_cast<std::size_t>(rw);
-        for (int row = 0; row < rh; ++row) {
+        } else if (tp_page.data_bytes != 0) {
             const std::uint64_t off =
                 tp_page.data_offset +
-                (static_cast<std::uint64_t>(ry + row) * tp_page.scaled_w + static_cast<std::uint64_t>(rx)) * 2ULL;
-            std::uint16_t *dst = out.data() + static_cast<std::size_t>(row) * row_elems;
-            if (std::fseek(s_texpack_file, static_cast<long>(off), SEEK_SET) != 0 ||
-                std::fread(dst, 2U, row_elems, s_texpack_file) != row_elems) {
-                out.clear();
-                return false;
-            }
+                (static_cast<std::uint64_t>(ry) * tp_page.scaled_w + static_cast<std::uint64_t>(rx)) * 2ULL;
+            ok = read_rows(off, tp_page.scaled_w);
         }
+        if (!ok) {
+            out.clear();
+            return false;
+        }
+        dsi_texpack_ram_cache_put(cache_key, rw, rh, out);
         return true;
     } catch (const std::bad_alloc &) {
         out.clear();

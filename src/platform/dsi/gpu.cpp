@@ -386,6 +386,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
             ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
         }
         if (ok != 0) {
+            ++g_dsi_stat_uploads;
             out_gl_id = gl_id;
             out_tex_w = tex_w;
             out_tex_h = tex_h;
@@ -791,6 +792,10 @@ void dsi_gpu_invalidate_cached_image(std::uint64_t key) {
     s_tex_cache.erase(it);
 }
 
+std::size_t g_dsi_stat_uploads = 0;
+std::size_t g_dsi_stat_disk_reads = 0;
+std::size_t g_dsi_stat_ram_hits = 0;
+
 bool dsi_gpu_has_cached_image(std::uint64_t key) {
     return lookup_cached_tex(key) != nullptr;
 }
@@ -917,6 +922,7 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         glDeleteTextures(1, &gl_id);
         return;
     }
+    ++g_dsi_stat_uploads;
 
     s_tex_lru.push_front(key);
     s_tex_cache.emplace(

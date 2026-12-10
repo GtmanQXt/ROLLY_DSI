@@ -182,7 +182,18 @@ void DsiVideoWindow::present(const Canvas &canvas) {
     (void)canvas;
     dsi_gpu_flush();
     glFlush(GL_TRANS_MANUALSORT);
-    swiWaitForVBlank();
+    // When the frame already took longer than its time slot, do not also sleep until VBlank:
+    // the buffer swap still happens at the next VBlank, and the geometry engine stalls the
+    // first draw of the next frame until then, so the CPU can run the game logic meanwhile.
+    // That saves half a VBlank (~8 ms) per frame on average while the game runs below speed.
+    {
+        const double hz = std::max(1.0, target_fps_ * std::max(1.0, speed_multiplier_));
+        const double slot_ms = 1000.0 / hz;
+        const std::uint16_t elapsed = static_cast<std::uint16_t>(TIMER0_DATA - static_cast<std::uint16_t>(frame_start_ticks_));
+        if (static_cast<double>(elapsed) < slot_ms * 32.7285) {
+            swiWaitForVBlank();
+        }
+    }
     if (speed_multiplier_ <= 1.0) {
         const double hz = std::max(1.0, target_fps_ * speed_multiplier_);
         const int target_vblanks = std::clamp(static_cast<int>(60.0 / hz + 0.5), 1, 4);

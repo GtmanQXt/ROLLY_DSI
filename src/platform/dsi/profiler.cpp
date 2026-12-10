@@ -25,7 +25,7 @@ std::uint32_t g_text_base = 0;
 std::uint32_t g_text_buckets = 0;
 std::uint16_t g_itcm_hist[kItcmSize >> kBucketShift];
 volatile std::uint32_t g_samples = 0;
-volatile std::uint32_t g_bios_samples = 0; // BIOS: mostly swiWaitForVBlank / halt, i.e. idle
+volatile std::uint32_t g_bios_samples = 0; // BIOS halt or CP15 wait-for-interrupt, i.e. idle
 volatile std::uint32_t g_other_samples = 0;
 
 // Returns the IRQ-mode stack pointer. The handler runs in Undefined mode (see interruptDispatcher.s).
@@ -49,6 +49,12 @@ void sample() {
     const auto *frame = reinterpret_cast<const std::uint32_t *>(irq_mode_sp());
     const std::uint32_t pc = (frame[3 + 5] - 4u) & ~1u;
     ++g_samples;
+    // cothread_sleep halts in CP15_WaitForInterrupt when every thread waits (VBlank, SD card
+    // transfers on the ARM7): count that as idle rather than as code.
+    if (pc - reinterpret_cast<std::uint32_t>(&CP15_WaitForInterrupt) < 16u) {
+        ++g_bios_samples;
+        return;
+    }
     if (pc - g_text_base < (g_text_buckets << kBucketShift)) {
         bump(g_text_hist[(pc - g_text_base) >> kBucketShift]);
     } else if (pc - kItcmBase < kItcmSize) {
