@@ -4165,7 +4165,16 @@ struct GameSession::Impl {
                         if (array_index < 0 || array_index >= 32000 * 32000)
                             throw Error(ErrorKind::vm, "array index out of range");
                         scope = scope_number(pop());
-                        indexed_name = std::string(symbol.name) + "[" + std::to_string(array_index) + "]";
+                        // Same "name[index]" text, built in place without three temporary strings.
+                        char index_digits[16];
+                        const auto index_end =
+                            std::to_chars(index_digits, index_digits + sizeof(index_digits), array_index).ptr;
+                        indexed_name.reserve(symbol.name.size() + 2 +
+                                             static_cast<std::size_t>(index_end - index_digits));
+                        indexed_name.assign(symbol.name);
+                        indexed_name.push_back('[');
+                        indexed_name.append(index_digits, index_end);
+                        indexed_name.push_back(']');
                         name = indexed_name;
                     } else if (kind == 0x80)
                         scope = scope_number(pop());
