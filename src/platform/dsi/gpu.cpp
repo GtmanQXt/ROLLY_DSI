@@ -42,6 +42,9 @@ struct CachedTexture {
     // Largest size, in screen pixels (of the 256x192 output), the whole image has been drawn at; 0 = not seen yet.
     int need_w = 0, need_h = 0;
     bool resize_pending = false;
+    // The frame its draw size was last measured in. Not last_used_frame: a texture uploaded this
+    // frame counts as used, and one evicted before the frame ends would never learn its size.
+    std::size_t measured_frame = 0;
 };
 
 struct Color4 {
@@ -347,10 +350,11 @@ void evict_one_lru(bool immediate = false) noexcept {
 }
 
 // Notes the on-screen size of a draw of the whole image at dw x dh, or of the fraction
-// frac_u x frac_v of it; call before touch_lru. Measured once a frame per texture.
+// frac_u x frac_v of it; measured once a frame per texture.
 void note_draw_size(std::uint64_t key, CachedTexture &tex, double dw, double dh, float frac_u, float frac_v) noexcept {
-    if (tex.last_used_frame == s_frame_seq && !tex.resize_pending)
+    if (tex.measured_frame == s_frame_seq && !tex.resize_pending)
         return;
+    tex.measured_frame = s_frame_seq;
     const float fu = std::fabs(frac_u), fv = std::fabs(frac_v);
     if (!(fu > 0.0f) || !(fv > 0.0f))
         return;

@@ -265,6 +265,11 @@ class GameAssets {
         std::uint16_t orig_atlas_x = 0, orig_atlas_y = 0;
         bool has_orig_atlas = false;
         bool page_per_glyph = false;
+#if REGML_DSI
+        // Texels of the atlas (texpack scale) that hold the glyphs of characters 0-255:
+        // w == 0 not measured yet, w < 0 none.
+        mutable std::int16_t dsi_box_x = 0, dsi_box_y = 0, dsi_box_w = 0, dsi_box_h = 0;
+#endif
     };
     static_assert(sizeof(std::bitset<256>) <= 32, "glyph presence should stay bit-packed");
 #if REGML_DSI

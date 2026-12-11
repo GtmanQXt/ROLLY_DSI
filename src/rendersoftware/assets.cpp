@@ -3699,7 +3699,48 @@ void GameAssets::draw_text(Canvas &canvas,
 #if REGML_WII
         const bool cached = ensure_wii_gpu_page(atlas.page, page_key, page_w, page_h);
 #elif REGML_DSI
-        const bool use_font_subatlas = atlas.w > 0 && atlas.h > 0 && atlas.w <= 512 && atlas.h <= 512;
+        // Only the glyphs the engine can draw (characters 0-255) go to VRAM. In fnt_main they are a
+        // strip at the top of a 256x1024 atlas, which then fits one texture at full size.
+        if (f.dsi_box_w == 0) {
+            f.dsi_box_w = -1;
+            int pw = 0, ph = 0;
+            if (page_dimensions(atlas.page, pw, ph)) {
+                int ow = pw, oh = ph;
+                if (static_cast<std::size_t>(atlas.page) < dsi_texpack_pages_.size() &&
+                    dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].valid) {
+                    ow = static_cast<int>(dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].orig_w);
+                    oh = static_cast<int>(dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].orig_h);
+                }
+                const float scx = static_cast<float>(pw) / static_cast<float>(std::max(1, ow));
+                const float scy = static_cast<float>(ph) / static_cast<float>(std::max(1, oh));
+                const float fx = f.has_orig_atlas ? static_cast<float>(f.orig_atlas_x) * scx - static_cast<float>(atlas.x) : 0.0f;
+                const float fy = f.has_orig_atlas ? static_cast<float>(f.orig_atlas_y) * scy - static_cast<float>(atlas.y) : 0.0f;
+                float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                for (std::size_t ch = 0; ch < f.glyphs.size(); ++ch) {
+                    const auto &g = f.glyphs[ch];
+                    if (!f.has_glyph[ch] || g.w == 0 || g.h == 0)
+                        continue;
+                    x0 = std::min(x0, fx + static_cast<float>(g.x) * scx);
+                    y0 = std::min(y0, fy + static_cast<float>(g.y) * scy);
+                    x1 = std::max(x1, fx + static_cast<float>(g.x + g.w) * scx);
+                    y1 = std::max(y1, fy + static_cast<float>(g.y + g.h) * scy);
+                }
+                if (x1 > x0 && y1 > y0) {
+                    const int bx0 = std::clamp(static_cast<int>(std::floor(x0)), 0, std::max(0, atlas.w - 1));
+                    const int by0 = std::clamp(static_cast<int>(std::floor(y0)), 0, std::max(0, atlas.h - 1));
+                    const int bx1 = std::clamp(static_cast<int>(std::ceil(x1)), bx0 + 1, std::max(bx0 + 1, atlas.w));
+                    const int by1 = std::clamp(static_cast<int>(std::ceil(y1)), by0 + 1, std::max(by0 + 1, atlas.h));
+                    f.dsi_box_x = static_cast<std::int16_t>(bx0);
+                    f.dsi_box_y = static_cast<std::int16_t>(by0);
+                    f.dsi_box_w = static_cast<std::int16_t>(bx1 - bx0);
+                    f.dsi_box_h = static_cast<std::int16_t>(by1 - by0);
+                }
+            }
+        }
+        const bool boxed = f.dsi_box_w > 0 && f.dsi_box_h > 0;
+        const int box_x = boxed ? f.dsi_box_x : 0, box_y = boxed ? f.dsi_box_y : 0;
+        const int box_w = boxed ? f.dsi_box_w : atlas.w, box_h = boxed ? f.dsi_box_h : atlas.h;
+        const bool use_font_subatlas = box_w > 0 && box_h > 0 && box_w <= 512 && box_h <= 512;
         const std::uint64_t active_key =
             use_font_subatlas
                 ? ((static_cast<std::uint64_t>(cache_generation_) << 32) | 0x80000000ULL |
@@ -3709,18 +3750,19 @@ void GameAssets::draw_text(Canvas &canvas,
         if (use_font_subatlas) {
             bool tp_ok = false;
             if (!dsi_gpu_has_cached_image(active_key)) {
-                tp_ok = read_dsi_texpack_region_rgb5a1(atlas.page, atlas.x, atlas.y, atlas.w, atlas.h, dsi_sub_pixels_u16_);
+                tp_ok = read_dsi_texpack_region_rgb5a1(atlas.page, atlas.x + box_x, atlas.y + box_y, box_w, box_h,
+                                                       dsi_sub_pixels_u16_);
                 if (tp_ok) {
                     (void)page_dimensions(atlas.page, page_w, page_h);
-                    dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, atlas.w, atlas.h, active_key);
+                    dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, box_w, box_h, active_key);
                     trim_dsi_staging(dsi_sub_pixels_u16_);
                 } else {
                     const auto &page = load_page(atlas.page);
                     page_w = page.width;
                     page_h = page.height;
                     if (page_w > 0 && page_h > 0 && !page.pixels.empty()) {
-                        dsi_gpu_preload_image(page.pixels, page.width, atlas.x, atlas.y, atlas.w, atlas.h,
-                                              active_key);
+                        dsi_gpu_preload_image(page.pixels, page.width, atlas.x + box_x, atlas.y + box_y, box_w,
+                                              box_h, active_key);
                     }
                 }
             } else {
@@ -3780,10 +3822,10 @@ void GameAssets::draw_text(Canvas &canvas,
                                          ? (static_cast<float>(f.orig_atlas_y) * dsi_scale_y -
                                             static_cast<float>(atlas.y))
                                          : 0.0f;
-            const float dsi_inv_atlas_w = use_font_subatlas ? (1.0f / static_cast<float>(atlas.w)) : inv_w;
-            const float dsi_inv_atlas_h = use_font_subatlas ? (1.0f / static_cast<float>(atlas.h)) : inv_h;
-            const float dsi_atlas_x = use_font_subatlas ? 0.0f : static_cast<float>(atlas.x);
-            const float dsi_atlas_y = use_font_subatlas ? 0.0f : static_cast<float>(atlas.y);
+            const float dsi_inv_atlas_w = use_font_subatlas ? (1.0f / static_cast<float>(box_w)) : inv_w;
+            const float dsi_inv_atlas_h = use_font_subatlas ? (1.0f / static_cast<float>(box_h)) : inv_h;
+            const float dsi_atlas_x = use_font_subatlas ? -static_cast<float>(box_x) : static_cast<float>(atlas.x);
+            const float dsi_atlas_y = use_font_subatlas ? -static_cast<float>(box_y) : static_cast<float>(atlas.y);
 #endif
             for (char raw : text) {
                 const auto ch = static_cast<unsigned char>(raw);

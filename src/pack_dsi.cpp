@@ -578,7 +578,9 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
         const auto &decoded = decoded_pages[page_index];
         orig_rgba_bytes += static_cast<std::uint64_t>(decoded.width) * decoded.height * 4;
         const auto &page_fonts = font_regions[page_index];
-        const double page_scale = !page_fonts.empty() ? std::max(scale, 0.5) : scale;
+        // Pages with fonts stay at full size, unfiltered: shrinking 1-pixel strokes smears the
+        // letters, while the DSi drawing them texel by texel at 80% keeps them readable.
+        const double page_scale = !page_fonts.empty() ? std::max(scale, 1.0) : scale;
         const std::uint32_t page_max_dim = !page_fonts.empty() ? std::max<std::uint32_t>(max_dim, 1024U) : max_dim;
         const auto [scaled_w, scaled_h] =
             compute_target_size(decoded.width, decoded.height, page_scale, page_max_dim);
