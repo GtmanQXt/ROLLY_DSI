@@ -5146,6 +5146,14 @@ struct GameSession::Impl {
     }
 
     bool native_writer_draw(const InstancePtr &self, const InstancePtr &other) {
+#if REGML_BLOCKSDS
+        // Its letters reach the lower screen through dsi_subtext_letter, not as menu text.
+        struct WriterDrawing {
+            bool previous = dsi_subtext_writer_drawing;
+            WriterDrawing() noexcept { dsi_subtext_writer_drawing = true; }
+            ~WriterDrawing() { dsi_subtext_writer_drawing = previous; }
+        } writer_drawing;
+#endif
         enum Slot : std::size_t {
             s_vtext, s_writingxend, s_vspacing, s_myx, s_writingx, s_myy, s_writingy, s_stringpos,
             s_originalstring, s_mycolor, s_halt, s_myfont, s_shake, s_direction, s_hspeed, s_vspeed,
@@ -5356,6 +5364,7 @@ struct GameSession::Impl {
                     if (letter.size() == 1 && font_id && color_id)
                         dsi_subtext_letter(self.get(), number(get(s_writingx, "writingx")),
                                            number(get(s_writingy, "writingy")), number(get(s_vspacing, "vspacing")),
+                                           number(get(s_writingxend, "writingxend")),
                                            static_cast<int>(*font_id), static_cast<unsigned char>(letter[0]),
                                            number(finalx), number(finaly), static_cast<int>(*color_id),
                                            number(letter_sx), number(letter_sy), number(angle));

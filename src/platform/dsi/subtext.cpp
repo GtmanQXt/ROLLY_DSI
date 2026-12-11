@@ -3,6 +3,7 @@
 #if REGML_BLOCKSDS
 #include "dsi_fontpack.hpp"
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -30,6 +31,10 @@ constexpr int kBitmapBase = 4;
 constexpr std::uint16_t kWhite = 0xFFFF;
 // Lines taller than this many pixels are shrunk: Undertale's overworld text has 18.
 constexpr int kMaxLine = 20;
+// Menus (text drawn outside a writer) show a little larger than in the game when they fit.
+constexpr int kMenuZoom = 320; // 1.25 in 1/256 units
+// The writer id that menu letters use.
+constexpr char kMenuTag = 0;
 
 struct GlyphInfo {
     std::uint8_t w = 0, h = 0;
@@ -47,6 +52,7 @@ struct FaceSprite {
     std::uint32_t sprite = 0;
     std::int16_t ox = 0, oy = 0;
     std::uint16_t frames = 0;
+    std::uint8_t kind = 0; // 0 portrait, 1 menu icon (the cursor heart)
     std::uint32_t frames_at = 0;
 };
 struct FaceFrame {
@@ -80,6 +86,8 @@ struct Face {
 struct Writer {
     const void *id;
     int origin_x, origin_y, line_height;
+    int end_x = 0;     // where its lines wrap
+    bool menu = false; // the letters of draw_text calls: menus, titles, the battle status line
 };
 // Where a writer's text goes on screen.
 struct Placement {
@@ -107,9 +115,18 @@ struct State {
     std::vector<Letter> letters, shown_letters;
     std::vector<Writer> writers;
     std::vector<Face> face_draws, shown_faces;
+    std::vector<Face> icons, shown_icons; // menu icons drawn this step
+    std::vector<Face> icon_draws;         // those beside the menu text
     std::vector<Placement> placements, shown_placements;
     std::vector<Rect> face_rects;
     int box_bottom = 0, shown_box_bottom = 0;
+    // The widest a writer's message has been so far, so its text does not shrink halfway through.
+    struct Widest {
+        const void *id;
+        std::size_t letters;
+        int span;
+    };
+    std::vector<Widest> widest, next_widest;
     unsigned frame = 0;
     std::vector<std::uint16_t> sums, counts; // shrinking a glyph
 
@@ -275,9 +292,26 @@ void draw_letter(State &s, const Letter &l, const Placement &p) {
     const auto *bits = f->bits.data() + g.bits;
     const auto coverage = [&](int x, int y) { return (bits[y * row_bytes + x / 2] >> ((x & 1) * 4)) & 15; };
     if (dw >= g.w && dh >= g.h) {
-        for (int y = 0; y < dh; ++y)
-            for (int x = 0; x < dw; ++x)
-                put(x, y, coverage(x * g.w / dw, y * g.h / dh));
+        if (dw % g.w == 0 && dh % g.h == 0) {
+            for (int y = 0; y < dh; ++y)
+                for (int x = 0; x < dw; ++x)
+                    put(x, y, coverage(x * g.w / dw, y * g.h / dh));
+            return;
+        }
+        // A zoom that is not a whole number: nearest neighbour would make some strokes one pixel
+        // wider than others, so blend the four nearest source pixels (8.8 fixed point).
+        for (int y = 0; y < dh; ++y) {
+            const int fy = std::max(0, ((2 * y + 1) * g.h * 128) / dh - 128);
+            const int y0 = std::min(g.h - 1, fy >> 8), y1 = std::min(g.h - 1, y0 + 1), wy = fy & 255;
+            for (int x = 0; x < dw; ++x) {
+                const int fx = std::max(0, ((2 * x + 1) * g.w * 128) / dw - 128);
+                const int x0 = std::min(g.w - 1, fx >> 8), x1 = std::min(g.w - 1, x0 + 1), wx = fx & 255;
+                const int top = coverage(x0, y0) * (256 - wx) + coverage(x1, y0) * wx;
+                const int bottom = coverage(x0, y1) * (256 - wx) + coverage(x1, y1) * wx;
+                const int v = (top * (256 - wy) + bottom * wy + 32768) >> 16;
+                put(x, y, std::min(15, v));
+            }
+        }
         return;
     }
     // Shrinking: average the source pixels of each target pixel, so thin strokes stay visible as
@@ -311,10 +345,12 @@ Rect face_bounds(State &s, const Face &face, const Writer &writer) {
             frame->h * face.scale_y / 256};
 }
 
-// Draws the portraits beside the first writer's text, remembering where they went.
-void draw_faces(State &s, const Placement &p, const Writer &writer) {
+// Draws sprites (portraits beside the first writer's text, or menu icons) placed like a writer's
+// text, remembering where they went when rects is given.
+void draw_sprites(State &s, const std::vector<Face> &list, const Placement &p, const Writer &writer,
+                  std::vector<Rect> *rects) {
     auto *px = screen();
-    for (const auto &face : s.face_draws) {
+    for (const auto &face : list) {
         const auto *frame = s.face_frame(face.face, face.frame);
         if (!frame)
             continue;
@@ -330,21 +366,34 @@ void draw_faces(State &s, const Placement &p, const Writer &writer) {
                 if ((c & 0x8000) && inside(tx, ty))
                     px[ty * kWidth + tx] = c;
             }
-        s.face_rects.push_back({dx, dy, dw, dh});
+        if (rects)
+            rects->push_back({dx, dy, dw, dh});
     }
+}
+
+void draw_faces(State &s, const Placement &p, const Writer &writer) {
+    draw_sprites(s, s.face_draws, p, writer, &s.face_rects);
 }
 
 void lay_out(State &s) {
     s.placements.clear();
+    s.icon_draws.clear();
+    s.next_widest.clear();
     int cursor = kBorder + 4;
     for (std::size_t wi = 0; wi < s.writers.size(); ++wi) {
         const auto &writer = s.writers[wi];
         // Bounds of this writer's letters (and, for the first one, the portraits), relative to
-        // where its text starts.
+        // where its text starts. A menu has no start: just the bounds of its letters.
         int left = 0, top = 0, right = 0, bottom = writer.line_height * 3;
+        if (writer.menu) {
+            left = top = std::numeric_limits<int>::max();
+            right = bottom = std::numeric_limits<int>::min();
+        }
+        std::size_t letter_count = 0;
         for (const auto &l : s.letters) {
             if (l.writer != writer.id)
                 continue;
+            ++letter_count;
             const auto *f = s.font(l.font);
             if (!f || f->index[l.character & 255] < 0)
                 continue;
@@ -356,7 +405,26 @@ void lay_out(State &s) {
             right = std::max(right, x0 + g.w * l.scale_x / 256);
             bottom = std::max(bottom, y0 + g.h * l.scale_y / 256);
         }
-        if (wi == 0)
+        if (writer.menu && (left > right || top > bottom)) {
+            // No letter the fontpack has: an empty placement, so placements match writers.
+            left = top = 0;
+            right = bottom = 1;
+        } else if (writer.menu) {
+            // The cursor heart, where it is beside the menu text.
+            const int near_left = left - 40, near_right = right + 40, near_top = top - 12, near_bottom = bottom + 12;
+            for (const auto &icon : s.icons) {
+                const auto b = face_bounds(s, icon, writer);
+                if (b.w <= 0 || b.x + b.w < near_left || b.x > near_right || b.y + b.h < near_top ||
+                    b.y > near_bottom)
+                    continue;
+                s.icon_draws.push_back(icon);
+                left = std::min(left, b.x);
+                top = std::min(top, b.y);
+                right = std::max(right, b.x + b.w);
+                bottom = std::max(bottom, b.y + b.h);
+            }
+        }
+        if (wi == 0 && !writer.menu)
             for (const auto &face : s.face_draws) {
                 const auto b = face_bounds(s, face, writer);
                 if (b.w <= 0)
@@ -369,16 +437,37 @@ void lay_out(State &s) {
         // Original size, unless the lines are taller than kMaxLine (the 640x480 battle text) or
         // the text is wider than the screen.
         const int avail = kWidth - 2 * kMargin;
-        const int span = std::max(1, right - left);
+        int span = std::max(1, right - left);
+        if (!writer.menu) {
+            // Battle text (taller lines than kMaxLine) is shrunk to its full width from the first
+            // letter, so it keeps one size while it types out.
+            if (writer.line_height > kMaxLine && writer.end_x > writer.origin_x)
+                span = std::max(span, writer.end_x - writer.origin_x);
+            // Fewer letters than last time: a new message, which starts from its own width.
+            for (const auto &w : s.widest)
+                if (w.id == writer.id && letter_count >= w.letters)
+                    span = std::max(span, w.span);
+            s.next_widest.push_back({writer.id, letter_count, span});
+        }
         int fit = 256;
-        if (writer.line_height > kMaxLine)
+        int base_x = kMargin;
+        if (writer.menu) {
+            // A little larger than in the game, as long as it fits what is left of the screen.
+            const int height = std::max(1, bottom - top);
+            const int avail_height = std::max(16, kRows - kBorder - 4 - cursor);
+            fit = std::min({kMenuZoom, avail * 256 / span, avail_height * 256 / height});
+            fit = std::max(fit, 64);
+            base_x = std::max(kMargin, (kWidth - span * fit / 256) / 2);
+        } else if (writer.line_height > kMaxLine) {
             fit = kMaxLine * 256 / writer.line_height;
+        }
         if (span * fit > avail * 256)
             fit = avail * 256 / span;
-        s.placements.push_back(Placement{writer.id, left, top, fit, kMargin, cursor});
+        s.placements.push_back(Placement{writer.id, left, top, fit, base_x, cursor});
         cursor += ((bottom - top) * fit + 255) / 256 + 6;
     }
     s.box_bottom = s.writers.empty() ? 0 : std::min(kRows, cursor + 2);
+    s.widest.swap(s.next_widest);
 }
 
 void redraw(State &s) {
@@ -387,6 +476,9 @@ void redraw(State &s) {
     if (s.writers.empty())
         return;
     draw_faces(s, s.placements[0], s.writers[0]);
+    for (std::size_t wi = 0; wi < s.writers.size(); ++wi)
+        if (s.writers[wi].menu && wi < s.placements.size())
+            draw_sprites(s, s.icon_draws, s.placements[wi], s.writers[wi], nullptr);
     for (const auto &l : s.letters)
         for (std::size_t wi = 0; wi < s.writers.size(); ++wi)
             if (s.writers[wi].id == l.writer)
@@ -444,7 +536,7 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
                     const auto *e = entries.data() + i * dsi_fontpack_face_bytes;
                     state->faces.push_back(FaceSprite{State::le32(e), static_cast<std::int16_t>(State::le16(e + 4)),
                                                       static_cast<std::int16_t>(State::le16(e + 6)),
-                                                      State::le16(e + 8), State::le32(e + 12)});
+                                                      State::le16(e + 8), e[10], State::le32(e + 12)});
                 }
             std::sort(state->faces.begin(), state->faces.end(),
                       [](const FaceSprite &a, const FaceSprite &b) { return a.sprite < b.sprite; });
@@ -483,6 +575,7 @@ void dsi_subtext_frame_begin() noexcept {
     g_state->letters.clear();
     g_state->writers.clear();
     g_state->face_draws.clear();
+    g_state->icons.clear();
     // Drop the glyphs of fonts unused for about ten seconds (they load again when needed).
     if ((++g_state->frame & 63) == 0)
         for (auto &f : g_state->fonts)
@@ -493,7 +586,8 @@ void dsi_subtext_frame_begin() noexcept {
             }
 }
 
-void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, int font,
+void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, double end_x,
+                        int font,
                         unsigned character, double x, double y, int color, double scale_x, double scale_y,
                         double angle) noexcept {
     auto *s = g_state;
@@ -502,8 +596,30 @@ void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, do
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
     try {
         if (!writer_of(*s, writer))
-            s->writers.push_back(Writer{writer, round(origin_x), round(origin_y), std::max(0, round(line_height))});
+            s->writers.push_back(Writer{writer, round(origin_x), round(origin_y), std::max(0, round(line_height)),
+                                        round(end_x)});
         s->letters.push_back(Letter{writer, round(x), round(y), font, character, color,
+                                    round(std::min(scale_x, 8.0) * 256), round(std::min(scale_y, 8.0) * 256)});
+    } catch (const std::bad_alloc &) {
+    }
+}
+
+bool dsi_subtext_writer_drawing = false;
+
+void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, int color, double scale_x,
+                             double scale_y) noexcept {
+    auto *s = g_state;
+    if (!s || dsi_subtext_writer_drawing || character == ' ' || !(scale_x > 0) || !(scale_y > 0) ||
+        s->letters.size() >= 2048)
+        return;
+    const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
+    try {
+        if (!writer_of(*s, &kMenuTag)) {
+            Writer menu{&kMenuTag, 0, 0, 0, 0};
+            menu.menu = true;
+            s->writers.push_back(menu);
+        }
+        s->letters.push_back(Letter{&kMenuTag, round(x), round(y), font, character, color,
                                     round(std::min(scale_x, 8.0) * 256), round(std::min(scale_y, 8.0) * 256)});
     } catch (const std::bad_alloc &) {
     }
@@ -512,17 +628,19 @@ void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, do
 void dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
                         double alpha) noexcept {
     auto *s = g_state;
-    if (!s || s->faces.empty() || sprite < 0 || !(alpha > 0) || !(scale_x > 0) || !(scale_y > 0) ||
-        s->face_draws.size() >= 8)
+    if (!s || s->faces.empty() || sprite < 0 || !(alpha > 0) || !(scale_x > 0) || !(scale_y > 0))
         return;
     const int face = s->find_face(static_cast<std::uint32_t>(sprite));
     if (face < 0)
         return;
     const auto &f = s->faces[static_cast<std::size_t>(face)];
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
+    auto &list = f.kind == 1 ? s->icons : s->face_draws;
+    if (list.size() >= 8)
+        return;
     try {
-        s->face_draws.push_back(Face{face, frame, round(x - f.ox * scale_x), round(y - f.oy * scale_y),
-                                     round(std::min(scale_x, 8.0) * 256), round(std::min(scale_y, 8.0) * 256)});
+        list.push_back(Face{face, frame, round(x - f.ox * scale_x), round(y - f.oy * scale_y),
+                            round(std::min(scale_x, 8.0) * 256), round(std::min(scale_y, 8.0) * 256)});
     } catch (const std::bad_alloc &) {
     }
 }
@@ -534,13 +652,15 @@ void dsi_subtext_present() noexcept {
     // Portraits only show with a text writer on screen.
     if (s->writers.empty())
         s->face_draws.clear();
-    if (s->letters == s->shown_letters && s->face_draws == s->shown_faces)
+    if (s->letters == s->shown_letters && s->face_draws == s->shown_faces && s->icons == s->shown_icons)
         return;
     try {
+        // Menu text goes below the dialogue.
+        std::stable_partition(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
         lay_out(*s);
         // A new line can make the frame taller without moving the text: redraw it all then.
         const bool typing = s->placements == s->shown_placements && s->box_bottom == s->shown_box_bottom &&
-                            !s->writers.empty() &&
+                            !s->writers.empty() && s->icons == s->shown_icons &&
                             s->letters.size() >= s->shown_letters.size() &&
                             std::equal(s->shown_letters.begin(), s->shown_letters.end(), s->letters.begin());
         if (typing) {
@@ -560,6 +680,7 @@ void dsi_subtext_present() noexcept {
         }
         s->shown_letters = s->letters;
         s->shown_faces = s->face_draws;
+        s->shown_icons = s->icons;
         s->shown_placements = s->placements;
         s->shown_box_bottom = s->box_bottom;
     } catch (const std::bad_alloc &) {
@@ -585,8 +706,10 @@ void dsi_subtext_release_console() noexcept {
 namespace regml {
 void dsi_subtext_init(const std::filesystem::path &) {}
 void dsi_subtext_frame_begin() noexcept {}
-void dsi_subtext_letter(const void *, double, double, double, int, unsigned, double, double, int, double, double,
-                        double) noexcept {}
+void dsi_subtext_letter(const void *, double, double, double, double, int, unsigned, double, double, int, double,
+                        double, double) noexcept {}
+bool dsi_subtext_writer_drawing = false;
+void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double) noexcept {}
 void dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept {}
 void dsi_subtext_present() noexcept {}
 bool dsi_subtext_active() noexcept {

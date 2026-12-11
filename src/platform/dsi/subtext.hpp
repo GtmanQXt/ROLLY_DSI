@@ -11,12 +11,19 @@ void dsi_subtext_init(const std::filesystem::path &dir);
 // Called before each game step: forget the letters of the previous one.
 void dsi_subtext_frame_begin() noexcept;
 // One letter drawn by a text writer. writer identifies the writer instance; (origin_x, origin_y) is
-// where its text starts and line_height its line spacing, all in room units, as is (x, y).
-// color is GameMaker's 0xBBGGRR.
-void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, int font,
-                        unsigned character, double x, double y, int color, double scale_x, double scale_y,
+// where its text starts, line_height its line spacing and end_x where its lines wrap, all in room
+// units, as is (x, y). color is GameMaker's 0xBBGGRR.
+void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, double end_x,
+                        int font, unsigned character, double x, double y, int color, double scale_x, double scale_y,
                         double angle) noexcept;
-// A sprite drawn this step; portraits (sprites the fontpack has) go beside the text. (x, y) is
+// Set while a text writer draws its letters, so its draw_text calls are not taken for menu text.
+extern bool dsi_subtext_writer_drawing;
+// One letter of text drawn outside a writer (menus, titles): shown below the dialogue, a little
+// larger when it fits. (x, y) is its pen position in room units.
+void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, int color, double scale_x,
+                             double scale_y) noexcept;
+// A sprite drawn this step; portraits (sprites the fontpack has) go beside the text, the cursor
+// heart beside menu text. (x, y) is
 // where the sprite's origin is drawn, in room units.
 void dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
                         double alpha) noexcept;

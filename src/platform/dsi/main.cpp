@@ -205,7 +205,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi (v26: texturas nitidas)\n", static_cast<int>(regml::version.size()),
+    std::printf("reGML %.*s DSi (v27: menus abajo)\n", static_cast<int>(regml::version.size()),
                 regml::version.data());
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",

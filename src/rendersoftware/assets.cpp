@@ -3667,9 +3667,26 @@ void GameAssets::draw_text(Canvas &canvas,
     const auto &atlas = *f.atlas;
     const double start = halign != 0 ? -text_width(font, text) * halign / 2.0 : 0.0;
     double lx = start, ly = -text_height(font) * valign / 2.0;
-
-
-
+#if REGML_BLOCKSDS
+    // Menus and titles: the same letters, sharp on the lower screen (text writers report theirs).
+    // A slight tilt (the shaking name on the naming screen) is drawn upright there.
+    if (angle > -15 && angle < 15 && sx > 0 && sy > 0 && !dsi_subtext_writer_drawing && dsi_subtext_active()) {
+        double mx = start, my = ly;
+        const double advance = text_height(font) + 2;
+        for (char raw : text) {
+            const auto ch = static_cast<unsigned char>(raw);
+            if (ch == '\n' || ch == '#') {
+                mx = start;
+                my += advance;
+                continue;
+            }
+            if (!f.has_glyph[ch])
+                continue;
+            dsi_subtext_menu_letter(font, ch, x + mx * sx, y + my * sy, static_cast<int>(color & 0xFFFFFF), sx, sy);
+            mx += f.glyphs[ch].shift;
+        }
+    }
+#endif
 
 #if REGML_WII || REGML_DSI || REGML_GX2
     if (canvas.gpu_target() && !f.page_per_glyph && angle == 0 && sx > 0 && sy > 0 && view_sx_ > 0 &&

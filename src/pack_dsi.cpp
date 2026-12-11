@@ -836,7 +836,8 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
             out.insert(out.end(), glyph.bits.begin(), glyph.bits.end());
         }
     }
-    // Dialogue portraits: every sprite named spr_face*, at full size.
+    // Dialogue portraits (every sprite named spr_face*) and the menu cursor hearts (spr_heart,
+    // spr_heartsmall, kind 1), at full size.
     std::uint32_t face_count = 0, face_frames = 0;
     if (const auto *sp = package.find_chunk("SPRT"); sp && sp->size >= 4) {
         const auto sp_bytes = package.read_bytes(sp->data_offset, sp->size);
@@ -850,6 +851,7 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
             std::uint32_t sprite;
             std::int32_t ox, oy;
             std::vector<std::size_t> tpags;
+            std::uint8_t kind = 0;
         };
         std::vector<Face> faces;
         for (std::uint32_t i = 0; i < sprite_count && in_sp(sp->data_offset + 4 + i * 4, 4); ++i) {
@@ -859,8 +861,13 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
             const auto name_at = spv.u32(rec - sp->data_offset);
             if (name_at == 0 || name_at >= package.size())
                 continue;
-            const auto name_bytes = package.read_bytes(name_at, std::min<std::size_t>(8, package.size() - name_at));
-            if (std::string_view(reinterpret_cast<const char *>(name_bytes.data()), name_bytes.size()) != "spr_face")
+            const auto name_bytes = package.read_bytes(name_at, std::min<std::size_t>(32, package.size() - name_at));
+            std::string_view name(reinterpret_cast<const char *>(name_bytes.data()), name_bytes.size());
+            name = name.substr(0, name.find('\0'));
+            std::uint8_t kind = 0;
+            if (name == "spr_heart" || name == "spr_heartsmall")
+                kind = 1;
+            else if (!name.starts_with("spr_face"))
                 continue;
             std::size_t list_at = rec + 56;
             if (spv.u32(rec - sp->data_offset + 56) == 0xFFFFFFFFu) {
@@ -874,7 +881,7 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
             const auto frames = spv.u32(list_at - sp->data_offset);
             if (frames == 0 || frames > 256 || !in_sp(list_at + 4, frames * 4))
                 continue;
-            Face face{i, spv.i32(rec - sp->data_offset + 48), spv.i32(rec - sp->data_offset + 52), {}};
+            Face face{i, spv.i32(rec - sp->data_offset + 48), spv.i32(rec - sp->data_offset + 52), {}, kind};
             for (std::uint32_t f = 0; f < frames; ++f)
                 face.tpags.push_back(spv.u32(list_at - sp->data_offset + 4 + f * 4));
             faces.push_back(std::move(face));
@@ -894,6 +901,7 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
                 out[e + 7] = static_cast<std::uint8_t>(static_cast<std::uint32_t>(face.oy) >> 8);
                 out[e + 8] = static_cast<std::uint8_t>(face.tpags.size());
                 out[e + 9] = static_cast<std::uint8_t>(face.tpags.size() >> 8);
+                out[e + 10] = face.kind;
                 put32(e + 12, static_cast<std::uint32_t>(out.size()));
                 const std::size_t frames_at = out.size();
                 out.resize(out.size() + face.tpags.size() * dsi_fontpack_frame_bytes, 0);
