@@ -140,10 +140,13 @@ int regml_main_thread(void *arg) {
 
 // BlocksDS runs main() on a ~16 KB stack in DTCM (__stacksize__ is a devkitARM-only knob), which the
 // loader, the VM and C++ exception unwinding overflow on hardware ("data abort"). Run the real main
-// on a cothread with a large stack in main RAM instead.
+// on a cothread with a large stack in main RAM instead. The frame step runs on the DTCM stack and
+// only spills deep script calls here: a run to Undertale's first battle used under 12 KB of it, so
+// 128 KB leaves a wide margin; the 384 KB the old 512 KB stack took went missing from the heap,
+// and the first battle ran out of memory.
 static int run_main_thread(int argc, char **argv) {
     static MainArgs args{argc, argv};
-    constexpr std::size_t kStack = 512 * 1024;
+    constexpr std::size_t kStack = 128 * 1024;
     cothread_t thread = cothread_create(regml_main_thread, &args, kStack, 0);
     if (thread < 0) {
         consoleDemoInit();
@@ -171,6 +174,9 @@ alignas(8) unsigned char main_thread_stack[16 * 1024];
 } // namespace
 
 int main(int argc, char **argv) {
+    // The heap may grow up to the start of DTCM, right below the frame-step stack. Keep 32 KB
+    // between them so a deep call that overflows DTCM lands in unused RAM, not in heap blocks.
+    (void)reduceHeapSize(32 * 1024);
     MainCall call{argc, argv, 0};
     regml::dsi_fast_stack_claim(
         [](void *data) {

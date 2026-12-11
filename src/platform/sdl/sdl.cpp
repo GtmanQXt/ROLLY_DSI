@@ -51,6 +51,9 @@
 #include <emscripten.h>
 #endif
 namespace regml {
+#if REGML_DSI && REGML_BLOCKSDS
+std::uint32_t dsi_free_heap_bytes();
+#endif
 namespace {
 class FrameProfileLog {
   public:
@@ -1448,10 +1451,18 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
                         : 0.0;
                     const double avg_tick_ms = static_cast<double>(dsi_tick_accum) * inv_frames_ms;
                     const double avg_pres_ms = static_cast<double>(dsi_pres_accum) * inv_frames_ms;
+#if REGML_BLOCKSDS
+                    std::printf("F%zu: %.1ffps t=%.1f p=%.1f d=%zu u=%zu r=%zu h=%zu m=%luK\n",
+                                fnum, fps, avg_tick_ms, avg_pres_ms, regml::dsi_gpu_frame_draw_calls(),
+                                regml::g_dsi_stat_uploads, regml::g_dsi_stat_disk_reads,
+                                regml::g_dsi_stat_ram_hits,
+                                static_cast<unsigned long>(regml::dsi_free_heap_bytes() / 1024u));
+#else
                     std::printf("F%zu: %.1ffps t=%.1f p=%.1f d=%zu u=%zu r=%zu h=%zu\n",
                                 fnum, fps, avg_tick_ms, avg_pres_ms, regml::dsi_gpu_frame_draw_calls(),
                                 regml::g_dsi_stat_uploads, regml::g_dsi_stat_disk_reads,
                                 regml::g_dsi_stat_ram_hits);
+#endif
                     regml::g_dsi_stat_uploads = 0;
                     regml::g_dsi_stat_disk_reads = 0;
                     regml::g_dsi_stat_ram_hits = 0;

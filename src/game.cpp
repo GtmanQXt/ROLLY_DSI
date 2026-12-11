@@ -17130,7 +17130,7 @@ struct GameSession::Impl {
         } catch (const std::bad_alloc &) {
 #if REGML_WII || REGML_DSI
             linked.release_programs({}, true);
-            assets.evict_cpu_caches();
+            assets.release_memory();
             std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
 #if REGML_WII
             report_wii_memory(allocation_stage);

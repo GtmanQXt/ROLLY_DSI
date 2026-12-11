@@ -30,12 +30,18 @@ extern "C" std::uint32_t SYS_GetArena2Size(void);
 #include <bzlib.h>
 #endif
 namespace regml {
+#if REGML_DSI && REGML_BLOCKSDS
+std::uint32_t dsi_free_heap_bytes();
+#endif
 namespace {
 #if REGML_DSI
 // RAM copy of recently read texpack regions. VRAM only holds ~350 KB of textures, so scenes
 // that draw more than that keep re-uploading; this keeps those re-uploads off the SD card.
 constexpr std::size_t kDsiTexpackRamCacheBytes = 2U * 1024U * 1024U;
 constexpr std::size_t kDsiTexpackRamCacheMaxEntryBytes = 256U * 1024U;
+#if REGML_BLOCKSDS
+constexpr std::size_t kDsiHeapReserveBytes = 2560U * 1024U;
+#endif
 struct DsiRamRegion {
     int w = 0;
     int h = 0;
@@ -58,19 +64,35 @@ bool dsi_texpack_ram_cache_get(std::uint64_t key, int w, int h, std::vector<std:
     out.assign(it->second.texels.begin(), it->second.texels.end());
     return true;
 }
+void dsi_texpack_ram_cache_evict_oldest() noexcept {
+    const auto victim = s_dsi_ram_regions.find(s_dsi_ram_lru.back());
+    if (victim != s_dsi_ram_regions.end()) {
+        s_dsi_ram_bytes -= victim->second.texels.size() * sizeof(std::uint16_t);
+        s_dsi_ram_regions.erase(victim);
+    }
+    s_dsi_ram_lru.pop_back();
+}
 void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vector<std::uint16_t> &texels) noexcept {
     const std::size_t bytes = texels.size() * sizeof(std::uint16_t);
     if (bytes == 0 || bytes > kDsiTexpackRamCacheMaxEntryBytes || s_dsi_ram_regions.count(key) != 0)
         return;
     try {
-        while (!s_dsi_ram_lru.empty() && s_dsi_ram_bytes + bytes > kDsiTexpackRamCacheBytes) {
+        while (!s_dsi_ram_lru.empty() && s_dsi_ram_bytes + bytes > kDsiTexpackRamCacheBytes)
+            dsi_texpack_ram_cache_evict_oldest();
+#if REGML_BLOCKSDS
+        // The cache only uses heap the game does not need. Undertale's battles left ~500 KB
+        // free with a full cache, so a 128 KB font read failed and its text drew as garbage;
+        // below the reserve the oldest regions give way, and the new one is not kept.
+        std::size_t free_bytes = dsi_free_heap_bytes();
+        while (free_bytes < kDsiHeapReserveBytes + bytes) {
+            if (s_dsi_ram_lru.empty())
+                return;
             const auto victim = s_dsi_ram_regions.find(s_dsi_ram_lru.back());
-            if (victim != s_dsi_ram_regions.end()) {
-                s_dsi_ram_bytes -= victim->second.texels.size() * sizeof(std::uint16_t);
-                s_dsi_ram_regions.erase(victim);
-            }
-            s_dsi_ram_lru.pop_back();
+            if (victim != s_dsi_ram_regions.end())
+                free_bytes += victim->second.texels.size() * sizeof(std::uint16_t);
+            dsi_texpack_ram_cache_evict_oldest();
         }
+#endif
         s_dsi_ram_lru.push_front(key);
         auto &entry = s_dsi_ram_regions[key];
         entry.w = w;
@@ -1455,7 +1477,7 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
                                     (static_cast<std::uint64_t>(rx) << 36) ^
                                     (static_cast<std::uint64_t>(ry) << 24) ^
                                     (static_cast<std::uint64_t>(rw) << 12) ^ static_cast<std::uint64_t>(rh);
-    try {
+    const auto attempt = [&]() -> bool {
         if (dsi_texpack_ram_cache_get(cache_key, rw, rh, out)) {
             ++g_dsi_stat_ram_hits;
             return true;
@@ -1505,6 +1527,16 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
         }
         dsi_texpack_ram_cache_put(cache_key, rw, rh, out);
         return true;
+    };
+    try {
+        return attempt();
+    } catch (const std::bad_alloc &) {
+    }
+    // Out of memory: drop every cache that only saves reads and try once more, so the region
+    // still reaches VRAM instead of the caller falling back to slower, glyph-by-glyph drawing.
+    release_memory();
+    try {
+        return attempt();
     } catch (const std::bad_alloc &) {
         out.clear();
         return false;
@@ -1838,7 +1870,7 @@ GameAssets::Page &GameAssets::load_page(int id) {
     return page;
 #if REGML_WII || REGML_DSI || REGML_WIIU || REGML_LOW_MEMORY
     } catch (const std::bad_alloc &) {
-        evict_cpu_caches();
+        release_memory();
         return page;
     }
 #endif
@@ -1869,6 +1901,12 @@ void GameAssets::release_scratch_region() noexcept {
     scratch_region_.width = 0;
     scratch_region_.height = 0;
     scratch_region_valid_ = false;
+}
+void GameAssets::release_memory() noexcept {
+#if REGML_DSI
+    dsi_texpack_ram_cache_clear();
+#endif
+    evict_cpu_caches();
 }
 void GameAssets::evict_cpu_caches() noexcept {
     release_scratch_page();
@@ -3690,10 +3728,27 @@ void GameAssets::draw_text(Canvas &canvas,
             continue;
         const auto &g = f.glyphs[ch];
         if (g.w > 0 && g.h > 0) {
-            Region r{atlas.x + g.x,
-                     atlas.y + g.y,
-                     g.w,
-                     g.h,
+            int gx = g.x, gy = g.y, gw = g.w, gh = g.h;
+#if REGML_DSI
+            // Texpack pages are downscaled, but glyph rectangles are in original page pixels.
+            if (!f.page_per_glyph && atlas.page >= 0 &&
+                static_cast<std::size_t>(atlas.page) < dsi_texpack_pages_.size() &&
+                dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].valid) {
+                const auto &tp = dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)];
+                if (tp.orig_w != tp.scaled_w) {
+                    gx = static_cast<int>(static_cast<std::uint32_t>(g.x) * tp.scaled_w / tp.orig_w);
+                    gw = std::max(1, static_cast<int>(static_cast<std::uint32_t>(g.w) * tp.scaled_w / tp.orig_w));
+                }
+                if (tp.orig_h != tp.scaled_h) {
+                    gy = static_cast<int>(static_cast<std::uint32_t>(g.y) * tp.scaled_h / tp.orig_h);
+                    gh = std::max(1, static_cast<int>(static_cast<std::uint32_t>(g.h) * tp.scaled_h / tp.orig_h));
+                }
+            }
+#endif
+            Region r{atlas.x + gx,
+                     atlas.y + gy,
+                     gw,
+                     gh,
                      0,
                      0,
                      g.w,

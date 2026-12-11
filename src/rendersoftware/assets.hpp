@@ -190,6 +190,8 @@ class GameAssets {
                               bool outline) const;
     void rectangle(Canvas &canvas, double x1, double y1, double x2, double y2, bool outline) const;
     void evict_cpu_caches() noexcept;
+    // evict_cpu_caches() plus every other cache that only saves reads (after an allocation failed).
+    void release_memory() noexcept;
 
   private:
     static int unpack_sprite_reference(int id) noexcept {
