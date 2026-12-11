@@ -974,6 +974,58 @@ bool dsi_gpu_cached_sub_image(double x,
     return true;
 }
 
+bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, bool mirror, bool flip) {
+    CachedTexture *tex = lookup_cached_tex(key);
+    if (!tex || tex->gl_id <= 0) {
+        return false;
+    }
+    touch_lru(*tex);
+    const int max_x = s_viewport_w * static_cast<int>(kV16PerPixel);
+    const int max_y = s_viewport_h * static_cast<int>(kV16PerPixel);
+    if (x1 <= 0 || y1 <= 0 || x0 >= max_x || y0 >= max_y || x1 <= x0 || y1 <= y0) {
+        return true;
+    }
+    ensure_hw_initialized();
+    bool visible = false;
+    const std::uint32_t fmt = make_poly_fmt(255, visible);
+    if (!visible) {
+        return true;
+    }
+    if (s_bound_gl_id != tex->gl_id) {
+        s_bound_gl_id = tex->gl_id;
+        glBindTexture(0, tex->gl_id);
+    }
+    if (s_bound_poly_fmt != fmt) {
+        s_bound_poly_fmt = fmt;
+        glPolyFmt(fmt);
+    }
+    if (s_bound_color != 0xFFFFFFu) {
+        s_bound_color = 0xFFFFFFu;
+        glColor3b(255, 255, 255);
+    }
+    t16 s0 = 0, s1 = static_cast<t16>(tex->used_w << 4);
+    t16 t0 = 0, t1 = static_cast<t16>(tex->used_h << 4);
+    if (mirror) std::swap(s0, s1);
+    if (flip) std::swap(t0, t1);
+    const v16 z = next_depth();
+    const auto vx0 = static_cast<v16>(x0), vy0 = static_cast<v16>(y0);
+    const auto vx1 = static_cast<v16>(x1), vy1 = static_cast<v16>(y1);
+    glBegin(GL_QUAD);
+    glTexCoord2t16(s0, t0);
+    glVertex3v16(vx0, vy0, z);
+    glTexCoord2t16(s1, t0);
+    glVertex3v16(vx1, vy0, z);
+    glTexCoord2t16(s1, t1);
+    glVertex3v16(vx1, vy1, z);
+    glTexCoord2t16(s0, t1);
+    glVertex3v16(vx0, vy1, z);
+    glEnd();
+    ++s_frame_draw_calls;
+    ++s_flush_draw_calls;
+    s_last_texture_id = static_cast<std::uint32_t>(tex->gl_id);
+    return true;
+}
+
 void dsi_gpu_image(std::span<const std::uint32_t> pixels,
                    int stride,
                    int left,

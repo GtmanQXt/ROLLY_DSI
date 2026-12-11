@@ -102,6 +102,29 @@ class GameAssets {
                    double sy,
                    unsigned color,
                    std::uint32_t tile_data = 0);
+#if REGML_DSI
+    // What draw_tile_dsi_fast works out once per tile and keeps between frames.
+    struct DsiTileFast {
+        std::uint64_t cut_key = 0;
+        std::uint32_t generation = 0;
+        int id = -1, source_x = 0, source_y = 0, width = 0, height = 0;
+        bool usable = false;
+    };
+    // An unscaled, untinted, opaque tile at whole-pixel room coordinates, drawn with integer
+    // math only. Returns false when the tile needs draw_tile instead.
+    bool draw_tile_dsi_fast(Canvas &canvas,
+                            DsiTileFast &fast,
+                            int id,
+                            int source_x,
+                            int source_y,
+                            int width,
+                            int height,
+                            int x,
+                            int y,
+                            std::uint32_t tile_data);
+#endif
+    // Changes whenever view() is called, so callers can cache what they derive from it.
+    [[nodiscard]] std::uint32_t view_generation() const noexcept { return view_generation_; }
     void draw_sprite(Canvas &canvas,
                      int id,
                      double frame,
@@ -253,6 +276,14 @@ class GameAssets {
     const Package &package_;
     std::uint32_t cache_generation_ = 0;
     double view_x_ = 0, view_y_ = 0, view_sx_ = 1, view_sy_ = 1, port_x_ = 0, port_y_ = 0;
+    std::uint32_t view_generation_ = 1;
+#if REGML_DSI
+    // View transform in 16.16 fixed point of v16 units (1/32 pixel), for draw_tile_dsi_fast.
+    std::uint32_t dsi_fast_view_generation_ = 0;
+    std::uint64_t dsi_fast_scale_bits_ = 0;
+    bool dsi_fast_view_usable_ = false;
+    std::int64_t dsi_fast_ax_ = 0, dsi_fast_bx_ = 0, dsi_fast_ay_ = 0, dsi_fast_by_ = 0;
+#endif
     std::vector<Sprite> sprites_;
     std::vector<std::uint32_t> sprite_frame_regions_;
     std::vector<std::uint8_t> mask_data_;

@@ -50,6 +50,7 @@ std::uint32_t dsi_free_heap_bytes();
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <bit>
 #include <limits>
 #include <map>
 #include <queue>
@@ -367,6 +368,17 @@ struct Tile {
     std::uint32_t tile_data = 0;
     std::uint32_t tileset_index = 0;
     bool modern_tileset = false, sprite_tile = false, visible = true;
+    // Integer bounds in room pixels, so the draw loop can skip offscreen tiles without
+    // floating point (soft-float on the DSi). Recomputed when x, y, size or scale change.
+    mutable bool cull_ready = false;
+    mutable int cull_width = 0, cull_height = 0;
+    mutable std::uint64_t cull_x_bits = 0, cull_y_bits = 0, cull_sx_bits = 0, cull_sy_bits = 0;
+    mutable int cull_x0 = 0, cull_y0 = 0, cull_x1 = 0, cull_y1 = 0;
+    // Whole-pixel position at scale 1, which lets the DSi draw the tile with integer math.
+    mutable bool cull_plain = false;
+#if REGML_DSI
+    mutable GameAssets::DsiTileFast dsi_fast;
+#endif
 };
 struct Room {
     std::size_t source_offset = 0;
@@ -16610,12 +16622,97 @@ struct GameSession::Impl {
             for (const auto &b : room.backgrounds)
                 if (!b.foreground)
                     assets.draw_background(bg_canvas, b.id, b.x, b.y);
+            // View rectangle in room pixels, widened by a margin, for the integer tile test.
+            struct TileCull {
+                std::uint32_t view_generation = 0;
+                int canvas_w = -1, canvas_h = -1;
+                bool ready = false, usable = false;
+                int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            } tile_cull;
+            const auto tile_offscreen = [&](const Tile &t) {
+                if (t.sprite_tile || (t.transform & (1U << 30)) || !room.layer_indices.empty() ||
+                    !tile_layer_offsets.empty())
+                    return false;
+                if (!tile_cull.ready || assets.view_generation() != tile_cull.view_generation ||
+                    tile_cull.canvas_w != bg_canvas.width() || tile_cull.canvas_h != bg_canvas.height()) {
+                    const auto view = assets.view_state();
+                    tile_cull.ready = true;
+                    tile_cull.view_generation = assets.view_generation();
+                    tile_cull.canvas_w = bg_canvas.width();
+                    tile_cull.canvas_h = bg_canvas.height();
+                    const double scale = bg_canvas.render_scale();
+                    const double vx = view[0], vy = view[1], vsx = view[2], vsy = view[3], px = view[4],
+                                 py = view[5];
+                    tile_cull.usable = false;
+                    if (vsx > 0 && vsy > 0 && scale > 0) {
+                        const double left = vx - px / vsx, top = vy - py / vsy;
+                        const double right = vx + (tile_cull.canvas_w / scale - px) / vsx;
+                        const double bottom = vy + (tile_cull.canvas_h / scale - py) / vsy;
+                        constexpr double limit = 1e9;
+                        if (std::isfinite(left) && std::isfinite(top) && std::isfinite(right) &&
+                            std::isfinite(bottom) && std::fabs(left) < limit && std::fabs(top) < limit &&
+                            std::fabs(right) < limit && std::fabs(bottom) < limit) {
+                            tile_cull.x0 = static_cast<int>(std::floor(left)) - 2;
+                            tile_cull.y0 = static_cast<int>(std::floor(top)) - 2;
+                            tile_cull.x1 = static_cast<int>(std::ceil(right)) + 2;
+                            tile_cull.y1 = static_cast<int>(std::ceil(bottom)) + 2;
+                            tile_cull.usable = true;
+                        }
+                    }
+                }
+                if (!tile_cull.usable)
+                    return false;
+                const auto xb = std::bit_cast<std::uint64_t>(t.x), yb = std::bit_cast<std::uint64_t>(t.y),
+                           sxb = std::bit_cast<std::uint64_t>(t.sx), syb = std::bit_cast<std::uint64_t>(t.sy);
+                if (!t.cull_ready || t.cull_x_bits != xb || t.cull_y_bits != yb || t.cull_sx_bits != sxb ||
+                    t.cull_sy_bits != syb || t.cull_width != t.width || t.cull_height != t.height) {
+                    t.cull_ready = true;
+                    t.cull_x_bits = xb;
+                    t.cull_y_bits = yb;
+                    t.cull_sx_bits = sxb;
+                    t.cull_sy_bits = syb;
+                    t.cull_width = t.width;
+                    t.cull_height = t.height;
+                    const double w = t.width * t.sx, h = t.height * t.sy;
+                    const double ax = std::min(t.x, t.x + w), bx = std::max(t.x, t.x + w);
+                    const double ay = std::min(t.y, t.y + h), by = std::max(t.y, t.y + h);
+                    constexpr double limit = 1e9;
+                    if (std::isfinite(ax) && std::isfinite(bx) && std::isfinite(ay) && std::isfinite(by) &&
+                        std::fabs(ax) < limit && std::fabs(bx) < limit && std::fabs(ay) < limit &&
+                        std::fabs(by) < limit) {
+                        t.cull_x0 = static_cast<int>(std::floor(ax));
+                        t.cull_y0 = static_cast<int>(std::floor(ay));
+                        t.cull_x1 = static_cast<int>(std::ceil(bx));
+                        t.cull_y1 = static_cast<int>(std::ceil(by));
+                        t.cull_plain = t.sx == 1 && t.sy == 1 && t.x == std::floor(t.x) && t.y == std::floor(t.y);
+                    } else {
+                        t.cull_plain = false;
+                        // Never cull what cannot be bounded.
+                        t.cull_x0 = t.cull_y0 = std::numeric_limits<int>::min();
+                        t.cull_x1 = t.cull_y1 = std::numeric_limits<int>::max();
+                    }
+                }
+                return t.cull_x1 <= tile_cull.x0 || t.cull_x0 >= tile_cull.x1 || t.cull_y1 <= tile_cull.y0 ||
+                       t.cull_y0 >= tile_cull.y1;
+            };
             auto draw_tile = [&](const Tile &t) {
                 if (!t.visible)
                     return;
-                const auto layer_id = t.layer_id < 0 ? t.id : t.layer_id;
-                if (hidden_tile_layers.contains(layer_id))
+                if (tile_offscreen(t))
                     return;
+                const auto layer_id = t.layer_id < 0 ? t.id : t.layer_id;
+                if (!hidden_tile_layers.empty() && hidden_tile_layers.contains(layer_id))
+                    return;
+#if REGML_DSI
+                // tile_offscreen has just checked the bounds, so cull_plain is current when it
+                // could cull (no layers or layer offsets, no rotation, not a sprite tile).
+                if (tile_cull.usable && t.cull_ready && t.cull_plain && !t.modern_tileset && !t.sprite_tile &&
+                    t.color == 0xffffffffU && room.layer_indices.empty() && tile_layer_offsets.empty() &&
+                    !(t.transform & (1U << 30)) &&
+                    assets.draw_tile_dsi_fast(bg_canvas, t.dsi_fast, t.id, t.source_x, t.source_y, t.width,
+                                              t.height, t.cull_x0, t.cull_y0, t.transform))
+                    return;
+#endif
                 double layer_x = 0, layer_y = 0;
                 if (const auto found = room.layer_indices.find(t.layer_id);
                     found != room.layer_indices.end()) {

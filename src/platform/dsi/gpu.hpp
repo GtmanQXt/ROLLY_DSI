@@ -40,6 +40,9 @@ bool dsi_gpu_cached_sub_image(double x,
                               std::uint64_t key,
                               double angle = 0.0);
 bool dsi_gpu_has_cached_image(std::uint64_t key);
+// Draws an untinted, opaque, unscaled cached image as a quad whose corners are already in
+// v16 units (1/32 pixel). Returns false if the image is not cached, so the caller can upload it.
+bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, bool mirror, bool flip);
 void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
                            int stride,
                            int left,

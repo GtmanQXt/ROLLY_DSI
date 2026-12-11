@@ -2143,6 +2143,104 @@ void GameAssets::draw_background_part_ext(Canvas &canvas,
     crop.alpha_mode = r.alpha_mode;
     blit(canvas, crop, x + ix * sx, y + iy * sy, sx, sy, 0, color, alpha);
 }
+#if REGML_DSI
+bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
+                                    DsiTileFast &fast,
+                                    int id,
+                                    int source_x,
+                                    int source_y,
+                                    int width,
+                                    int height,
+                                    int x,
+                                    int y,
+                                    std::uint32_t tile_data) {
+    constexpr std::uint32_t mirror_mask = 1U << 28;
+    constexpr std::uint32_t flip_mask = 1U << 29;
+    constexpr std::uint32_t rotate_mask = 1U << 30;
+    if (!canvas.gpu_target() || (tile_data & rotate_mask))
+        return false;
+    if (fast.generation != cache_generation_ + 1 || fast.id != id || fast.source_x != source_x ||
+        fast.source_y != source_y || fast.width != width || fast.height != height) {
+        fast.generation = cache_generation_ + 1;
+        fast.id = id;
+        fast.source_x = source_x;
+        fast.source_y = source_y;
+        fast.width = width;
+        fast.height = height;
+        fast.usable = false;
+        if (id < 0 || static_cast<std::size_t>(id) >= backgrounds_.size() || width <= 0 || height <= 0)
+            return false;
+        if (!backgrounds_[static_cast<std::size_t>(id)])
+            return false;
+        const auto *region = background_regions_[static_cast<std::size_t>(id)];
+        if (!region)
+            return false;
+        const auto &r = *region;
+        // Only whole tiles inside the region: draw_tile handles the rest.
+        if (source_x < r.tx || source_y < r.ty || source_x + width > r.tx + r.tw ||
+            source_y + height > r.ty + r.th || r.page < 0 || static_cast<std::size_t>(r.page) >= pages_.size())
+            return false;
+        const int cut_x = r.tw > 0 ? r.x + (source_x - r.tx) * r.w / r.tw : r.x + (source_x - r.tx);
+        const int cut_y = r.th > 0 ? r.y + (source_y - r.ty) * r.h / r.th : r.y + (source_y - r.ty);
+        const int cut_w = r.tw > 0 ? std::max(1, width * r.w / r.tw) : width;
+        const int cut_h = r.th > 0 ? std::max(1, height * r.h / r.th) : height;
+        const int page_w = pages_[static_cast<std::size_t>(r.page)].width;
+        const int page_h = pages_[static_cast<std::size_t>(r.page)].height;
+        const bool allow_cut_cache =
+            cut_w > 0 && cut_h > 0 &&
+            ((cut_w <= 256 && cut_h <= 256) ||
+             ((page_w > 512 || page_h > 512) && cut_w <= 512 && cut_h <= 512));
+        if (!allow_cut_cache)
+            return false;
+        // The same key draw_tile uses, so both paths share one texture.
+        fast.cut_key = (static_cast<std::uint64_t>(cache_generation_) << 56) | 0x0040000000000000ULL |
+                       (static_cast<std::uint64_t>(r.page) << 40) |
+                       (static_cast<std::uint64_t>(cut_x & 0x3FF) << 30) |
+                       (static_cast<std::uint64_t>(cut_y & 0x3FF) << 20) |
+                       (static_cast<std::uint64_t>(cut_w & 0x3FF) << 10) |
+                       static_cast<std::uint64_t>(cut_h & 0x3FF);
+        fast.usable = true;
+    }
+    if (!fast.usable)
+        return false;
+    const double scale = canvas.render_scale();
+    const auto scale_bits = std::bit_cast<std::uint64_t>(scale);
+    if (dsi_fast_view_generation_ != view_generation_ || dsi_fast_scale_bits_ != scale_bits) {
+        dsi_fast_view_generation_ = view_generation_;
+        dsi_fast_scale_bits_ = scale_bits;
+        // v16 = ((room - view) * view_scale + port) * render_scale * 32, as room * a + b.
+        constexpr double unit = 32.0 * 65536.0;
+        const double ax = view_sx_ * scale * unit, ay = view_sy_ * scale * unit;
+        const double bx = (port_x_ - view_x_ * view_sx_) * scale * unit;
+        const double by = (port_y_ - view_y_ * view_sy_) * scale * unit;
+        constexpr double limit = 1e15;
+        dsi_fast_view_usable_ = std::isfinite(ax) && std::isfinite(ay) && std::isfinite(bx) &&
+                                std::isfinite(by) && std::fabs(ax) < limit && std::fabs(ay) < limit &&
+                                std::fabs(bx) < limit && std::fabs(by) < limit && ax > 0 && ay > 0;
+        if (dsi_fast_view_usable_) {
+            dsi_fast_ax_ = std::llround(ax);
+            dsi_fast_ay_ = std::llround(ay);
+            dsi_fast_bx_ = std::llround(bx);
+            dsi_fast_by_ = std::llround(by);
+        }
+    }
+    if (!dsi_fast_view_usable_)
+        return false;
+    constexpr std::int64_t room_limit = 1 << 20;
+    if (x < -room_limit || x > room_limit || y < -room_limit || y > room_limit)
+        return false;
+    const auto to_v16 = [](std::int64_t fixed) { return (fixed + 0x8000) >> 16; };
+    const auto x0 = to_v16(x * dsi_fast_ax_ + dsi_fast_bx_);
+    const auto x1 = to_v16(static_cast<std::int64_t>(x + width) * dsi_fast_ax_ + dsi_fast_bx_);
+    const auto y0 = to_v16(y * dsi_fast_ay_ + dsi_fast_by_);
+    const auto y1 = to_v16(static_cast<std::int64_t>(y + height) * dsi_fast_ay_ + dsi_fast_by_);
+    if (x0 < -32768 || x1 > 32767 || y0 < -32768 || y1 > 32767)
+        return false;
+    return dsi_gpu_cached_quad_v16(fast.cut_key, static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(x1),
+                                   static_cast<int>(y1), (tile_data & mirror_mask) != 0,
+                                   (tile_data & flip_mask) != 0);
+}
+#endif
 void GameAssets::draw_tile(Canvas &canvas,
                            int id,
                            int source_x,
@@ -2374,6 +2472,7 @@ void GameAssets::view(double x, double y, double sx, double sy, double px, doubl
     view_sy_ = sy;
     port_x_ = px;
     port_y_ = py;
+    ++view_generation_;
 }
 std::array<double, 2> GameAssets::transform_point(double x, double y) const noexcept {
     return {(x - view_x_) * view_sx_ + port_x_, (y - view_y_) * view_sy_ + port_y_};
