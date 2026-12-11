@@ -53,7 +53,7 @@ void help() {
            "  regml gmrt run-function <game.wad> <module> <function> [--trace]\n"
            "  regml gmrt run-ir-function <module.gmir> <function> [--trace]\n"
            "  regml vm-demo [--trace]\n"
-           "  regml pack-dsi <data.win> [out-dir] [--scale 0.5|1] [--max-dim N]\n"
+           "  regml pack-dsi <data.win> [out-dir] [--scale 0.8] [--max-dim 2048]\n"
            "                 [--audio-rate 22050] [--no-audio] [--audio-only]\n"
            "  regml --help | --version\n"
            "Run options: --frames N, --headless, --hidden, --screenshot FILE,\n"
@@ -471,8 +471,10 @@ int command(int argc, char **argv) {
         else
             out_dir = ".";
 
-        double scale = 0.5;
-        std::uint32_t max_dim = 1024;
+        // 0.8 is the DSi screen over a 320x240 game: one texel per screen pixel, shrunk here
+        // with an area filter. Undertale's 2048-pixel pages need --max-dim 2048 to keep it.
+        double scale = 0.8;
+        std::uint32_t max_dim = 2048;
         std::uint32_t audio_rate = 22050;
         bool textures = true, sounds = true;
         for (; arg_index < argc; ++arg_index) {
