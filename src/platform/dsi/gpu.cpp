@@ -313,7 +313,7 @@ bool evict_one_stale_lru() noexcept {
     return false;
 }
 
-void evict_one_lru(bool immediate = false) noexcept {
+void evict_one_lru() noexcept {
     if (evict_one_stale_lru() || s_tex_lru.empty()) {
         return;
     }
@@ -325,14 +325,8 @@ void evict_one_lru(bool immediate = false) noexcept {
     }
     const auto it = s_tex_cache.find(oldest_key);
     if (it != s_tex_cache.end()) {
-        if (it->second.gl_id > 0) {
-            if (immediate) {
-                int gl_id = it->second.gl_id;
-                glDeleteTextures(1, &gl_id);
-            } else {
-                s_pending_delete_textures.push_back(it->second.gl_id);
-            }
-        }
+        if (it->second.gl_id > 0)
+            s_pending_delete_textures.push_back(it->second.gl_id);
         s_tex_vram_bytes = (s_tex_vram_bytes >= it->second.bytes) ? (s_tex_vram_bytes - it->second.bytes) : 0;
         remember_size(it->first, it->second);
         s_tex_cache.erase(it);
@@ -494,17 +488,11 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
         const int size_y = to_ds_tex_size_enum(tex_h);
         DC_FlushRange(buf.data(), tex_bytes);
         int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
-        if (ok == 0 && !s_pending_delete_textures.empty()) {
-            glDeleteTextures(static_cast<int>(s_pending_delete_textures.size()), s_pending_delete_textures.data());
-            s_pending_delete_textures.clear();
+        // Out of VRAM: free only textures unused for two frames. The 3D engine draws a frame's
+        // polygons while the next one runs, so VRAM of a texture used in this frame or the one
+        // on screen must not be overwritten: its polygons would show the new texture instead.
+        while (ok == 0 && evict_one_stale_lru())
             ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
-        }
-        while (ok == 0 && !s_tex_lru.empty()) {
-            if (!evict_one_stale_lru()) {
-                evict_one_lru(true);
-            }
-            ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
-        }
         trim_staging(buf);
         if (ok != 0) {
             ++g_dsi_stat_uploads;
@@ -526,6 +514,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
         }
     }
 
+    ++g_dsi_stat_upload_fails;
     glDeleteTextures(1, &gl_id);
     return false;
 }
@@ -915,6 +904,7 @@ void dsi_gpu_invalidate_cached_image(std::uint64_t key) {
 }
 
 std::size_t g_dsi_stat_uploads = 0;
+std::size_t g_dsi_stat_upload_fails = 0;
 std::size_t g_dsi_stat_disk_reads = 0;
 std::size_t g_dsi_stat_ram_hits = 0;
 
@@ -1046,24 +1036,12 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     const int size_y = to_ds_tex_size_enum(tex_h);
     DC_FlushRange(const_cast<std::uint16_t *>(upload_ptr), tex_bytes);
     int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-    if (ok == 0 && !s_pending_delete_textures.empty()) {
-        glDeleteTextures(static_cast<int>(s_pending_delete_textures.size()), s_pending_delete_textures.data());
-        s_pending_delete_textures.clear();
+    // Out of VRAM: only textures unused for two frames may go (see upload_rgb5a1_texture).
+    while (ok == 0 && evict_one_stale_lru())
         ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-    }
-    while (ok == 0 && !s_tex_lru.empty()) {
-        if (!evict_one_stale_lru()) {
-            evict_one_lru(true);
-        }
-        ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-    }
-    if (ok == 0 && !s_prev_delete_textures.empty()) {
-        glDeleteTextures(static_cast<int>(s_prev_delete_textures.size()), s_prev_delete_textures.data());
-        s_prev_delete_textures.clear();
-        ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-    }
     trim_staging(pad_buf);
     if (ok == 0) {
+        ++g_dsi_stat_upload_fails;
         glDeleteTextures(1, &gl_id);
         return;
     }

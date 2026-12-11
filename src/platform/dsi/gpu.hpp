@@ -85,9 +85,11 @@ void dsi_gpu_set_color_mask(bool r, bool g, bool b, bool a);
 void dsi_gpu_set_frame_number(std::size_t frame);
 std::size_t dsi_gpu_flush_draw_calls();
 std::size_t dsi_gpu_frame_draw_calls();
-// Diagnostics for the on-screen F-line: texture uploads to VRAM, texpack regions read from
-// the SD card and texpack regions served from the RAM copy. The F-line prints and resets them.
+// Diagnostics for the on-screen F-line: texture uploads to VRAM, uploads that found no room
+// (the image is skipped that frame), texpack regions read from the SD card and texpack regions
+// served from the RAM copy. The F-line prints and resets them.
 extern std::size_t g_dsi_stat_uploads;
+extern std::size_t g_dsi_stat_upload_fails;
 extern std::size_t g_dsi_stat_disk_reads;
 extern std::size_t g_dsi_stat_ram_hits;
 std::uint32_t dsi_gpu_last_texture_id();

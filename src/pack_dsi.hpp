@@ -12,6 +12,29 @@ inline constexpr std::size_t dsi_texpack_v2_header_bytes = 16;
 inline constexpr std::size_t dsi_texpack_entry_bytes = 28;
 inline constexpr std::size_t dsi_texpack_rect_bytes = 20;
 
+// Where a texture region of the original page lands on the page scaled from orig to scaled
+// texels: its start rounded down, its size rounded to the nearest texel. pack-dsi shrinks each
+// region on its own to that size, so tiles 20 pixels apart in a tileset land exactly 16 texels
+// apart at 80% and no texel mixes two tiles (or two sprites side by side on the page).
+inline void dsi_scaled_span(std::uint32_t start, std::uint32_t length, std::uint32_t orig, std::uint32_t scaled,
+                            int &out_start, int &out_length) noexcept {
+    if (orig == 0) {
+        out_start = static_cast<int>(start);
+        out_length = static_cast<int>(length);
+        return;
+    }
+    auto first = static_cast<std::uint64_t>(start) * scaled / orig;
+    auto size = (static_cast<std::uint64_t>(length) * scaled + orig / 2) / orig;
+    if (length > 0 && size == 0)
+        size = 1;
+    if (first > scaled)
+        first = scaled;
+    if (size > scaled - first)
+        size = scaled - first;
+    out_start = static_cast<int>(first);
+    out_length = static_cast<int>(size);
+}
+
 struct DsiTexpackEntry {
     std::uint32_t orig_w = 0;
     std::uint32_t orig_h = 0;

@@ -565,6 +565,7 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
     struct PendingRect {
         std::uint32_t page = 0;
         std::uint16_t rx = 0, ry = 0, rw = 0, rh = 0;
+        std::uint16_t x = 0, y = 0, w = 0, h = 0; // its region on the original page
     };
     std::vector<std::vector<PendingRect>> page_scaled_rects(page_count);
     std::uint32_t total_rects = 0;
@@ -588,24 +589,19 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
 
         auto &rects = page_scaled_rects[page_index];
         for (const auto &raw : page_raw_rects[page_index]) {
+            if (raw.x + raw.w > decoded.width || raw.y + raw.h > decoded.height)
+                continue;
             int rx0 = raw.x, ry0 = raw.y, rw = raw.w, rh = raw.h;
             if (scaled_w != decoded.width || scaled_h != decoded.height) {
-                rx0 = static_cast<int>((static_cast<std::uint64_t>(raw.x) * scaled_w) / decoded.width);
-                ry0 = static_cast<int>((static_cast<std::uint64_t>(raw.y) * scaled_h) / decoded.height);
-                const int rx1 = static_cast<int>(
-                    (static_cast<std::uint64_t>(raw.x + raw.w) * scaled_w + decoded.width - 1) / decoded.width);
-                const int ry1 = static_cast<int>(
-                    (static_cast<std::uint64_t>(raw.y + raw.h) * scaled_h + decoded.height - 1) / decoded.height);
-                rx0 = std::clamp(rx0, 0, static_cast<int>(scaled_w));
-                ry0 = std::clamp(ry0, 0, static_cast<int>(scaled_h));
-                rw = std::max(1, std::clamp(rx1, 0, static_cast<int>(scaled_w)) - rx0);
-                rh = std::max(1, std::clamp(ry1, 0, static_cast<int>(scaled_h)) - ry0);
+                dsi_scaled_span(raw.x, raw.w, decoded.width, scaled_w, rx0, rw);
+                dsi_scaled_span(raw.y, raw.h, decoded.height, scaled_h, ry0, rh);
             }
-            if (rx0 >= 0 && ry0 >= 0 && rx0 + rw <= static_cast<int>(scaled_w) &&
+            if (rw > 0 && rh > 0 && rx0 >= 0 && ry0 >= 0 && rx0 + rw <= static_cast<int>(scaled_w) &&
                 ry0 + rh <= static_cast<int>(scaled_h)) {
                 rects.push_back(PendingRect{static_cast<std::uint32_t>(page_index),
                                             static_cast<std::uint16_t>(rx0), static_cast<std::uint16_t>(ry0),
-                                            static_cast<std::uint16_t>(rw), static_cast<std::uint16_t>(rh)});
+                                            static_cast<std::uint16_t>(rw), static_cast<std::uint16_t>(rh),
+                                            raw.x, raw.y, raw.w, raw.h});
             }
         }
         std::sort(rects.begin(), rects.end(), [](const PendingRect &a, const PendingRect &b) {
@@ -640,19 +636,20 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
     for (std::size_t page_index = 0; page_index < pages.size(); ++page_index) {
         auto &decoded = decoded_pages[page_index];
         const auto [scaled_w, scaled_h] = scaled_dims[page_index];
-        const auto resampled = resample_rgba(decoded, scaled_w, scaled_h);
-        std::vector<std::uint8_t>().swap(decoded.rgba);
-
+        DecodedRgba region;
         for (const auto &r : page_scaled_rects[page_index]) {
-            rect_rgba.resize(static_cast<std::size_t>(r.rw) * r.rh * 4U);
-            const std::size_t src_stride = static_cast<std::size_t>(scaled_w) * 4U;
-            const std::size_t dst_stride = static_cast<std::size_t>(r.rw) * 4U;
-            for (std::uint16_t row = 0; row < r.rh; ++row) {
-                const std::uint8_t *src =
-                    resampled.data() + static_cast<std::size_t>(r.ry + row) * src_stride +
-                    static_cast<std::size_t>(r.rx) * 4U;
-                std::memcpy(rect_rgba.data() + static_cast<std::size_t>(row) * dst_stride, src, dst_stride);
-            }
+            // Each region shrinks on its own: nothing beside it on the page bleeds into its edges.
+            region.width = r.w;
+            region.height = r.h;
+            region.rgba.resize(static_cast<std::size_t>(r.w) * r.h * 4U);
+            const std::size_t src_stride = static_cast<std::size_t>(decoded.width) * 4U;
+            const std::size_t row_bytes = static_cast<std::size_t>(r.w) * 4U;
+            for (std::uint16_t row = 0; row < r.h; ++row)
+                std::memcpy(region.rgba.data() + static_cast<std::size_t>(row) * row_bytes,
+                            decoded.rgba.data() + static_cast<std::size_t>(r.y + row) * src_stride +
+                                static_cast<std::size_t>(r.x) * 4U,
+                            row_bytes);
+            rect_rgba = resample_rgba(region, r.rw, r.rh);
             encode_rgb5a1_le(rect_rgba, rgb5a1_buf);
             file.write(reinterpret_cast<const char *>(rgb5a1_buf.data()),
                        static_cast<std::streamsize>(rgb5a1_buf.size()));
@@ -664,6 +661,7 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
             packed_rgb5a1_bytes += rgb5a1_buf.size();
         }
 
+        std::vector<std::uint8_t>().swap(decoded.rgba);
         entries.push_back(DsiTexpackEntry{
             decoded.width,
             decoded.height,

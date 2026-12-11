@@ -1,5 +1,6 @@
 #include "assets.hpp"
 #include "../gmrt_project.hpp"
+#include "../pack_dsi.hpp"
 #include "bit_cast.hpp"
 #include "platform/wii/gpu.hpp"
 #if REGML_DSI
@@ -611,22 +612,15 @@ GameAssets::GameAssets(const Package &package, const std::filesystem::path &dire
         if (static_cast<std::size_t>(region.page) < dsi_texpack_pages_.size()) {
             const auto &tp_page = dsi_texpack_pages_[static_cast<std::size_t>(region.page)];
             if (tp_page.valid && (tp_page.scaled_w != tp_page.orig_w || tp_page.scaled_h != tp_page.orig_h)) {
-                const int rx0 = static_cast<int>(
-                    (static_cast<std::uint64_t>(region.x) * tp_page.scaled_w) / tp_page.orig_w);
-                const int ry0 = static_cast<int>(
-                    (static_cast<std::uint64_t>(region.y) * tp_page.scaled_h) / tp_page.orig_h);
-                const int rx1 = static_cast<int>(
-                    (static_cast<std::uint64_t>(region.x + region.w) * tp_page.scaled_w + tp_page.orig_w - 1) /
-                    tp_page.orig_w);
-                const int ry1 = static_cast<int>(
-                    (static_cast<std::uint64_t>(region.y + region.h) * tp_page.scaled_h + tp_page.orig_h - 1) /
-                    tp_page.orig_h);
-                region.x = std::clamp(rx0, 0, static_cast<int>(tp_page.scaled_w));
-                region.y = std::clamp(ry0, 0, static_cast<int>(tp_page.scaled_h));
-                region.w = std::max(region.w > 0 ? 1 : 0,
-                                    std::clamp(rx1, 0, static_cast<int>(tp_page.scaled_w)) - region.x);
-                region.h = std::max(region.h > 0 ? 1 : 0,
-                                    std::clamp(ry1, 0, static_cast<int>(tp_page.scaled_h)) - region.y);
+                // As pack-dsi placed it (a texpack from before v29 holds a texel more at most,
+                // which the lookup by containment still finds).
+                int rx = 0, ry = 0, rw = 0, rh = 0;
+                dsi_scaled_span(region.x, region.w, tp_page.orig_w, tp_page.scaled_w, rx, rw);
+                dsi_scaled_span(region.y, region.h, tp_page.orig_h, tp_page.scaled_h, ry, rh);
+                region.x = rx;
+                region.y = ry;
+                region.w = rw;
+                region.h = rh;
             }
         }
         regions_.push_back({static_cast<std::uint32_t>(p), region});
