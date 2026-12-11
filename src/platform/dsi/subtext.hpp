@@ -22,6 +22,8 @@ void dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double s
                         double alpha) noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
+// Whether regml-dsi.fontpack was loaded.
+bool dsi_subtext_active() noexcept;
 // Gives the whole lower screen back to the console (error messages).
 void dsi_subtext_release_console() noexcept;
 

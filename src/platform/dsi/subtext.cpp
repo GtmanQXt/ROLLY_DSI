@@ -403,8 +403,10 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
         return;
     const auto path = (dir / "regml-dsi.fontpack").string();
     const int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0)
+    if (fd < 0) {
+        std::printf("Sin dialogos abajo: falta %s\n", path.c_str());
         return;
+    }
     try {
         auto state = std::make_unique<State>();
         state->fd = fd;
@@ -550,6 +552,10 @@ void dsi_subtext_present() noexcept {
     }
 }
 
+bool dsi_subtext_active() noexcept {
+    return g_state != nullptr;
+}
+
 void dsi_subtext_release_console() noexcept {
     if (!g_state)
         return;
@@ -569,6 +575,9 @@ void dsi_subtext_letter(const void *, double, double, double, int, unsigned, dou
                         double) noexcept {}
 void dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept {}
 void dsi_subtext_present() noexcept {}
+bool dsi_subtext_active() noexcept {
+    return false;
+}
 void dsi_subtext_release_console() noexcept {}
 } // namespace regml
 #endif

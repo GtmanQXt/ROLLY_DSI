@@ -205,7 +205,8 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi\n", static_cast<int>(regml::version.size()), regml::version.data());
+    std::printf("reGML %.*s DSi (v23: sonido, dialogos abajo)\n", static_cast<int>(regml::version.size()),
+                regml::version.data());
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",
                 (REG_SCFG_CLK & 1) ? "134MHz" : "67MHz");

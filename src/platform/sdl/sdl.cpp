@@ -3,6 +3,7 @@
 #include "audio/wii/output.hpp"
 #elif REGML_DSI
 #include "audio/dsi/output.hpp"
+#include "audio/sdl/audio.hpp"
 #elif REGML_MINIAUDIO
 #include "audio/miniaudio/output.hpp"
 #elif REGML_OPENAL
@@ -1465,11 +1466,13 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
                     const double avg_tick_ms = static_cast<double>(dsi_tick_accum) * inv_frames_ms;
                     const double avg_pres_ms = static_cast<double>(dsi_pres_accum) * inv_frames_ms;
 #if REGML_BLOCKSDS
-                    std::printf("F%zu: %.1ffps t=%.1f p=%.1f d=%zu u=%zu r=%zu h=%zu m=%luK\n",
+                    std::printf("F%zu: %.1ffps t=%.1f p=%.1f d=%zu u=%zu r=%zu h=%zu m=%luK%s%s\n",
                                 fnum, fps, avg_tick_ms, avg_pres_ms, regml::dsi_gpu_frame_draw_calls(),
                                 regml::g_dsi_stat_uploads, regml::g_dsi_stat_disk_reads,
                                 regml::g_dsi_stat_ram_hits,
-                                static_cast<unsigned long>(regml::dsi_free_heap_bytes() / 1024u));
+                                static_cast<unsigned long>(regml::dsi_free_heap_bytes() / 1024u),
+                                session.dsi_audio().dsi_pack_path().empty() ? " -snd" : " snd",
+                                dsi_subtext_active() ? " dlg" : " -dlg");
 #else
                     std::printf("F%zu: %.1ffps t=%.1f p=%.1f d=%zu u=%zu r=%zu h=%zu\n",
                                 fnum, fps, avg_tick_ms, avg_pres_ms, regml::dsi_gpu_frame_draw_calls(),
