@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "game.hpp"
 #include "gpu.hpp"
+#include "fast_stack.hpp"
 
 #if REGML_DSI
 #include <algorithm>
@@ -187,8 +188,21 @@ void DsiVideoWindow::tick_game(GameSession &session,
     }
     session.set_mouse_state(touch_x_, touch_y_, touching_ ? 1U : 0U);
     const auto pressed = take_pressed();
-    session.tick(replay ? *replay : held_,
-                 replay ? (replay_pressed ? *replay_pressed : KeyboardState{}) : pressed);
+    struct TickCall {
+        GameSession &session;
+        KeyboardState held;
+        KeyboardState pressed;
+    } call{session, replay ? *replay : held_, replay ? (replay_pressed ? *replay_pressed : KeyboardState{}) : pressed};
+#if REGML_BLOCKSDS
+    dsi_fast_stack_run(
+        [](void *data) {
+            auto &tick = *static_cast<TickCall *>(data);
+            tick.session.tick(tick.held, tick.pressed);
+        },
+        &call);
+#else
+    call.session.tick(call.held, call.pressed);
+#endif
 }
 
 void DsiVideoWindow::present(const Canvas &canvas) {

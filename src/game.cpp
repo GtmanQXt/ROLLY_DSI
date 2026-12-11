@@ -29,6 +29,7 @@
 #endif
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
+#include "platform/dsi/fast_stack.hpp"
 #include <nds.h>
 #if REGML_BLOCKSDS
 namespace regml {
@@ -5381,6 +5382,28 @@ struct GameSession::Impl {
                   StructPtr struct_self = {}) {
         if (code < 0)
             return std::monostate{};
+#if REGML_DSI && REGML_BLOCKSDS
+        // Near the end of the DTCM stack: run this call chain on the main RAM stack.
+        if (dsi_fast_stack_low()) {
+            struct Spill {
+                Impl *impl;
+                int code;
+                InstancePtr *self;
+                std::span<const Value> arguments;
+                InstancePtr *other;
+                StructPtr *struct_self;
+                Value result;
+            } spill{this, code, &self, arguments, &other, &struct_self, {}};
+            dsi_fast_stack_spill(
+                [](void *data) {
+                    auto &call = *static_cast<Spill *>(data);
+                    call.result = call.impl->execute(call.code, std::move(*call.self), call.arguments,
+                                                     std::move(*call.other), std::move(*call.struct_self));
+                },
+                &spill);
+            return std::move(spill.result);
+        }
+#endif
         current_code = code;
         if (code == native_writer_code || native_writer_code == -2) {
             if (native_writer_code == -2)

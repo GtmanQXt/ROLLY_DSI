@@ -32,9 +32,13 @@ DEFS     := -DREGML_DSI=1 -DREGML_BLOCKSDS=1 -DREGML_GLMODERN=0 -DREGML_WITH_SDL
 CXXFLAGS := $(ARCH) $(OPT) -std=gnu++20 -ffunction-sections -fdata-sections -Wno-psabi -specs=$(SPECS) \
             $(EXTRA_CXXFLAGS) -Isrc -include src/platform/dsi/blocksds_compat.hpp -isystem include \
             -isystem $(PNG_PREFIX)/include -isystem $(BLOCKSDS)/libs/libnds/include $(DEFS)
+# DTCM data area: the .sbss variables plus the 11 KB frame-step stack (src/platform/dsi/fast_stack.cpp).
+# The main() thread only waits for the game cothread; its stack grows from the small rest of DTCM into
+# main RAM as BlocksDS allows.
+DTCM_DATA_SIZE := 0x3400
 LDFLAGS  := $(ARCH) -specs=$(SPECS) $(EXTRA_LDFLAGS) -L$(PNG_PREFIX)/lib -L$(BLOCKSDS)/libs/libnds/lib \
             -Wl,-Map,$(BUILD)/$(NAME).map -Wl,--start-group -lpng -lz -lnds9 -lstdc++ -lc -lm -Wl,--end-group \
-            --oslib=nds9
+            --oslib=nds9 -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE)
 
 .PHONY: all clean
 all: $(NAME).nds
@@ -50,6 +54,9 @@ $(BUILD)/$(NAME).elf: $(OBJS)
 	@echo "  LD  $@"
 	@$(CXX) -o $@ $(OBJS) $(LDFLAGS)
 	@python3 tools/dsi_embed_symbols.py $@ $(ARM_NONE_EABI_PATH)arm-none-eabi-nm
+	@$(ARM_NONE_EABI_PATH)arm-none-eabi-nm $@ | python3 -c "import sys; s = {l.split()[2]: int(l.split()[0], 16) \
+	  for l in sys.stdin if len(l.split()) == 3}; sys.exit(0 if s['__sbss_end'] <= s['__dtcm_data_top'] else \
+	  'DTCM data overflows: raise DTCM_DATA_SIZE')" || (rm -f $@; exit 1)
 
 $(NAME).nds: $(BUILD)/$(NAME).elf
 	$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -7 $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf -9 $< \
