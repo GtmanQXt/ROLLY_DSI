@@ -13,11 +13,14 @@
 extern "C" char __text_start[];
 extern "C" char __text_end[];
 
+extern "C" char __itcm_start[]; // linker script
+
 namespace regml {
 namespace {
 
 constexpr std::uint32_t kBucketShift = 4; // 16 bytes per bucket: ~230 KB of RAM for the histogram
-constexpr std::uint32_t kItcmBase = 0x01FF8000u;
+// Where the linker put ITCM: 0x01FF0000 with BlocksDS, not the 0x01FF8000 mirror devkitARM uses.
+const std::uint32_t kItcmBase = reinterpret_cast<std::uint32_t>(__itcm_start);
 constexpr std::uint32_t kItcmSize = 0x8000u;
 
 std::uint16_t *g_text_hist = nullptr;

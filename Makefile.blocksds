@@ -43,6 +43,8 @@ $(BUILD)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	@echo "  CXX $<"
 	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+	@if [ "$<" = src/game.cpp ]; then python3 tools/dsi_itcm.py $@ $(ARM_NONE_EABI_PATH)arm-none-eabi-objcopy \
+	  $(ARM_NONE_EABI_PATH)arm-none-eabi-objdump $(ARM_NONE_EABI_PATH)arm-none-eabi-c++filt; fi
 
 $(BUILD)/$(NAME).elf: $(OBJS)
 	@echo "  LD  $@"
