@@ -1,4 +1,5 @@
 #include "lookup.hpp"
+#include "platform/dsi/fast_stack.hpp"
 #include "platform/dsi/gpu.hpp"
 #include "play.hpp"
 #include <cctype>
@@ -140,7 +141,7 @@ int regml_main_thread(void *arg) {
 // BlocksDS runs main() on a ~16 KB stack in DTCM (__stacksize__ is a devkitARM-only knob), which the
 // loader, the VM and C++ exception unwinding overflow on hardware ("data abort"). Run the real main
 // on a cothread with a large stack in main RAM instead.
-int main(int argc, char **argv) {
+static int run_main_thread(int argc, char **argv) {
     static MainArgs args{argc, argv};
     constexpr std::size_t kStack = 512 * 1024;
     cothread_t thread = cothread_create(regml_main_thread, &args, kStack, 0);
@@ -156,6 +157,28 @@ int main(int argc, char **argv) {
     const int result = cothread_get_exit_code(thread);
     cothread_delete(thread);
     return result;
+}
+
+// main() itself only waits for the game cothread. It moves to a small main RAM stack so the DTCM
+// user stack area is free for the frame step (see fast_stack.cpp).
+namespace {
+struct MainCall {
+    int argc;
+    char **argv;
+    int result;
+};
+alignas(8) unsigned char main_thread_stack[16 * 1024];
+} // namespace
+
+int main(int argc, char **argv) {
+    MainCall call{argc, argv, 0};
+    regml::dsi_fast_stack_claim(
+        [](void *data) {
+            auto &main_call = *static_cast<MainCall *>(data);
+            main_call.result = run_main_thread(main_call.argc, main_call.argv);
+        },
+        &call, main_thread_stack + sizeof main_thread_stack);
+    return call.result;
 }
 
 namespace {

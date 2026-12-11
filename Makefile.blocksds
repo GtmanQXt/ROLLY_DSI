@@ -32,10 +32,9 @@ DEFS     := -DREGML_DSI=1 -DREGML_BLOCKSDS=1 -DREGML_GLMODERN=0 -DREGML_WITH_SDL
 CXXFLAGS := $(ARCH) $(OPT) -std=gnu++20 -ffunction-sections -fdata-sections -Wno-psabi -specs=$(SPECS) \
             $(EXTRA_CXXFLAGS) -Isrc -include src/platform/dsi/blocksds_compat.hpp -isystem include \
             -isystem $(PNG_PREFIX)/include -isystem $(BLOCKSDS)/libs/libnds/include $(DEFS)
-# DTCM data area: the .sbss variables plus the 11 KB frame-step stack (src/platform/dsi/fast_stack.cpp).
-# The main() thread only waits for the game cothread; its stack grows from the small rest of DTCM into
-# main RAM as BlocksDS allows.
-DTCM_DATA_SIZE := 0x3400
+# DTCM data area: only the .sbss variables (0x608 bytes now), so the DTCM user stack area, where the
+# frame step runs (src/platform/dsi/fast_stack.cpp), is as large as possible.
+DTCM_DATA_SIZE := 0x800
 LDFLAGS  := $(ARCH) -specs=$(SPECS) $(EXTRA_LDFLAGS) -L$(PNG_PREFIX)/lib -L$(BLOCKSDS)/libs/libnds/lib \
             -Wl,-Map,$(BUILD)/$(NAME).map -Wl,--start-group -lpng -lz -lnds9 -lstdc++ -lc -lm -Wl,--end-group \
             --oslib=nds9 -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE)

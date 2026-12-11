@@ -3,27 +3,31 @@
 // The game runs on a cothread whose 512 KB stack lives in main RAM (see main.cpp). The ARM9 data
 // cache is 4 KB, read-allocate only, so stack frames there keep missing: every push is a write
 // miss and every pop after a few calls is a line fill. DTCM has no wait states and needs no cache.
-// The frame step (GameSession::tick) therefore runs on a stack carved out of DTCM. When a deep
-// script call chain gets close to the end of that stack, execute() moves the rest of the chain back
-// onto the free part of the main RAM stack (dsi_fast_stack_spill), so depth is never limited by the
-// small DTCM.
+//
+// The frame step (GameSession::tick) therefore runs on the DTCM user stack area: BlocksDS puts the
+// user stack at the top of DTCM, between the start of DTCM and the DTCM data area, and lets it grow
+// down into the main RAM below DTCM, which the heap never uses. main() moves its own thread off that
+// area (dsi_fast_stack_claim), so nothing else lives there. When a deep script call chain gets close
+// to the start of DTCM, execute() moves the rest of the chain back onto the free part of the main
+// RAM stack (dsi_fast_stack_spill). Library code that runs deeper than the margin (SD writes,
+// exception unwinding) just continues below DTCM into that free main RAM, only slower.
 #include "platform/dsi/fast_stack.hpp"
 
 #if REGML_DSI && REGML_BLOCKSDS
 #include <cstdint>
 
+extern "C" char __dtcm_start[];
+
 namespace regml {
 namespace {
 
-// The DTCM data area (__dtcm_data_size in Makefile.blocksds) has to hold this array plus the other
-// .sbss variables; Makefile.blocksds checks that after linking.
-constexpr std::size_t kFastStackBytes = 11 * 1024;
 // Headroom kept below the deepest frame that may still run on the DTCM stack: one more script
-// frame, a builtin frame and whatever library code (SD reads, printf, exception unwinding) runs
-// under it.
-constexpr std::size_t kSpillMargin = 4 * 1024;
+// frame and a builtin frame.
+constexpr std::uintptr_t kSpillMargin = 4 * 1024;
+// Below DTCM the area only counts as "low" for this long; the spill stack is far lower in the heap.
+constexpr std::uintptr_t kBelowDtcm = 256 * 1024;
 
-alignas(8) __attribute__((section(".sbss.regml_fast_stack"))) unsigned char fast_stack[kFastStackBytes];
+std::uintptr_t fast_top = 0;
 std::uintptr_t spill_top = 0;
 bool on_fast_stack = false;
 
@@ -40,8 +44,14 @@ extern "C" void regml_dsi_call_on_stack(void *stack_top, void (*function)(void *
 
 namespace regml {
 
+void dsi_fast_stack_claim(void (*function)(void *), void *argument, void *main_stack_top) {
+    // Everything below main()'s frame, down to the start of DTCM, becomes the frame-step stack.
+    fast_top = (stack_pointer() - 256) & ~std::uintptr_t{7};
+    regml_dsi_call_on_stack(main_stack_top, function, argument);
+}
+
 void dsi_fast_stack_run(void (*function)(void *), void *argument) {
-    if (on_fast_stack) {
+    if (on_fast_stack || fast_top == 0) {
         function(argument);
         return;
     }
@@ -52,15 +62,15 @@ void dsi_fast_stack_run(void (*function)(void *), void *argument) {
         ~Restore() { on_fast_stack = false; }
     } restore;
     on_fast_stack = true;
-    regml_dsi_call_on_stack(fast_stack + kFastStackBytes, function, argument);
+    regml_dsi_call_on_stack(reinterpret_cast<void *>(fast_top), function, argument);
 }
 
 bool dsi_fast_stack_low() {
     if (!on_fast_stack)
         return false;
     const auto sp = stack_pointer();
-    const auto base = reinterpret_cast<std::uintptr_t>(fast_stack);
-    return sp >= base && sp < base + kSpillMargin;
+    const auto base = reinterpret_cast<std::uintptr_t>(__dtcm_start);
+    return sp < base + kSpillMargin && sp >= base - kBelowDtcm;
 }
 
 void dsi_fast_stack_spill(void (*function)(void *), void *argument) {
