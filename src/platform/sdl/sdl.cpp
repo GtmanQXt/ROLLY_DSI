@@ -1329,6 +1329,14 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
                 session.tick(replay_keys, replay_pressed);
             } else
                 session.tick(KeyboardState{}, {});
+            // REGML_HASH_EVERY=N prints the frame hash every N frames, to compare two builds frame by frame.
+            static const long hash_every = [] {
+                const char *value = std::getenv("REGML_HASH_EVERY");
+                return value ? std::strtol(value, nullptr, 10) : 0L;
+            }();
+            if (hash_every > 0 && session.frames() % static_cast<std::size_t>(hash_every) == 0)
+                std::cout << "frame " << session.frames() << " hash " << std::hex << session.canvas().hash()
+                          << std::dec << " room " << session.room_name() << '\n';
             const auto tick_end = profile.enabled() ? Clock::now() : Clock::time_point{};
             silent_audio.resize(static_cast<std::size_t>(96000 / session.speed()));
             session.mix_audio(silent_audio);

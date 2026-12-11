@@ -1975,8 +1975,11 @@ struct GameSession::Impl {
         if (call_targets.size() != linked.functions.size())
             call_targets.assign(linked.functions.size(), CallTarget{});
         auto &target = call_targets[symbol];
-        if (target.kind != CallTarget::unresolved)
-            return target;
+        if (target.kind == CallTarget::unresolved)
+            resolve_call_target(target, name);
+        return target;
+    }
+    void resolve_call_target(CallTarget &target, std::string_view name) {
         target.kind = CallTarget::builtin;
         // A handful of names are intercepted by call() before the script
         // table is consulted; never short-circuit those.
@@ -1995,7 +1998,28 @@ struct GameSession::Impl {
                 target.code = it->second;
             }
         }
-        return target;
+    }
+    // A call through a resolved target, as the call instruction makes it.
+    Value call_with_target(CallTarget &target, std::string_view name, std::span<const Value> args,
+                           const InstancePtr &self, const InstancePtr &other) {
+        if (target.kind == CallTarget::unresolved)
+            resolve_call_target(target, name);
+        if (target.kind == CallTarget::script)
+            return execute(target.code, self, args, other);
+        if (target.kind >= CallTarget::group_base) {
+            const auto group = static_cast<std::uint8_t>(target.kind - CallTarget::group_base);
+            pending_builtin_group = group;
+            if (target.label_group != group && target.labels_allowed) {
+                target.label_group = group;
+                target.label = builtin_jump_label(name, group);
+            }
+            pending_builtin_label = target.labels_allowed ? target.label : 0;
+        }
+        last_builtin_group = -1;
+        Value result = call(name, args, self, other);
+        if (last_builtin_group >= 0)
+            target.kind = static_cast<std::uint8_t>(CallTarget::group_base + last_builtin_group);
+        return result;
     }
     std::vector<InstancePtr> instances;
     std::vector<std::vector<std::size_t>> object_instance_indices;
@@ -4754,6 +4778,515 @@ struct GameSession::Impl {
         std::cout << "Entered room " << id << ": " << room.name << " (" << instances.size() << " instances)"
                   << std::endl;
     }
+    // ---------------------------------------------------------------------------------------------
+    // Native obj_base_writer Draw (Undertale).
+    //
+    // The text writer's Draw event redraws every letter shown so far on each frame, so in dialogue
+    // it is most of the bytecode the game runs (about 80% in the intro). This is the same event
+    // written in C++, step for step: it reads and writes the same instance and global variables,
+    // calls the same built-ins and scripts in the same order and draws the same letters, so the
+    // game cannot tell the difference. It is only used when the event's bytecode is byte-for-byte
+    // the one it was written from, and a frame whose text holds a rare control code (choices,
+    // button icons, \M, \z, \C, a page change) runs the bytecode instead.
+    struct NativeVar {
+        std::string_view name;
+        VariableStore *store = nullptr;
+        Value *value = nullptr;
+        std::uint32_t serial = 0;
+    };
+    int native_writer_code = -2; // -2: not checked yet, -1: not this game
+    std::uint64_t native_writer_frames = 0, native_writer_fallbacks = 0;
+    std::array<NativeVar, 24> native_writer_vars{};
+
+    static std::uint64_t native_fnv(std::span<const std::uint8_t> bytes) noexcept {
+        std::uint64_t hash = 1469598103934665603ULL;
+        for (const auto byte : bytes)
+            hash = (hash ^ byte) * 1099511628211ULL;
+        return hash;
+    }
+    std::optional<std::uint64_t> native_code_hash(std::string_view code_name) const {
+        const auto &codes = package.code();
+        for (std::size_t i = 0; i < codes.size(); ++i)
+            if (package.code_name(i) == code_name)
+                return native_fnv(package.read_bytes(codes[i].bytecode_offset, codes[i].bytecode_length));
+        return std::nullopt;
+    }
+    void detect_native_writer() {
+        native_writer_code = -1;
+#if !REGML_DSI
+        if (std::getenv("REGML_NO_NATIVE"))
+            return;
+#endif
+        const auto &codes = package.code();
+        int draw = -1;
+        for (std::size_t i = 0; i < codes.size(); ++i)
+            if (package.code_name(i) == "gml_Object_obj_base_writer_Draw_0")
+                draw = static_cast<int>(i);
+        if (draw < 0)
+            return;
+        const auto draw_hash = native_code_hash("gml_Object_obj_base_writer_Draw_0");
+        const auto setfont_hash = native_code_hash("gml_Script_scr_setfont");
+        const auto newline_hash = native_code_hash("gml_Script_SCR_NEWLINE");
+#if !REGML_DSI
+        if (std::getenv("REGML_NATIVE_HASHES"))
+            std::fprintf(stderr, "native hashes: draw=%016llx setfont=%016llx newline=%016llx\n",
+                         static_cast<unsigned long long>(draw_hash.value_or(0)),
+                         static_cast<unsigned long long>(setfont_hash.value_or(0)),
+                         static_cast<unsigned long long>(newline_hash.value_or(0)));
+#endif
+        // The event calls script 153 for a new line and scr_setfont for every letter.
+        if (draw_hash != 0xe190aa107391cbb8ULL || setfont_hash != 0x75602513ab308dd6ULL ||
+            newline_hash != 0x46271595f76a97afULL || scripts.size() <= 153 ||
+            package.code_name(static_cast<std::size_t>(scripts[153])) != "gml_Script_SCR_NEWLINE")
+            return;
+        native_writer_code = draw;
+    }
+
+    // Same store choice as the bytecode for a plain instance variable of `self`.
+    Value native_self_get(const InstancePtr &self, std::size_t slot, std::string_view name) {
+        auto &v = native_writer_vars[slot];
+        if (v.value && v.store && v.serial == v.store->serial())
+            return *v.value;
+        v = {name};
+        VariableStore *store = engine.contains(name) ? &engine : &self->vars;
+        const auto found = store->find(name);
+        if (found == store->end())
+            return std::int32_t{0};
+        v = {name, store, &found->second, store->serial()};
+        return found->second;
+    }
+    void native_self_set(const InstancePtr &self, std::size_t slot, std::string_view name, Value value) {
+        auto &v = native_writer_vars[slot];
+        VariableStore *store = nullptr;
+        if (v.value && v.store && v.serial == v.store->serial()) {
+            store = v.store;
+            *v.value = std::move(value);
+        } else {
+            store = engine.contains(name) ? &engine : &self->vars;
+            Value &destination = (*store)[name];
+            destination = std::move(value);
+            v = {name, store, &destination, store->serial()};
+        }
+        if (store == &engine) {
+            if (name == "room")
+                pending_room = number(*v.value);
+            return;
+        }
+        note_instance_geometry_write(store, name);
+        if (name == "speed" || name == "direction") {
+            const double rad = value_number(store->at("direction")) * 3.141592653589793 / 180,
+                         speed = value_number(store->at("speed"));
+            (*store)["hspeed"] = speed * std::cos(rad);
+            (*store)["vspeed"] = -speed * std::sin(rad);
+        }
+    }
+    Value native_global_get(std::string_view name) const {
+        const auto found = globals.find(name);
+        return found == globals.end() ? Value{std::int32_t{0}} : found->second;
+    }
+    // cmp.*: the same rules as the bytecode loop.
+    bool native_compare(const Value &left, const Value &right, std::uint8_t kind) const {
+        const bool left_none = std::holds_alternative<std::monostate>(left);
+        const bool right_none = std::holds_alternative<std::monostate>(right);
+        if (left_none || right_none) {
+            const bool equal = left_none && right_none;
+            return kind == 3 ? equal : kind == 4 ? !equal : false;
+        }
+        const bool left_string = value_is_string(left), right_string = value_is_string(right);
+        if (left_string && right_string) {
+            const int c = value_string_view(left).compare(value_string_view(right));
+            return kind == 1 ? c < 0 : kind == 2 ? c <= 0 : kind == 3 ? c == 0 : kind == 4 ? c != 0
+                 : kind == 5 ? c >= 0 : c > 0;
+        }
+        const auto is_numeric = [](const Value &value) {
+            return std::holds_alternative<std::int32_t>(value) || std::holds_alternative<double>(value) ||
+                   std::holds_alternative<bool>(value);
+        };
+        if (left_string || right_string) {
+            const Value &str_val = left_string ? left : right;
+            const Value &other_val = left_string ? right : left;
+            std::string_view sv = value_string_view(str_val);
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+                sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+                sv.remove_suffix(1);
+            bool parsed_ok = false;
+            double parsed = 0.0;
+            if (!sv.empty()) {
+                std::string s(sv);
+                char *end = nullptr;
+                parsed = std::strtod(s.c_str(), &end);
+                parsed_ok = end == s.c_str() + s.size() && std::isfinite(parsed);
+            }
+            if (is_numeric(other_val) && parsed_ok) {
+                const double a = left_string ? parsed : value_number(left);
+                const double b = right_string ? parsed : value_number(right);
+                return compare_numbers(a, b, kind, comparison_epsilon);
+            }
+            return kind == 4;
+        }
+        if (kind == 3 || kind == 4) {
+            bool equal = false;
+            if (is_numeric(left) && is_numeric(right)) {
+                equal = compare_numbers(value_number(left), value_number(right), 3, comparison_epsilon);
+            } else if (const auto *a = std::get_if<ArrayPtr>(&left)) {
+                if (const auto *b = std::get_if<ArrayPtr>(&right))
+                    equal = a->get() == b->get();
+            } else if (const auto *a = std::get_if<FunctionReference>(&left)) {
+                if (const auto *b = std::get_if<FunctionReference>(&right))
+                    equal = a->symbol_id == b->symbol_id;
+            } else if (const auto *a = std::get_if<CallablePtr>(&left)) {
+                if (const auto *b = std::get_if<CallablePtr>(&right))
+                    equal = a->get() == b->get();
+            } else if (const auto *a = std::get_if<StructPtr>(&left)) {
+                if (const auto *b = std::get_if<StructPtr>(&right))
+                    equal = a->get() == b->get();
+            }
+            return kind == 3 ? equal : !equal;
+        }
+        return compare_numbers(value_number(left), value_number(right), kind, comparison_epsilon);
+    }
+    // add.*: strings join, everything else is a double.
+    static Value native_add(const Value &left, const Value &right) {
+        if (value_is_string(left) && value_is_string(right)) {
+            const auto a = value_string_view(left), b = value_string_view(right);
+            if (a.size() + b.size() > 1'048'576)
+                throw Error(ErrorKind::vm, "string limit");
+            std::string result;
+            result.reserve(a.size() + b.size());
+            result.append(a).append(b);
+            return result;
+        }
+        return value_number(left) + value_number(right);
+    }
+    static Value native_arith(char op, const Value &left, const Value &right) {
+        if (value_is_string(left) && value_is_string(right))
+            throw Error(ErrorKind::unsupported, "string arithmetic");
+        const double a = value_number(left), b = value_number(right);
+        return op == '-' ? a - b : op == '*' ? a * b : (b == 0 ? 0.0 : a / b);
+    }
+    // string_char_at, as the built-in does it (bytes, 1-based, below 1 reads the first byte).
+    static Value native_char_at(std::string_view text, const Value &position) {
+        const int at = std::max(0, static_cast<int>(value_number(position)) - 1);
+        return static_cast<std::size_t>(at) < text.size() ? Value{std::string(1, text[static_cast<std::size_t>(at)])}
+                                                          : Value{std::string{}};
+    }
+    static bool native_is(const Value &value, std::string_view text) {
+        return value_is_string(value) && value_string_view(value) == text;
+    }
+    // Built-in argument as a number, the way call() reads it; nullopt when only call() can.
+    static std::optional<double> native_builtin_number(const Value &value) {
+        if (std::holds_alternative<std::int32_t>(value) || std::holds_alternative<double>(value) ||
+            std::holds_alternative<bool>(value))
+            return value_number(value);
+        if (std::holds_alternative<std::monostate>(value))
+            return 0.0;
+        return std::nullopt;
+    }
+    // Each built-in or script the event calls keeps its resolved call target, like a call instruction.
+    enum NativeFunction : std::size_t {
+        nf_surface_get_width, nf_script_execute, nf_real, nf_SCR_TEXTTYPE, nf_instance_destroy, nf_draw_set_font,
+        nf_draw_set_color, nf_draw_text_transformed, nf_round, nf_random, nf_count
+    };
+    std::array<CallTarget, nf_count> native_targets{};
+    Value native_call(NativeFunction function, std::string_view name, std::initializer_list<Value> args,
+                      const InstancePtr &self, const InstancePtr &other) {
+        std::array<Value, 8> storage;
+        std::size_t count = 0;
+        for (const auto &arg : args)
+            storage[count++] = arg;
+        return call_with_target(native_targets[function], name, std::span<const Value>(storage.data(), count), self,
+                                other);
+    }
+    Value native_round(const Value &value, const InstancePtr &self, const InstancePtr &other) {
+        if (const auto number = native_builtin_number(value))
+            return std::nearbyint(*number);
+        return native_call(nf_round, "round", {value}, self, other);
+    }
+    Value native_random(const Value &value, const InstancePtr &self, const InstancePtr &other) {
+        if (const auto number = native_builtin_number(value))
+            return std::generate_canonical<double, 53>(random) * *number;
+        return native_call(nf_random, "random", {value}, self, other);
+    }
+
+    // Walks the text the way the event will, without side effects, and says whether every
+    // control code on the way is one the native event handles.
+    bool native_writer_supported(std::string_view text, const Value &stringpos) const {
+        const auto at = [&](double n) -> char {
+            const int i = std::max(0, static_cast<int>(n) - 1);
+            return static_cast<std::size_t>(i) < text.size() ? text[static_cast<std::size_t>(i)] : '\0';
+        };
+        const Value zero_text{std::string("0")};
+        double n = 1;
+        for (int guard = 0; native_compare(Value{n}, stringpos, 2); ++guard) {
+            if (guard > 1'000'000)
+                return false;
+            const char ch = at(n);
+            if (ch == '^' && at(n + 1) != '0') {
+                n += 1;
+            } else if (ch == '\\') {
+                n += 1;
+                const char code = at(n);
+                if (code == 'C' || code == 'M' || code == 'z' || code == '*' || code == '>')
+                    return false;
+                if (code == 'E' || code == 'F' || code == 'S' || code == 'T')
+                    n += 1;
+            } else if (ch == '&') {
+            } else if (ch == '/') {
+                return true;
+            } else if (ch == '%') {
+                return at(n + 1) == '%';
+            } else if (ch == '^') {
+                n += 1;
+            }
+            n += 1;
+        }
+        return true;
+    }
+
+    bool native_writer_draw(const InstancePtr &self, const InstancePtr &other) {
+        enum Slot : std::size_t {
+            s_vtext, s_writingxend, s_vspacing, s_myx, s_writingx, s_myy, s_writingy, s_stringpos,
+            s_originalstring, s_mycolor, s_halt, s_myfont, s_shake, s_direction, s_hspeed, s_vspeed,
+            s_htextscale, s_vtextscale, s_spacing
+        };
+        native_writer_vars = {};
+        const auto get = [&](Slot slot, std::string_view name) { return native_self_get(self, slot, name); };
+        const auto set = [&](Slot slot, std::string_view name, Value value) {
+            native_self_set(self, slot, name, std::move(value));
+        };
+        if (!native_is(native_global_get("language"), "en"))
+            return false;
+        {
+            const Value text = get(s_originalstring, "originalstring");
+            const Value stringpos = get(s_stringpos, "stringpos");
+            if (!value_is_string(text) || !native_builtin_number(stringpos) ||
+                !native_writer_supported(value_string_view(text), stringpos)) {
+                ++native_writer_fallbacks;
+                return false;
+            }
+        }
+        // display_scale: the same for every letter of the frame.
+        const auto view_current = engine.find("view_current");
+        if (view_current == engine.end() || engine.contains("view_wview") || !engine.contains("application_surface"))
+            return false;
+        const auto view_index = static_cast<std::int32_t>(number(view_current->second));
+        const auto wview = engine.find("view_wview[" + std::to_string(view_index) + "]");
+        if (wview == engine.end())
+            return false;
+        ++native_writer_frames;
+        bool display_scale_ready = false;
+        Value display_scale;
+        const auto get_display_scale = [&]() -> const Value & {
+            if (!display_scale_ready) {
+                const Value width = native_call(nf_surface_get_width, "surface_get_width", {engine.at("application_surface")}, self, other);
+                display_scale = native_arith('/', width, wview->second);
+                display_scale_ready = true;
+            }
+            return display_scale;
+        };
+        const auto char_at = [&](const Value &position) {
+            const Value text = get(s_originalstring, "originalstring");
+            return native_char_at(value_string_view(text), position);
+        };
+        const auto newline = [&] { native_call(nf_script_execute, "script_execute", {std::int32_t{153}}, self, other); };
+        const auto is_en = [&] { return native_is(native_global_get("language"), "en"); };
+
+        if (value_truthy(get(s_vtext, "vtext")))
+            set(s_myx, "myx", native_arith('-', get(s_writingxend, "writingxend"), get(s_vspacing, "vspacing")));
+        else
+            set(s_myx, "myx", get(s_writingx, "writingx"));
+        set(s_myy, "myy", get(s_writingy, "writingy"));
+        Value halfsize = std::int32_t{0};
+        Value n = std::int32_t{1};
+        const Value one = std::int32_t{1};
+        while (native_compare(n, get(s_stringpos, "stringpos"), 2)) {
+            Value ch = char_at(n);
+            if (native_is(ch, "^") && !native_is(char_at(native_add(n, one)), "0")) {
+                n = native_add(n, one);
+            } else if (native_is(ch, "\\")) {
+                n = native_add(n, one);
+                ch = char_at(n);
+                const std::string_view code = value_string_view(ch);
+                static constexpr std::pair<std::string_view, std::int32_t> colors[] = {
+                    {"R", 255},      {"G", 65280},   {"W", 16777215}, {"Y", 65535},     {"X", 0},
+                    {"B", 16711680}, {"O", 4235519}, {"L", 16629774}, {"P", 16711935}, {"p", 13941759}};
+                bool done = false;
+                for (const auto &[letter, color] : colors)
+                    if (!done && code == letter) {
+                        set(s_mycolor, "mycolor", color);
+                        done = true;
+                    }
+                if (done) {
+                } else if (code == "E") {
+                    n = native_add(n, one);
+                    ch = char_at(n);
+                    globals["faceemotion"] = native_call(nf_real, "real", {ch}, self, other);
+                } else if (code == "F") {
+                    n = native_add(n, one);
+                    ch = char_at(n);
+                    globals["facechoice"] = native_call(nf_real, "real", {ch}, self, other);
+                    globals["facechange"] = std::int32_t{1};
+                } else if (code == "S") {
+                    n = native_add(n, one);
+                } else if (code == "T") {
+                    n = native_add(n, one);
+                    const Value newtyper = char_at(n);
+                    if (native_is(newtyper, "-")) {
+                        halfsize = std::int32_t{1};
+                    } else if (native_is(newtyper, "+")) {
+                        halfsize = std::int32_t{0};
+                    } else {
+                        static constexpr std::pair<std::string_view, std::int32_t> typers[] = {
+                            {"T", 4},  {"t", 48}, {"0", 5},  {"S", 10}, {"F", 16}, {"s", 17},
+                            {"P", 18}, {"M", 27}, {"U", 37}, {"A", 47}, {"a", 60}, {"R", 76}};
+                        for (const auto &[letter, typer] : typers)
+                            if (native_is(newtyper, letter))
+                                globals["typer"] = typer;
+                        native_call(nf_SCR_TEXTTYPE, "SCR_TEXTTYPE", {native_global_get("typer")}, self, other);
+                        globals["facechange"] = std::int32_t{1};
+                    }
+                }
+                // C, M, z, * and > never get here (native_writer_supported); other letters do nothing.
+            } else if (native_is(ch, "&")) {
+                newline();
+            } else if (native_is(ch, "/")) {
+                set(s_halt, "halt", std::int32_t{1});
+                const Value nextch = char_at(native_add(n, one));
+                if (native_is(nextch, "%"))
+                    set(s_halt, "halt", std::int32_t{2});
+                else if (native_is(nextch, "^") && !native_is(char_at(native_add(n, Value{std::int32_t{2}})), "0"))
+                    set(s_halt, "halt", std::int32_t{4});
+                else if (native_is(nextch, "*"))
+                    set(s_halt, "halt", std::int32_t{6});
+                return true;
+            } else if (native_is(ch, "%")) {
+                // Only "%%" gets here (native_writer_supported).
+                native_call(nf_instance_destroy, "instance_destroy", {}, self, other);
+                return true;
+            } else {
+                const Value myletter = char_at(n);
+                if (native_is(myletter, "^"))
+                    n = native_add(n, one);
+                if (!value_truthy(get(s_vtext, "vtext")) &&
+                    native_compare(get(s_myx, "myx"), get(s_writingxend, "writingxend"), 6))
+                    newline();
+                Value letterx = get(s_myx, "myx");
+                Value offsetx = std::int32_t{0}, offsety = std::int32_t{0};
+                Value halfscale = std::int32_t{1};
+                if (value_truthy(halfsize)) {
+                    halfscale = 0.5;
+                    const Value step = native_arith('*', get(s_vspacing, "vspacing"), Value{0.33000000000000002});
+                    if (value_truthy(get(s_vtext, "vtext")))
+                        offsetx = native_add(offsetx, step);
+                    else
+                        offsety = native_add(offsety, step);
+                }
+                if (is_en()) {
+                    if (native_compare(native_global_get("typer"), Value{std::int32_t{18}}, 3)) {
+                        static constexpr std::pair<std::string_view, std::int32_t> nudges[] = {
+                            {"I", 2}, {"!", 2}, {".", 2}, {"S", 1}, {"?", 2}, {"D", 1}, {"A", 1}, {"'", 1}};
+                        if (native_is(myletter, "l") || native_is(myletter, "i"))
+                            letterx = native_add(letterx, Value{std::int32_t{2}});
+                        for (const auto &[letter, amount] : nudges)
+                            if (native_is(myletter, letter))
+                                letterx = native_add(letterx, Value{amount});
+                    }
+                }
+                // scr_setfont(myfont): with the language not "ja" it is draw_set_font(myfont).
+                native_call(nf_draw_set_font, "draw_set_font", {get(s_myfont, "myfont")}, self, other);
+                native_call(nf_draw_set_color, "draw_set_color", {get(s_mycolor, "mycolor")}, self, other);
+                const Value angle = value_truthy(get(s_vtext, "vtext")) ? std::int32_t{-90} : std::int32_t{0};
+                const Value shake = get(s_shake, "shake");
+                if (native_compare(shake, Value{std::int32_t{38}}, 6)) {
+                    const auto spin = [&](std::int32_t step, bool scaled) {
+                        const Value turn = native_arith('*', Value{step}, n);
+                        set(s_direction, "direction", native_add(get(s_direction, "direction"), turn));
+                        if (scaled) {
+                            offsetx = native_add(offsetx, native_add(native_arith('*', get(s_hspeed, "hspeed"),
+                                                                                  Value{0.69999999999999996}),
+                                                                     Value{std::int32_t{10}}));
+                            offsety = native_add(offsety,
+                                                 native_arith('*', get(s_vspeed, "vspeed"), Value{0.69999999999999996}));
+                        } else {
+                            offsetx = native_add(offsetx, get(s_hspeed, "hspeed"));
+                            offsety = native_add(offsety, get(s_vspeed, "vspeed"));
+                        }
+                        set(s_direction, "direction", native_arith('-', get(s_direction, "direction"), turn));
+                    };
+                    if (native_compare(shake, Value{std::int32_t{39}}, 3)) {
+                        set(s_direction, "direction", native_add(get(s_direction, "direction"), Value{std::int32_t{10}}));
+                        offsetx = native_add(offsetx, get(s_hspeed, "hspeed"));
+                        offsety = native_add(offsety, get(s_vspeed, "vspeed"));
+                    } else if (native_compare(shake, Value{std::int32_t{40}}, 3)) {
+                        offsetx = native_add(offsetx, get(s_hspeed, "hspeed"));
+                        offsety = native_add(offsety, get(s_vspeed, "vspeed"));
+                    } else if (native_compare(shake, Value{std::int32_t{41}}, 3)) {
+                        spin(10, false);
+                    } else if (native_compare(shake, Value{std::int32_t{42}}, 3)) {
+                        spin(20, false);
+                    } else if (native_compare(shake, Value{std::int32_t{43}}, 3)) {
+                        spin(30, true);
+                    }
+                } else {
+                    const Value half = native_arith('/', shake, Value{2.0});
+                    offsetx = native_add(offsetx, native_arith('-', native_random(shake, self, other), half));
+                    const Value shake2 = get(s_shake, "shake");
+                    offsety = native_add(offsety, native_arith('-', native_random(shake2, self, other),
+                                                               native_arith('/', shake2, Value{2.0})));
+                }
+                const Value &scale = get_display_scale();
+                const Value finalx = native_arith(
+                    '/', native_round(native_arith('*', native_add(letterx, offsetx), scale), self, other), scale);
+                const Value finaly = native_arith(
+                    '/', native_round(native_arith('*', native_add(get(s_myy, "myy"), offsety), scale), self, other),
+                    scale);
+                native_call(nf_draw_text_transformed, "draw_text_transformed",
+                            {finalx, finaly, myletter, native_arith('*', get(s_htextscale, "htextscale"), halfscale),
+                             native_arith('*', get(s_vtextscale, "vtextscale"), halfscale), angle},
+                            self, other);
+                letterx = native_add(letterx, get(s_spacing, "spacing"));
+                if (is_en()) {
+                    const Value font = get(s_myfont, "myfont");
+                    if (native_compare(font, Value{std::int32_t{8}}, 3)) {
+                        static constexpr std::pair<std::string_view, std::int32_t> nudges[] = {
+                            {"w", 2}, {"m", 2}, {"i", -2}, {"l", -2}, {"s", -1}, {"j", -1}};
+                        for (const auto &[letter, amount] : nudges)
+                            if (native_is(myletter, letter))
+                                letterx = amount > 0 ? native_add(letterx, Value{amount})
+                                                     : native_arith('-', letterx, Value{-amount});
+                    } else if (native_compare(font, Value{std::int32_t{9}}, 3)) {
+                        static constexpr std::pair<std::string_view, std::int32_t> nudges[] = {
+                            {"D", 1},  {"Q", 3}, {"M", 1},  {"L", -1}, {"K", -1}, {"C", 1},  {".", -3},
+                            {"!", -3}, {"", 0},  {"I", -6}, {"T", -1}, {"P", -2}, {"R", -2}, {"A", 1},
+                            {"H", 1},  {"B", 1}, {"G", 1},  {"F", -1}, {"?", -3}, {"'", -6}, {"J", -1}};
+                        for (const auto &[letter, amount] : nudges) {
+                            if (letter.empty()) {
+                                if (native_is(myletter, "O") || native_is(myletter, "W"))
+                                    letterx = native_add(letterx, Value{std::int32_t{2}});
+                            } else if (native_is(myletter, letter)) {
+                                letterx = amount > 0 ? native_add(letterx, Value{amount})
+                                                     : native_arith('-', letterx, Value{-amount});
+                            }
+                        }
+                    }
+                }
+                if (!value_truthy(get(s_vtext, "vtext"))) {
+                    if (value_truthy(halfsize)) {
+                        const Value myx = get(s_myx, "myx");
+                        set(s_myx, "myx",
+                            native_round(native_add(myx, native_arith('/', native_arith('-', letterx, get(s_myx, "myx")),
+                                                                      Value{2.0})),
+                                         self, other));
+                    } else {
+                        set(s_myx, "myx", letterx);
+                    }
+                }
+            }
+            n = native_add(n, one);
+        }
+        return true;
+    }
     Value execute(int code,
                   InstancePtr self,
                   std::span<const Value> arguments,
@@ -4762,6 +5295,12 @@ struct GameSession::Impl {
         if (code < 0)
             return std::monostate{};
         current_code = code;
+        if (code == native_writer_code || native_writer_code == -2) {
+            if (native_writer_code == -2)
+                detect_native_writer();
+            if (code == native_writer_code && self && !struct_self && native_writer_draw(self, other))
+                return std::monostate{};
+        }
 #if REGML_WII
         if (frame == 0 && depth < 4)
             report_wii_memory(package.code_name(static_cast<std::size_t>(code)));
