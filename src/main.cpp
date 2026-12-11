@@ -513,6 +513,7 @@ int command(int argc, char **argv) {
         }
         if (textures)
             regml::pack_dsi(package_path, out_dir, scale, max_dim);
+        regml::pack_dsi_fonts(package_path, out_dir);
         if (sounds)
             regml::pack_dsi_audio(package_path, out_dir, audio_rate);
         return 0;

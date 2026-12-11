@@ -48,4 +48,8 @@ void pack_dsi_audio(const std::filesystem::path &package_path,
                     const std::filesystem::path &out_dir,
                     std::uint32_t max_rate = 22050);
 
+// Writes regml-dsi.fontpack: every font glyph at its original size as 4-bit coverage (see
+// dsi_fontpack.hpp), for the DSi's lower-screen dialogue. Returns the number of glyphs.
+std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const std::filesystem::path &out_dir);
+
 } // namespace regml

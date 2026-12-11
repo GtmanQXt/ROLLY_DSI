@@ -30,6 +30,7 @@
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
 #include "platform/dsi/fast_stack.hpp"
+#include "platform/dsi/subtext.hpp"
 #include <nds.h>
 #if REGML_BLOCKSDS
 namespace regml {
@@ -5329,10 +5330,25 @@ struct GameSession::Impl {
                 const Value finaly = native_arith(
                     '/', native_round(native_arith('*', native_add(get(s_myy, "myy"), offsety), scale), self, other),
                     scale);
+                const Value letter_sx = native_arith('*', get(s_htextscale, "htextscale"), halfscale);
+                const Value letter_sy = native_arith('*', get(s_vtextscale, "vtextscale"), halfscale);
                 native_call(nf_draw_text_transformed, "draw_text_transformed",
-                            {finalx, finaly, myletter, native_arith('*', get(s_htextscale, "htextscale"), halfscale),
-                             native_arith('*', get(s_vtextscale, "vtextscale"), halfscale), angle},
-                            self, other);
+                            {finalx, finaly, myletter, letter_sx, letter_sy, angle}, self, other);
+#if REGML_BLOCKSDS
+                {
+                    const auto letter = value_string_view(myletter);
+                    const Value font = get(s_myfont, "myfont");
+                    const Value color = get(s_mycolor, "mycolor");
+                    const auto font_id = native_builtin_number(font);
+                    const auto color_id = native_builtin_number(color);
+                    if (letter.size() == 1 && font_id && color_id)
+                        dsi_subtext_letter(self.get(), number(get(s_writingx, "writingx")),
+                                           number(get(s_writingy, "writingy")), number(get(s_vspacing, "vspacing")),
+                                           static_cast<int>(*font_id), static_cast<unsigned char>(letter[0]),
+                                           number(finalx), number(finaly), static_cast<int>(*color_id),
+                                           number(letter_sx), number(letter_sy), number(angle));
+                }
+#endif
                 letterx = native_add(letterx, get(s_spacing, "spacing"));
                 if (is_en()) {
                     const Value font = get(s_myfont, "myfont");

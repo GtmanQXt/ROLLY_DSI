@@ -14,6 +14,7 @@
 #elif REGML_DSI
 #include "platform/dsi/gpu.hpp"
 #include "platform/dsi/renderer.hpp"
+#include "platform/dsi/subtext.hpp"
 #include <nds.h>
 #endif
 #if REGML_GLMODERN
@@ -1192,6 +1193,9 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
             } while (!video_window->poll_error_dismiss());
         }
 #elif REGML_DSI
+#if REGML_BLOCKSDS
+        dsi_subtext_release_console();
+#endif
         std::printf("\n[%.*s]\n%.*s\nPress any button...\n",
                     static_cast<int>(title.size()), title.data(),
                     static_cast<int>(report.size()), report.data());
@@ -1363,6 +1367,9 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
 #endif
         AudioDevice audio(session, options.speed_multiplier);
         trace_stage("audio.end", &session);
+#if REGML_BLOCKSDS
+        dsi_subtext_init(package.parent_path());
+#endif
 #if REGML_DSI
         std::printf("Stage: main loop\n");
         std::fflush(stdout);
@@ -1402,9 +1409,15 @@ PlayReport play_game(const std::filesystem::path &package, const PlayOptions &op
 #if REGML_DSI
                 const std::uint16_t dsi_t0 = TIMER0_DATA;
 #endif
+#if REGML_BLOCKSDS
+                dsi_subtext_frame_begin();
+#endif
                 window.tick_game(session, replay.empty() ? nullptr : &replay_keys,
                                  replay.empty() ? nullptr : &replay_pressed);
                 audio.pump();
+#if REGML_BLOCKSDS
+                dsi_subtext_present();
+#endif
 #if REGML_DSI
                 const std::uint16_t dsi_t1 = TIMER0_DATA;
 #endif

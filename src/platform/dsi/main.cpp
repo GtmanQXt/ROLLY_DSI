@@ -1,6 +1,7 @@
 #include "lookup.hpp"
 #include "platform/dsi/fast_stack.hpp"
 #include "platform/dsi/gpu.hpp"
+#include "platform/dsi/subtext.hpp"
 #include "play.hpp"
 #include <cctype>
 #include <chrono>
@@ -83,6 +84,9 @@ bool mount_twl_sd_fallback() noexcept {
 #endif
 
 void wait_for_key_press() noexcept {
+#if REGML_BLOCKSDS
+    regml::dsi_subtext_release_console();
+#endif
     std::printf("\nPress any button to exit...\n");
     std::fflush(stdout);
     scanKeys();

@@ -1,4 +1,5 @@
 #include "pack_dsi.hpp"
+#include "dsi_fontpack.hpp"
 #include "binary_view.hpp"
 #include "error.hpp"
 #include "package.hpp"
@@ -14,6 +15,7 @@
 #include <png.h>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #if REGML_HAS_BZIP2
@@ -705,6 +707,251 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
               << out_path.string() << '\n';
 
     return DsiPackSummary{page_count, orig_rgba_bytes, packed_rgb5a1_bytes, out_path};
+}
+
+std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const std::filesystem::path &out_dir) {
+    const auto package = Package::load(package_path);
+    const auto *tx = package.find_chunk("TXTR");
+    const auto *fo = package.find_chunk("FONT");
+    const auto *tp = package.find_chunk("TPAG");
+    if (!tx || !fo || !tp || fo->size < 4)
+        return 0;
+    const auto pages = parse_txtr_pages(package, *tx);
+    const auto fo_bytes = package.read_bytes(fo->data_offset, fo->size);
+    const BinaryView fov(fo_bytes, fo->data_offset);
+    const auto fo_end = fo->data_offset + fo->size;
+    const auto in_fo = [&](std::size_t at, std::size_t bytes) {
+        return at >= fo->data_offset && at <= fo_end && fo_end - at >= bytes;
+    };
+    const auto font_count = fov.u32(0);
+    if (font_count > 4096 || font_count > (fo->size - 4) / 4)
+        return 0;
+    const bool bytecode17 = package.general_info() && package.general_info()->bytecode_version == 17;
+
+    struct Glyph {
+        std::uint8_t ch = 0, w = 0, h = 0;
+        std::int16_t shift = 0, offset = 0;
+        std::vector<std::uint8_t> bits;
+    };
+    std::vector<std::vector<Glyph>> fonts(font_count);
+    std::unordered_map<std::size_t, DecodedRgba> decoded;
+    std::uint32_t glyph_total = 0;
+    for (std::uint32_t i = 0; i < font_count; ++i) {
+        const std::size_t rec = fov.u32(4 + static_cast<std::size_t>(i) * 4);
+        if (!in_fo(rec, 44))
+            continue;
+        const std::size_t tpag_at = fov.u32(rec - fo->data_offset + 28);
+        if (tpag_at < tp->data_offset || tpag_at + 22 > tp->data_offset + tp->size)
+            continue;
+        const auto tpb = package.read_bytes(tpag_at, 22);
+        const BinaryView tpv(tpb, tpag_at);
+        const auto page = tpv.i16(20);
+        if (page < 0 || static_cast<std::size_t>(page) >= pages.size())
+            continue;
+        const std::uint32_t atlas_x = tpv.u16(0), atlas_y = tpv.u16(2);
+        // The glyph list: right after the fixed fields (40 bytes; GMS2 adds some, so probe).
+        std::size_t best = 0, best_count = 0;
+        static constexpr std::array<std::size_t, 4> offsets17{44, 48, 52, 56};
+        static constexpr std::array<std::size_t, 1> offsets{40};
+        for (const std::size_t off : bytecode17 ? std::span<const std::size_t>(offsets17)
+                                                : std::span<const std::size_t>(offsets)) {
+            const auto at = rec + off;
+            if (!in_fo(at, 4))
+                continue;
+            const std::size_t count = fov.u32(at - fo->data_offset);
+            if (count > 65536 || !in_fo(at + 4, count * 4))
+                continue;
+            bool ok = true;
+            for (std::size_t g = 0; g < count && ok; ++g)
+                ok = in_fo(fov.u32(at + 4 + g * 4 - fo->data_offset), 16);
+            if (ok && count > best_count) {
+                best = at;
+                best_count = count;
+            }
+        }
+        if (!best_count)
+            continue;
+        auto found = decoded.find(static_cast<std::size_t>(page));
+        if (found == decoded.end())
+            found = decoded.emplace(static_cast<std::size_t>(page),
+                                    decode_page_rgba(package, *tx, pages[static_cast<std::size_t>(page)])).first;
+        const auto &img = found->second;
+        for (std::size_t g = 0; g < best_count; ++g) {
+            const std::size_t at = fov.u32(best + 4 + g * 4 - fo->data_offset) - fo->data_offset;
+            const auto ch = fov.u16(at);
+            const std::uint32_t gx = atlas_x + fov.u16(at + 2), gy = atlas_y + fov.u16(at + 4);
+            const std::uint32_t gw = fov.u16(at + 6), gh = fov.u16(at + 8);
+            if (ch > 255 || gw > 255 || gh > 255 || gx + gw > img.width || gy + gh > img.height)
+                continue;
+            Glyph glyph;
+            glyph.ch = static_cast<std::uint8_t>(ch);
+            glyph.w = static_cast<std::uint8_t>(gw);
+            glyph.h = static_cast<std::uint8_t>(gh);
+            glyph.shift = fov.i16(at + 10);
+            glyph.offset = fov.i16(at + 12);
+            const std::uint32_t row_bytes = (gw + 1) / 2;
+            glyph.bits.assign(static_cast<std::size_t>(row_bytes) * gh, 0);
+            for (std::uint32_t y = 0; y < gh; ++y)
+                for (std::uint32_t x = 0; x < gw; ++x) {
+                    const auto *px = img.rgba.data() + (static_cast<std::size_t>(gy + y) * img.width + gx + x) * 4;
+                    // Fonts are white with coverage in alpha; weigh by brightness in case one is not.
+                    const unsigned bright = std::max({px[0], px[1], px[2]});
+                    const unsigned level = (px[3] * bright * 15U + 255U * 255U / 2U) / (255U * 255U);
+                    glyph.bits[y * row_bytes + x / 2] |= static_cast<std::uint8_t>(level << ((x & 1) * 4));
+                }
+            fonts[i].push_back(std::move(glyph));
+            ++glyph_total;
+        }
+    }
+
+    std::vector<std::uint8_t> out(dsi_fontpack_magic.begin(), dsi_fontpack_magic.end());
+    append_le32(out, font_count);
+    append_le32(out, 0); // face table, filled in below
+    const std::size_t table_at = out.size();
+    out.resize(out.size() + static_cast<std::size_t>(font_count) * 4, 0);
+    const auto put32 = [&](std::size_t at, std::uint32_t v) {
+        for (int b = 0; b < 4; ++b)
+            out[at + b] = static_cast<std::uint8_t>(v >> (8 * b));
+    };
+    for (std::uint32_t i = 0; i < font_count; ++i) {
+        const auto &glyphs = fonts[i];
+        if (glyphs.empty())
+            continue;
+        put32(table_at + i * 4, static_cast<std::uint32_t>(out.size()));
+        append_le16(out, static_cast<std::uint16_t>(glyphs.size()));
+        append_le16(out, 0);
+        const std::size_t entries_at = out.size();
+        out.resize(out.size() + glyphs.size() * dsi_fontpack_glyph_bytes, 0);
+        for (std::size_t g = 0; g < glyphs.size(); ++g) {
+            const auto &glyph = glyphs[g];
+            const auto e = entries_at + g * dsi_fontpack_glyph_bytes;
+            out[e + 0] = glyph.ch;
+            out[e + 1] = glyph.w;
+            out[e + 2] = glyph.h;
+            out[e + 4] = static_cast<std::uint8_t>(glyph.shift);
+            out[e + 5] = static_cast<std::uint8_t>(static_cast<std::uint16_t>(glyph.shift) >> 8);
+            out[e + 6] = static_cast<std::uint8_t>(glyph.offset);
+            out[e + 7] = static_cast<std::uint8_t>(static_cast<std::uint16_t>(glyph.offset) >> 8);
+            put32(e + 8, static_cast<std::uint32_t>(out.size()));
+            out.insert(out.end(), glyph.bits.begin(), glyph.bits.end());
+        }
+    }
+    // Dialogue portraits: every sprite named spr_face*, at full size.
+    std::uint32_t face_count = 0, face_frames = 0;
+    if (const auto *sp = package.find_chunk("SPRT"); sp && sp->size >= 4) {
+        const auto sp_bytes = package.read_bytes(sp->data_offset, sp->size);
+        const BinaryView spv(sp_bytes, sp->data_offset);
+        const auto sp_end = sp->data_offset + sp->size;
+        const auto in_sp = [&](std::size_t at, std::size_t bytes) {
+            return at >= sp->data_offset && at <= sp_end && sp_end - at >= bytes;
+        };
+        const auto sprite_count = spv.u32(0);
+        struct Face {
+            std::uint32_t sprite;
+            std::int32_t ox, oy;
+            std::vector<std::size_t> tpags;
+        };
+        std::vector<Face> faces;
+        for (std::uint32_t i = 0; i < sprite_count && in_sp(sp->data_offset + 4 + i * 4, 4); ++i) {
+            const std::size_t rec = spv.u32(4 + i * 4);
+            if (!in_sp(rec, 68))
+                continue;
+            const auto name_at = spv.u32(rec - sp->data_offset);
+            if (name_at == 0 || name_at >= package.size())
+                continue;
+            const auto name_bytes = package.read_bytes(name_at, std::min<std::size_t>(8, package.size() - name_at));
+            if (std::string_view(reinterpret_cast<const char *>(name_bytes.data()), name_bytes.size()) != "spr_face")
+                continue;
+            std::size_t list_at = rec + 56;
+            if (spv.u32(rec - sp->data_offset + 56) == 0xFFFFFFFFu) {
+                const auto version = spv.u32(rec - sp->data_offset + 60);
+                if (!bytecode17 || spv.u32(rec - sp->data_offset + 64) != 0 || version == 0)
+                    continue;
+                list_at = rec + 76 + (version >= 2 ? 4 : 0) + (version >= 3 ? 4 : 0);
+            }
+            if (!in_sp(list_at, 4))
+                continue;
+            const auto frames = spv.u32(list_at - sp->data_offset);
+            if (frames == 0 || frames > 256 || !in_sp(list_at + 4, frames * 4))
+                continue;
+            Face face{i, spv.i32(rec - sp->data_offset + 48), spv.i32(rec - sp->data_offset + 52), {}};
+            for (std::uint32_t f = 0; f < frames; ++f)
+                face.tpags.push_back(spv.u32(list_at - sp->data_offset + 4 + f * 4));
+            faces.push_back(std::move(face));
+        }
+        if (!faces.empty()) {
+            put32(12, static_cast<std::uint32_t>(out.size()));
+            append_le32(out, static_cast<std::uint32_t>(faces.size()));
+            const std::size_t entries_at = out.size();
+            out.resize(out.size() + faces.size() * dsi_fontpack_face_bytes, 0);
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const auto &face = faces[k];
+                const auto e = entries_at + k * dsi_fontpack_face_bytes;
+                put32(e, face.sprite);
+                out[e + 4] = static_cast<std::uint8_t>(face.ox);
+                out[e + 5] = static_cast<std::uint8_t>(static_cast<std::uint32_t>(face.ox) >> 8);
+                out[e + 6] = static_cast<std::uint8_t>(face.oy);
+                out[e + 7] = static_cast<std::uint8_t>(static_cast<std::uint32_t>(face.oy) >> 8);
+                out[e + 8] = static_cast<std::uint8_t>(face.tpags.size());
+                out[e + 9] = static_cast<std::uint8_t>(face.tpags.size() >> 8);
+                put32(e + 12, static_cast<std::uint32_t>(out.size()));
+                const std::size_t frames_at = out.size();
+                out.resize(out.size() + face.tpags.size() * dsi_fontpack_frame_bytes, 0);
+                for (std::size_t f = 0; f < face.tpags.size(); ++f) {
+                    const auto fe = frames_at + f * dsi_fontpack_frame_bytes;
+                    const auto tpag_at = face.tpags[f];
+                    if (tpag_at < tp->data_offset || tpag_at + 22 > tp->data_offset + tp->size)
+                        continue;
+                    const auto tpb = package.read_bytes(tpag_at, 22);
+                    const BinaryView tpv(tpb, tpag_at);
+                    const auto page = tpv.i16(20);
+                    if (page < 0 || static_cast<std::size_t>(page) >= pages.size())
+                        continue;
+                    auto found = decoded.find(static_cast<std::size_t>(page));
+                    if (found == decoded.end())
+                        found = decoded.emplace(static_cast<std::size_t>(page),
+                                                decode_page_rgba(package, *tx, pages[static_cast<std::size_t>(page)]))
+                                    .first;
+                    const auto &img = found->second;
+                    const std::uint32_t sx = tpv.u16(0), sy = tpv.u16(2), w = tpv.u16(4), h = tpv.u16(6);
+                    if (sx + w > img.width || sy + h > img.height || w > 512 || h > 512)
+                        continue;
+                    out[fe + 0] = static_cast<std::uint8_t>(tpv.u16(8));
+                    out[fe + 1] = static_cast<std::uint8_t>(tpv.u16(8) >> 8);
+                    out[fe + 2] = static_cast<std::uint8_t>(tpv.u16(10));
+                    out[fe + 3] = static_cast<std::uint8_t>(tpv.u16(10) >> 8);
+                    out[fe + 4] = static_cast<std::uint8_t>(w);
+                    out[fe + 5] = static_cast<std::uint8_t>(w >> 8);
+                    out[fe + 6] = static_cast<std::uint8_t>(h);
+                    out[fe + 7] = static_cast<std::uint8_t>(h >> 8);
+                    put32(fe + 8, static_cast<std::uint32_t>(out.size()));
+                    for (std::uint32_t y = 0; y < h; ++y)
+                        for (std::uint32_t x = 0; x < w; ++x) {
+                            const auto *px = img.rgba.data() + (static_cast<std::size_t>(sy + y) * img.width + sx + x) * 4;
+                            const std::uint16_t c = px[3] < 128 ? 0
+                                                                : static_cast<std::uint16_t>(0x8000 | (px[0] >> 3) |
+                                                                                             ((px[1] >> 3) << 5) |
+                                                                                             ((px[2] >> 3) << 10));
+                            append_le16(out, c);
+                        }
+                    ++face_frames;
+                }
+            }
+            face_count = static_cast<std::uint32_t>(faces.size());
+        }
+    }
+
+    if (!out_dir.empty())
+        std::filesystem::create_directories(out_dir);
+    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "regml-dsi.fontpack";
+    std::ofstream file(out_path, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
+    if (!file)
+        throw Error(ErrorKind::io, "failed writing " + out_path.string());
+    std::cout << "Packed " << glyph_total << " glyph(s) of " << font_count << " font(s) and " << face_frames
+              << " portrait frame(s) of " << face_count << " sprite(s), "
+              << (out.size() + 1023) / 1024 << " KiB -> " << out_path.string() << '\n';
+    return glyph_total;
 }
 
 } // namespace regml
