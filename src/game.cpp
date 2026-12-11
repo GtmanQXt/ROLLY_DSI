@@ -3871,6 +3871,78 @@ struct GameSession::Impl {
                          [](const Tile &a, const Tile &b) { return a.depth > b.depth; });
         room.payload_loaded = true;
     }
+#if REGML_DSI && REGML_BLOCKSDS
+    // Undertale's vaporize effect gives every pixel column of the dying sprite a
+    // dust instance (obj_blkpxlgrav, which spawns an obj_whtpxlgrav). Attacking
+    // the Dummy creates ~600 of them in one frame, ~2.4 KB each, and ran the DSi
+    // out of RAM. With little free heap the dust is thinned (every other column),
+    // then dropped; the creator gets noone, which the scripts already tolerate.
+    int dsi_dust_objects[2] = {-2, -2};
+    std::size_t dsi_dust_frame = static_cast<std::size_t>(-1);
+    std::uint32_t dsi_dust_free = 0;
+    unsigned dsi_dust_parity = 0;
+    bool dsi_skip_dust(int object) {
+        if (dsi_dust_objects[0] == -2) {
+            dsi_dust_objects[0] = dsi_dust_objects[1] = -1;
+            for (std::size_t i = 0; i < objects.size(); ++i) {
+                if (objects[i].name == "obj_blkpxlgrav")
+                    dsi_dust_objects[0] = static_cast<int>(i);
+                else if (objects[i].name == "obj_whtpxlgrav")
+                    dsi_dust_objects[1] = static_cast<int>(i);
+            }
+        }
+        if (object < 0 || (object != dsi_dust_objects[0] && object != dsi_dust_objects[1]))
+            return false;
+        if (dsi_dust_frame != frame) { // mallinfo is slow: sample once a frame
+            dsi_dust_frame = frame;
+            dsi_dust_free = dsi_free_heap_bytes();
+        }
+        constexpr std::uint32_t floor_bytes = 768u * 1024u, thin_bytes = 1536u * 1024u,
+                                instance_bytes = 2560u;
+        if (dsi_dust_free < floor_bytes)
+            return true;
+        if (object == dsi_dust_objects[0] && dsi_dust_free < thin_bytes && (++dsi_dust_parity & 1u))
+            return true;
+        dsi_dust_free -= instance_bytes;
+        return false;
+    }
+#define REGML_DSI_SKIP_DUST(object) if (dsi_skip_dust(object)) return std::int32_t{-4};
+#else
+#define REGML_DSI_SKIP_DUST(object)
+#endif
+#if REGML_DSI
+    // Running out of RAM mid-frame used to end the game with an error screen.
+    // On the DSi the caches are already dropped by then, so finish the frame
+    // as if it was drawn and carry on; only a burst (4 within 300 frames)
+    // still stops, since then memory is not coming back.
+    std::size_t dsi_oom_window = 0;
+    unsigned dsi_oom_count = 0;
+    bool dsi_recover_from_oom(const char *stage) {
+        if (dsi_oom_count == 0 || frame >= dsi_oom_window + 300) {
+            dsi_oom_window = frame;
+            dsi_oom_count = 0;
+        }
+        if (++dsi_oom_count > 3)
+            return false;
+        std::printf("Sin RAM en %s: frame %lu saltado\n", stage, static_cast<unsigned long>(frame));
+        gui_draw_active = false;
+        surface_target_stack.clear();
+        surface_target = 0;
+        assets.view(0, 0, 1, 1, 0, 0);
+        std::erase_if(instances, [&](const auto &i) {
+            if (!i->alive) {
+                unregister_instance_store(i);
+                return true;
+            }
+            return false;
+        });
+        object_instance_index_dirty = true;
+        spatial_grid_built = false;
+        ++frame;
+        engine["current_time"] = static_cast<double>(frame) * 1000.0 / value_number(engine["room_speed"]);
+        return true;
+    }
+#endif
     InstancePtr make(const Placement &p) {
         static constexpr std::array<std::string_view, 12> alarm_variables = {
             "alarm[0]", "alarm[1]", "alarm[2]", "alarm[3]", "alarm[4]",  "alarm[5]",
@@ -15095,6 +15167,7 @@ struct GameSession::Impl {
                 p.x = n(0);
                 p.y = n(1);
                 p.object = static_cast<int>(n(2));
+                REGML_DSI_SKIP_DUST(p.object)
                 p.id = next_id++;
                 const auto i = make(p);
                 event(i, 14, 0);
@@ -15118,6 +15191,7 @@ struct GameSession::Impl {
                 if (!find_layer(p.layer))
                     throw Error(ErrorKind::vm, "instance_create_layer received an invalid layer");
                 p.object = number(args[3]);
+                REGML_DSI_SKIP_DUST(p.object)
                 p.id = next_id++;
                 const auto i = make(p);
                 if (args.size() > 4) {
@@ -15140,6 +15214,7 @@ struct GameSession::Impl {
                 p.y = n(1);
                 const auto depth = n(2);
                 p.object = static_cast<int>(n(3));
+                REGML_DSI_SKIP_DUST(p.object)
                 p.id = next_id++;
                 const auto i = make(p);
                 i->vars["depth"] = depth;
@@ -15364,6 +15439,7 @@ struct GameSession::Impl {
                     p.x += value_number(self->vars.at("x"));
                     p.y += value_number(self->vars.at("y"));
                 }
+                REGML_DSI_SKIP_DUST(p.object)
                 p.id = next_id++;
                 auto instance = make(p);
                 event(instance, 14, 0);
@@ -17395,8 +17471,21 @@ struct GameSession::Impl {
             report_wii_memory(allocation_stage);
 #endif
 #endif
+#if REGML_DSI
+            if (dsi_recover_from_oom(allocation_stage))
+                return;
+#endif
             throw Error(ErrorKind::io, "out of memory during " + std::string(allocation_stage));
         } catch (const std::exception &error) {
+#if REGML_DSI
+            // A script that ran out of RAM reports "out of memory in <code>".
+            if (std::string_view(error.what()).starts_with("out of memory")) {
+                linked.release_programs({}, true);
+                assets.release_memory();
+                if (dsi_recover_from_oom(allocation_stage))
+                    return;
+            }
+#endif
             throw Error(ErrorKind::vm,
                         "host error during " + std::string(allocation_stage) + ": " + error.what());
         }
