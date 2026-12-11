@@ -54,6 +54,13 @@ std::int64_t elapsed_ns() noexcept {
 
 } // namespace
 
+namespace regml {
+// Ticks of 1024 bus cycles (~30.5 us) since the first call; the sound code counts samples with it.
+std::uint64_t dsi_timer_ticks() noexcept {
+    return elapsed_ticks();
+}
+} // namespace regml
+
 namespace std::chrono {
 inline namespace _V2 {
 

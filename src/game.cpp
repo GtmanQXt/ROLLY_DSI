@@ -17288,6 +17288,14 @@ std::string_view GameSession::vm_code_name() const {
 std::size_t GameSession::vm_address() const {
     return impl_->current_vm_address;
 }
+#if REGML_DSI
+GameAudio &GameSession::dsi_audio() noexcept {
+    return impl_->audio;
+}
+double GameSession::dsi_audio_master_gain() const noexcept {
+    return impl_->audio_master_gain.load(std::memory_order_relaxed);
+}
+#endif
 void GameSession::mix_audio(std::span<float> output, double playback_rate) noexcept {
     std::lock_guard lock(audio_mutex_);
     if (!impl_)

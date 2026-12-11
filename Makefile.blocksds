@@ -19,7 +19,7 @@ OPT        ?= -O2 -g
 CXX := $(ARM_NONE_EABI_PATH)arm-none-eabi-g++
 
 SRCS := src/platform/dsi/main.cpp \
-        $(filter-out %/main.cpp src/pack_dsi.cpp, \
+        $(filter-out %/main.cpp src/pack_dsi.cpp src/pack_dsi_audio.cpp, \
           $(wildcard src/*.cpp src/platform/sdl/*.cpp src/platform/wii/*.cpp src/platform/dsi/*.cpp) \
           $(wildcard src/rendersoftware/*.cpp src/video/*.cpp src/glmodern/*.cpp src/audio/sdl/*.cpp) \
           src/audio/dsi/output.cpp)

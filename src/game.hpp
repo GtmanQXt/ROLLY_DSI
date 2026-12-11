@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 namespace regml {
+class GameAudio;
 class GameSession {
   public:
     struct TickProfile {
@@ -76,6 +77,11 @@ class GameSession {
     std::string_view vm_code_name() const;
     std::size_t vm_address() const;
     void mix_audio(std::span<float> output, double playback_rate = 1.0) noexcept;
+#if REGML_DSI
+    // The DSi drives its sound channels from the game's voices (src/audio/dsi/output.cpp).
+    GameAudio &dsi_audio() noexcept;
+    double dsi_audio_master_gain() const noexcept;
+#endif
     double speed() const;
     std::vector<InstanceState> instance_states() const;
 
