@@ -44,6 +44,7 @@ std::uint32_t dsi_free_heap_bytes();
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -143,7 +144,61 @@ template <class Factory> auto load_stage(std::string_view name, Factory factory)
         throw Error(ErrorKind::io, "out of memory while loading " + std::string(name));
     }
 }
+// Truncates a double to int32 without soft-float library calls when its
+// magnitude is below 2^31; returns false for anything the slow path must check.
+inline bool fast_double_to_int32(double d, int &out) {
+    std::uint64_t bits;
+    std::memcpy(&bits, &d, sizeof bits);
+    const int exponent = static_cast<int>((bits >> 52) & 0x7ffu) - 1023;
+    if (exponent < 0) { // |d| < 1, zero or subnormal (NaN/inf have exponent 1024)
+        out = 0;
+        return true;
+    }
+    if (exponent > 30)
+        return false;
+    const std::uint64_t mantissa = (bits & ((std::uint64_t{1} << 52) - 1)) | (std::uint64_t{1} << 52);
+    const auto magnitude = static_cast<std::int32_t>(mantissa >> (52 - exponent));
+    out = (bits >> 63) ? -magnitude : magnitude;
+    return true;
+}
+// GameMaker direction in degrees: fmod(atan2(y, x) * 180 / pi + 360, 360).
+// When either component is zero atan2 only depends on the signs, so those
+// results come from a table filled with the same formula (bit-identical).
+double gml_direction_formula(double y, double x) {
+    return std::fmod(std::atan2(y, x) * 180 / 3.141592653589793 + 360, 360);
+}
+double gml_direction(double y, double x) {
+    const bool y_zero = y == 0, x_zero = x == 0;
+    if (!y_zero && !x_zero)
+        return gml_direction_formula(y, x);
+    static const auto table = [] {
+        std::array<double, 16> values{};
+        for (unsigned key = 0; key < 16; ++key) {
+            const double sy = (key & 1) ? -1.0 : 1.0, sx = (key & 2) ? -1.0 : 1.0;
+            values[key] = gml_direction_formula((key & 4) ? sy * 0.0 : sy, (key & 8) ? sx * 0.0 : sx);
+        }
+        return values;
+    }();
+    const unsigned key = (std::signbit(y) ? 1u : 0u) | (std::signbit(x) ? 2u : 0u) | (y_zero ? 4u : 0u) |
+                         (x_zero ? 8u : 0u);
+    return table[key];
+}
+// hypot is exact on an axis: hypot(a, +-0) == |a|.
+double gml_length(double x, double y) {
+    if (y == 0)
+        return std::fabs(x);
+    if (x == 0)
+        return std::fabs(y);
+    return std::hypot(x, y);
+}
 int number(const Value &v) {
+    if (const auto *integer = std::get_if<std::int32_t>(&v))
+        return *integer;
+    if (const auto *real = std::get_if<double>(&v)) {
+        int result;
+        if (fast_double_to_int32(*real, result))
+            return result;
+    }
     const auto n = value_number(v);
     if (!std::isfinite(n) || n < INT32_MIN || n > INT32_MAX)
         throw Error(ErrorKind::vm,
@@ -152,6 +207,8 @@ int number(const Value &v) {
     return static_cast<int>(n);
 }
 std::uint32_t uint32_number(const Value &v) {
+    if (const auto *integer = std::get_if<std::int32_t>(&v))
+        return static_cast<std::uint32_t>(*integer);
     const auto n = value_number(v);
     if (!std::isfinite(n))
         throw Error(ErrorKind::vm,
@@ -165,6 +222,13 @@ std::uint32_t uint32_number(const Value &v) {
                     std::to_string(INT32_MIN) + " through " + std::to_string(UINT32_MAX) + ")");
 }
 int scope_number(const Value &v) {
+    if (const auto *integer = std::get_if<std::int32_t>(&v))
+        return *integer;
+    if (const auto *real = std::get_if<double>(&v)) {
+        int result;
+        if (fast_double_to_int32(*real, result))
+            return result;
+    }
     const auto n = value_number(v);
     if (!std::isfinite(n) || n < INT32_MIN || n > INT32_MAX)
         return -4;
@@ -4095,11 +4159,13 @@ struct GameSession::Impl {
         if (collision_pass_active)
             ++collision_geometry_generation;
     }
-    // Entries are produced in instance order, so a stable counting sort on the
-    // cell gives the same (cell, instance) order as a full comparison sort,
-    // without 64-bit compares (std::sort here was 4% of a frame on the DSi).
+    // Entries are produced in instance order, so a stable sort on the cell gives the same
+    // (cell, instance) order as a full comparison sort. The cells are packed into a dense
+    // 16-bit key and sorted with two 256-bucket radix passes: the old counting sort over the
+    // whole cell range cleared and scanned up to 64K counters per frame (about a fifth of an
+    // overworld frame on the DSi), and std::sort with 64-bit compares was slower still.
     std::vector<CollisionGridEntry> collision_sort_scratch;
-    std::vector<std::uint32_t> collision_sort_counts;
+    std::vector<std::uint16_t> collision_sort_keys, collision_sort_keys_scratch;
     void sort_collision_grid_entries() {
         auto &entries = collision_grid_entries;
         const auto comparison_sort = [&] {
@@ -4107,8 +4173,18 @@ struct GameSession::Impl {
                 return left.cell != right.cell ? left.cell < right.cell : left.instance_index < right.instance_index;
             });
         };
-        if (entries.size() < 32) {
-            comparison_sort();
+        const std::size_t count = entries.size();
+        if (count < 2)
+            return;
+        if (count < 24) {
+            // Stable insertion sort on the cell keeps the instance order of equal cells.
+            for (std::size_t i = 1; i < count; ++i) {
+                const auto entry = entries[i];
+                std::size_t j = i;
+                for (; j > 0 && entries[j - 1].cell > entry.cell; --j)
+                    entries[j] = entries[j - 1];
+                entries[j] = entry;
+            }
             return;
         }
         const auto cell_x = [](std::uint64_t cell) { return static_cast<std::int32_t>(cell >> 32); };
@@ -4128,18 +4204,29 @@ struct GameSession::Impl {
             comparison_sort();
             return;
         }
-        const auto key = [&](std::uint64_t cell) {
-            return static_cast<std::size_t>((cell_x(cell) - min_x) * height + (cell_y(cell) - min_y));
-        };
-        collision_sort_counts.assign(static_cast<std::size_t>(width * height) + 1, 0);
-        for (const auto &entry : entries)
-            ++collision_sort_counts[key(entry.cell) + 1];
-        for (std::size_t i = 1; i < collision_sort_counts.size(); ++i)
-            collision_sort_counts[i] += collision_sort_counts[i - 1];
-        collision_sort_scratch.resize(entries.size());
-        for (const auto &entry : entries)
-            collision_sort_scratch[collision_sort_counts[key(entry.cell)]++] = entry;
-        entries.swap(collision_sort_scratch);
+        auto &keys = collision_sort_keys;
+        auto &keys_out = collision_sort_keys_scratch;
+        keys.resize(count);
+        keys_out.resize(count);
+        collision_sort_scratch.resize(count);
+        for (std::size_t i = 0; i < count; ++i)
+            keys[i] = static_cast<std::uint16_t>((cell_x(entries[i].cell) - min_x) * height +
+                                                 (cell_y(entries[i].cell) - min_y));
+        const bool two_passes = width * height > 256;
+        for (int shift = 0; shift <= (two_passes ? 8 : 0); shift += 8) {
+            std::array<std::uint32_t, 257> offsets{};
+            for (std::size_t i = 0; i < count; ++i)
+                ++offsets[((keys[i] >> shift) & 0xff) + 1];
+            for (std::size_t i = 1; i < offsets.size(); ++i)
+                offsets[i] += offsets[i - 1];
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto slot = offsets[(keys[i] >> shift) & 0xff]++;
+                collision_sort_scratch[slot] = entries[i];
+                keys_out[slot] = keys[i];
+            }
+            entries.swap(collision_sort_scratch);
+            keys.swap(keys_out);
+        }
     }
     void rebuild_collision_grid() {
         collision_target_instance_count = 0;
@@ -6083,21 +6170,36 @@ struct GameSession::Impl {
                             return store->at(name);
                         }
                         if (array_index >= 0) {
-                            auto base = store->find(symbol.name);
-                            if (base == store->end()) {
-                                if (const auto flat = store->find(name); flat != store->end()) {
-                                    if (writing)
-                                        flat->second = value;
-                                    return writing ? value : flat->second;
+                            // The array lives under the plain symbol name, the same slot the
+                            // scalar cache remembers for this symbol and store.
+                            auto &base_cache = scratch.variable_cache[id % scratch.variable_cache.size()];
+                            Value *base_value = nullptr;
+                            if (!multi_target && base_cache.symbol == id && base_cache.store == store &&
+                                base_cache.value && base_cache.generation == store->serial()) {
+                                base_value = base_cache.value;
+                            } else {
+                                auto base = store->find(symbol.name);
+                                if (base == store->end()) {
+                                    if (const auto flat = store->find(name); flat != store->end()) {
+                                        if (writing)
+                                            flat->second = value;
+                                        return writing ? value : flat->second;
+                                    }
+                                    if (!writing && kind != 0x90)
+                                        return std::monostate{};
+                                    base = store->emplace(symbol.name, ArrayPtr(new ArrayValue)).first;
                                 }
-                                if (!writing && kind != 0x90)
-                                    return std::monostate{};
-                                base = store->emplace(symbol.name, ArrayPtr(new ArrayValue)).first;
+                                base_value = &base->second;
+                                if (!multi_target && symbol.name != "depth" && symbol.name != "layer" &&
+                                    (store != &engine ||
+                                     (symbol.name != "event_type" && symbol.name != "event_number")))
+                                    base_cache = {store, base_value, static_cast<std::uint32_t>(id),
+                                                  cache_stamp(store), static_cast<std::uint32_t>(engine.size())};
                             }
-                            auto *array = std::get_if<ArrayPtr>(&base->second);
+                            auto *array = std::get_if<ArrayPtr>(base_value);
                             if ((writing || kind == 0x90) && (!array || !*array)) {
-                                base->second = ArrayPtr(new ArrayValue);
-                                array = std::get_if<ArrayPtr>(&base->second);
+                                *base_value = ArrayPtr(new ArrayValue);
+                                array = std::get_if<ArrayPtr>(base_value);
                             }
                             if (!array || !*array)
                                 throw Error(ErrorKind::vm,
@@ -6195,10 +6297,10 @@ struct GameSession::Impl {
                                 if (name == "hspeed" || name == "vspeed") {
                                     const double h = value_number(store->at("hspeed")),
                                                  v = value_number(store->at("vspeed"));
-                                    (*store)["speed"] = std::hypot(h, v);
+                                    (*store)["speed"] = gml_length(h, v);
                                     if (h != 0 || v != 0)
                                         (*store)["direction"] =
-                                            std::fmod(std::atan2(-v, h) * 180 / 3.141592653589793 + 360, 360);
+                                            gml_direction(-v, h);
                                 }
                             }
                             return value;
@@ -7678,9 +7780,9 @@ struct GameSession::Impl {
         auto set_velocity = [&](std::string_view component, double value) {
             self->vars[std::string(component)] = value;
             const double h = value_number(self->vars.at("hspeed")), v = value_number(self->vars.at("vspeed"));
-            self->vars["speed"] = std::hypot(h, v);
+            self->vars["speed"] = gml_length(h, v);
             if (h != 0 || v != 0)
-                self->vars["direction"] = std::fmod(std::atan2(-v, h) * 180 / 3.141592653589793 + 360, 360);
+                self->vars["direction"] = gml_direction(-v, h);
         };
         auto current_canvas = [&]() -> Canvas & {
             while (surface_target != 0) {
@@ -13844,10 +13946,10 @@ struct GameSession::Impl {
                 }
                 self->vars["hspeed"] = hspeed;
                 self->vars["vspeed"] = vspeed;
-                self->vars["speed"] = std::hypot(hspeed, vspeed);
+                self->vars["speed"] = gml_length(hspeed, vspeed);
                 if (hspeed != 0 || vspeed != 0)
                     self->vars["direction"] =
-                        std::fmod(std::atan2(-vspeed, hspeed) * 180 / 3.141592653589793 + 360, 360);
+                        gml_direction(-vspeed, hspeed);
                 return std::monostate{};
             }
             jump_5: // gen-jump
@@ -13898,14 +14000,14 @@ struct GameSession::Impl {
                 }
                 const double dx = target_x - value_number(self->vars.at("x"));
                 const double dy = target_y - value_number(self->vars.at("y"));
-                const double length = std::hypot(dx, dy), speed = n(2);
+                const double length = gml_length(dx, dy), speed = n(2);
                 self->vars["speed"] = speed;
                 if (length == 0) {
                     self->vars["hspeed"] = 0.0;
                     self->vars["vspeed"] = 0.0;
                 } else {
                     self->vars["direction"] =
-                        std::fmod(std::atan2(-dy, dx) * 180 / 3.141592653589793 + 360, 360);
+                        gml_direction(-dy, dx);
                     self->vars["hspeed"] = dx * speed / length;
                     self->vars["vspeed"] = dy * speed / length;
                 }
@@ -14286,19 +14388,19 @@ struct GameSession::Impl {
                 }
                 self->vars["hspeed"] = hspeed;
                 self->vars["vspeed"] = vspeed;
-                self->vars["speed"] = std::hypot(hspeed, vspeed);
+                self->vars["speed"] = gml_length(hspeed, vspeed);
                 if (hspeed != 0 || vspeed != 0)
                     self->vars["direction"] =
-                        std::fmod(std::atan2(-vspeed, hspeed) * 180 / 3.141592653589793 + 360, 360);
+                        gml_direction(-vspeed, hspeed);
                 return std::monostate{};
             }
             jump_5: // gen-jump
             if (name == "move_towards_point") {
                 const double dx = n(0) - value_number(self->vars.at("x")),
-                             dy = n(1) - value_number(self->vars.at("y")), length = std::hypot(dx, dy),
+                             dy = n(1) - value_number(self->vars.at("y")), length = gml_length(dx, dy),
                              speed = n(2);
                 self->vars["speed"] = speed;
-                self->vars["direction"] = std::fmod(std::atan2(-dy, dx) * 180 / 3.141592653589793 + 360, 360);
+                self->vars["direction"] = gml_direction(-dy, dx);
                 self->vars["hspeed"] = length != 0 ? dx * speed / length : 0;
                 self->vars["vspeed"] = length != 0 ? dy * speed / length : 0;
                 return 0.0;
@@ -14311,7 +14413,7 @@ struct GameSession::Impl {
             }
             jump_7: // gen-jump
             if (name == "point_distance")
-                return std::hypot(n(2) - n(0), n(3) - n(1));
+                return gml_length(n(2) - n(0), n(3) - n(1));
             jump_8: // gen-jump
             if (name == "point_distance_3d")
                 return std::sqrt((n(3) - n(0)) * (n(3) - n(0)) + (n(4) - n(1)) * (n(4) - n(1)) +
@@ -14324,7 +14426,7 @@ struct GameSession::Impl {
                 return n(0) * n(3) + n(1) * n(4) + n(2) * n(5);
             jump_11: // gen-jump
             if (name == "point_direction")
-                return std::fmod(std::atan2(n(1) - n(3), n(2) - n(0)) * 180 / 3.141592653589793 + 360, 360);
+                return gml_direction(n(1) - n(3), n(2) - n(0));
             jump_12: // gen-jump
             if (name == "lengthdir_x")
                 return n(0) * std::cos(n(1) * 3.141592653589793 / 180);
@@ -15993,7 +16095,7 @@ struct GameSession::Impl {
                     double h = value_number(*cv.hspeed), v = value_number(*cv.vspeed);
                     const double friction = value_number(*cv.friction);
                     if (friction != 0 && (h != 0 || v != 0)) {
-                        const double speed = std::hypot(h, v);
+                        const double speed = gml_length(h, v);
                         const double next = std::max(0.0, speed - friction);
                         h *= next / speed;
                         v *= next / speed;
@@ -16017,10 +16119,10 @@ struct GameSession::Impl {
                     }
                     *cv.hspeed = h;
                     *cv.vspeed = v;
-                    *cv.speed = h == 0 && v == 0 ? 0 : std::hypot(h, v);
+                    *cv.speed = h == 0 && v == 0 ? 0 : gml_length(h, v);
                     if (h != 0 || v != 0)
                         *cv.direction =
-                            std::fmod(std::atan2(-v, h) * 180 / 3.141592653589793 + 360, 360);
+                            gml_direction(-v, h);
                     const int path_id = number(*cv.path_index);
                     if (path_id >= 0) {
                         const auto &path = paths.at(static_cast<std::size_t>(path_id));
@@ -16077,7 +16179,7 @@ struct GameSession::Impl {
                                          dy = (point.y - before.y) * scale + continuation_y;
                             if (dx != 0 || dy != 0)
                                 *cv.direction =
-                                    std::fmod(std::atan2(-dy, dx) * 180 / 3.141592653589793 + 360, 360);
+                                    gml_direction(-dy, dx);
                             i->vars["path_positionprevious"] = position;
                             i->vars["path_position"] = distance / path.length;
                             x_var = value_number(i->vars.at("path_xstart")) + point.x * scale;
@@ -16097,11 +16199,20 @@ struct GameSession::Impl {
                     if (next_x != spatial_x_before || next_y != spatial_y_before)
                         update_spatial_instance(*i);
                     if (objects[static_cast<std::size_t>(i->object)].has_keyboard_events) {
-                        for (std::size_t k = 0; k < 256; ++k) {
-                            if (held[k])
-                                event(i, 5, static_cast<int>(k));
-                            if (pressed[k])
-                                event(i, 9, static_cast<int>(k));
+                        for (std::size_t base = 0; base < 256; base += 8) {
+                            // Skip eight idle keys at once; events can change held/pressed,
+                            // so each key is still read right before it is used.
+                            std::uint64_t held_word, pressed_word;
+                            std::memcpy(&held_word, held.data() + base, sizeof held_word);
+                            std::memcpy(&pressed_word, pressed.data() + base, sizeof pressed_word);
+                            if ((held_word | pressed_word) == 0)
+                                continue;
+                            for (std::size_t k = base; k < base + 8; ++k) {
+                                if (held[k])
+                                    event(i, 5, static_cast<int>(k));
+                                if (pressed[k])
+                                    event(i, 9, static_cast<int>(k));
+                            }
                         }
                     }
                     if (i->alive && objects[static_cast<std::size_t>(i->object)].has_mouse_events)
@@ -16112,7 +16223,10 @@ struct GameSession::Impl {
                          room_height = value_number(engine.at("room_height"));
             allocation_stage = "outside-room checks";
             for (const auto &i : snapshot)
-                if (i->alive) {
+                // Only objects with an Outside Room event need the bounds test; its
+                // outside_room flag is read nowhere else.
+                if (i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
+                    find_event_owner(objects[static_cast<std::size_t>(i->object)], {7, 0}) >= 0) {
                     const auto &cv = i->ensure_cached_vars();
                     const auto b = bounds(*i, value_number(*cv.x), value_number(*cv.y), true);
                     const bool outside =
@@ -16139,14 +16253,26 @@ struct GameSession::Impl {
                 tick_collision_route_generation = 0;
             }
             collision_grid_dirty = true;
+            // With few collision sources, testing every instance in order is cheaper than
+            // building and sorting the spatial grid (which was a fifth of an overworld frame
+            // on the DSi). The grid only filters candidates: process_pair does the exact test
+            // and both paths visit targets in ascending instance order, so results match.
+            std::size_t collision_source_count = 0;
+            for (const auto &i : collision_instances)
+                if (i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
+                    objects[static_cast<std::size_t>(i->object)].has_collision_events)
+                    ++collision_source_count;
+            const bool collision_brute_force = collision_source_count * collision_instances.size() <= 4096;
             for (const auto &i : collision_instances) {
                 if (!i->alive || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
-                if (collision_grid_dirty)
-                    rebuild_collision_grid();
-                if (collision_target_instance_count == 0)
-                    continue;
+                if (!collision_brute_force) {
+                    if (collision_grid_dirty)
+                        rebuild_collision_grid();
+                    if (collision_target_instance_count == 0)
+                        continue;
+                }
                 if (++tick_collision_route_generation == 0) {
                     std::fill(tick_collision_route_stamps.begin(), tick_collision_route_stamps.end(), 0);
                     ++tick_collision_route_generation;
@@ -16221,6 +16347,18 @@ struct GameSession::Impl {
                     return {true, geometry_changed};
                 };
 
+                if (collision_brute_force) {
+                    // Like the grid path: after an event changes geometry, the rest is
+                    // checked without the per-object route cache.
+                    bool use_route_cache = true;
+                    for (std::size_t target_index = 0; target_index < collision_instances.size();
+                         ++target_index) {
+                        const auto [collided, geometry_changed] = process_pair(target_index, use_route_cache);
+                        if (collided && geometry_changed)
+                            use_route_cache = false;
+                    }
+                    continue;
+                }
                 const auto source_bounds = bounds(*i);
                 if (!collect_collision_candidates(source_bounds)) {
                     for (std::size_t target_index = 0; target_index < collision_instances.size();
