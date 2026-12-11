@@ -38,6 +38,7 @@ struct GlyphInfo {
 };
 struct Font {
     bool loaded = false;
+    unsigned last_used = 0; // frame, so fonts out of use give their memory back
     std::array<std::int16_t, 256> index{};
     std::vector<GlyphInfo> glyphs;
     std::vector<std::uint8_t> bits;
@@ -108,7 +109,8 @@ struct State {
     std::vector<Face> face_draws, shown_faces;
     std::vector<Placement> placements, shown_placements;
     std::vector<Rect> face_rects;
-    int box_bottom = 0;
+    int box_bottom = 0, shown_box_bottom = 0;
+    unsigned frame = 0;
     std::vector<std::uint16_t> sums, counts; // shrinking a glyph
 
     bool read_at(std::uint32_t offset, void *dst, std::size_t bytes) noexcept {
@@ -136,6 +138,7 @@ struct State {
         if (id < 0 || static_cast<std::size_t>(id) >= fonts.size())
             return nullptr;
         auto &f = fonts[static_cast<std::size_t>(id)];
+        f.last_used = frame;
         if (f.loaded)
             return f.glyphs.empty() ? nullptr : &f;
         f.loaded = true;
@@ -480,6 +483,14 @@ void dsi_subtext_frame_begin() noexcept {
     g_state->letters.clear();
     g_state->writers.clear();
     g_state->face_draws.clear();
+    // Drop the glyphs of fonts unused for about ten seconds (they load again when needed).
+    if ((++g_state->frame & 63) == 0)
+        for (auto &f : g_state->fonts)
+            if (f.loaded && g_state->frame - f.last_used > 600) {
+                f.loaded = false;
+                std::vector<GlyphInfo>().swap(f.glyphs);
+                std::vector<std::uint8_t>().swap(f.bits);
+            }
 }
 
 void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, int font,
@@ -527,7 +538,9 @@ void dsi_subtext_present() noexcept {
         return;
     try {
         lay_out(*s);
-        const bool typing = s->placements == s->shown_placements && !s->writers.empty() &&
+        // A new line can make the frame taller without moving the text: redraw it all then.
+        const bool typing = s->placements == s->shown_placements && s->box_bottom == s->shown_box_bottom &&
+                            !s->writers.empty() &&
                             s->letters.size() >= s->shown_letters.size() &&
                             std::equal(s->shown_letters.begin(), s->shown_letters.end(), s->letters.begin());
         if (typing) {
@@ -548,6 +561,7 @@ void dsi_subtext_present() noexcept {
         s->shown_letters = s->letters;
         s->shown_faces = s->face_draws;
         s->shown_placements = s->placements;
+        s->shown_box_bottom = s->box_bottom;
     } catch (const std::bad_alloc &) {
     }
 }

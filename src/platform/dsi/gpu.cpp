@@ -218,6 +218,14 @@ void ensure_hw_initialized() noexcept {
     s_hw_initialized = true;
 }
 
+// Upload staging buffers stay small between uploads: a big one is freed right after use, so a
+// single large texture does not keep hundreds of KB of the heap for the rest of the game.
+constexpr std::size_t kKeepStagingElems = 16 * 1024;
+void trim_staging(std::vector<std::uint16_t> &buffer) noexcept {
+    if (buffer.capacity() > kKeepStagingElems)
+        std::vector<std::uint16_t>().swap(buffer);
+}
+
 void flush_pending_deletes() noexcept {
     // Wait one full rasterization frame before reusing VRAM of retired textures.
     if (!s_prev_delete_textures.empty()) {
@@ -385,6 +393,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
             }
             ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
         }
+        trim_staging(buf);
         if (ok != 0) {
             ++g_dsi_stat_uploads;
             out_gl_id = gl_id;
@@ -918,6 +927,7 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         s_prev_delete_textures.clear();
         ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
     }
+    trim_staging(pad_buf);
     if (ok == 0) {
         glDeleteTextures(1, &gl_id);
         return;
@@ -1196,3 +1206,4 @@ bool dsi_gpu_surface_draw(std::uint32_t surface_id,
 
 } // namespace regml
 #endif
+

@@ -1457,7 +1457,9 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
         if (src_stride == row_elems)
             return read_at(first_off, out.data(), out.size() * 2U);
         const std::size_t span_elems = src_stride * static_cast<std::size_t>(rh - 1) + row_elems;
-        if (span_elems * 2U <= 512U * 1024U) {
+        // One read for a small span; a big one goes row by row instead of keeping a buffer
+        // of up to half a megabyte around for the rest of the game.
+        if (span_elems * 2U <= 32U * 1024U) {
             static std::vector<std::uint16_t> span;
             span.resize(span_elems);
             if (!read_at(first_off, span.data(), span_elems * 2U))
@@ -2144,6 +2146,27 @@ void GameAssets::draw_background_part_ext(Canvas &canvas,
     blit(canvas, crop, x + ix * sx, y + iy * sy, sx, sy, 0, color, alpha);
 }
 #if REGML_DSI
+namespace {
+// The texels of one region on their way from the texpack to VRAM: freed after the upload
+// when large, so the biggest texture read does not hold its size of heap from then on.
+void trim_dsi_staging(std::vector<std::uint16_t> &buffer) noexcept {
+    if (buffer.capacity() > 16U * 1024U)
+        std::vector<std::uint16_t>().swap(buffer);
+}
+// Key of a tile's cut of an atlas page in the GPU texture cache. Pages packed with
+// --max-dim 2048 need 11 bits for x and y; cuts are at most 512 wide and high.
+[[nodiscard]] constexpr bool dsi_cut_key_fits(int page, int x, int y, int w, int h) noexcept {
+    return page >= 0 && page < 4096 && x >= 0 && x < 2048 && y >= 0 && y < 2048 && w > 0 && w < 1024 && h > 0 &&
+           h < 1024;
+}
+[[nodiscard]] constexpr std::uint64_t
+dsi_cut_key(std::uint32_t generation, int page, int x, int y, int w, int h) noexcept {
+    return (static_cast<std::uint64_t>(generation & 0xFFU) << 56) | (1ULL << 54) |
+           (static_cast<std::uint64_t>(page & 0xFFF) << 42) | (static_cast<std::uint64_t>(x & 0x7FF) << 31) |
+           (static_cast<std::uint64_t>(y & 0x7FF) << 20) | (static_cast<std::uint64_t>(w & 0x3FF) << 10) |
+           static_cast<std::uint64_t>(h & 0x3FF);
+}
+} // namespace
 bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
                                     DsiTileFast &fast,
                                     int id,
@@ -2193,12 +2216,9 @@ bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
         if (!allow_cut_cache)
             return false;
         // The same key draw_tile uses, so both paths share one texture.
-        fast.cut_key = (static_cast<std::uint64_t>(cache_generation_) << 56) | 0x0040000000000000ULL |
-                       (static_cast<std::uint64_t>(r.page) << 40) |
-                       (static_cast<std::uint64_t>(cut_x & 0x3FF) << 30) |
-                       (static_cast<std::uint64_t>(cut_y & 0x3FF) << 20) |
-                       (static_cast<std::uint64_t>(cut_w & 0x3FF) << 10) |
-                       static_cast<std::uint64_t>(cut_h & 0x3FF);
+        if (!dsi_cut_key_fits(r.page, cut_x, cut_y, cut_w, cut_h))
+            return false;
+        fast.cut_key = dsi_cut_key(cache_generation_, r.page, cut_x, cut_y, cut_w, cut_h);
         fast.usable = true;
     }
     if (!fast.usable)
@@ -2305,18 +2325,14 @@ void GameAssets::draw_tile(Canvas &canvas,
         const bool allow_cut_cache =
             cut.w > 0 && cut.h > 0 &&
             ((cut.w <= 256 && cut.h <= 256) ||
-             ((page_w > 512 || page_h > 512) && cut.w <= 512 && cut.h <= 512));
+             ((page_w > 512 || page_h > 512) && cut.w <= 512 && cut.h <= 512)) &&
+            dsi_cut_key_fits(r.page, cut.x, cut.y, cut.w, cut.h);
         if (allow_cut_cache) {
-            const std::uint64_t cut_key =
-                (static_cast<std::uint64_t>(cache_generation_) << 56) | 0x0040000000000000ULL |
-                (static_cast<std::uint64_t>(r.page) << 40) |
-                (static_cast<std::uint64_t>(cut.x & 0x3FF) << 30) |
-                (static_cast<std::uint64_t>(cut.y & 0x3FF) << 20) |
-                (static_cast<std::uint64_t>(cut.w & 0x3FF) << 10) |
-                static_cast<std::uint64_t>(cut.h & 0x3FF);
+            const std::uint64_t cut_key = dsi_cut_key(cache_generation_, r.page, cut.x, cut.y, cut.w, cut.h);
             if (!dsi_gpu_has_cached_image(cut_key)) {
                 if (read_dsi_texpack_region_rgb5a1(r.page, cut.x, cut.y, cut.w, cut.h, dsi_sub_pixels_u16_)) {
                     dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, cut.w, cut.h, cut_key);
+                    trim_dsi_staging(dsi_sub_pixels_u16_);
                 } else {
                     const auto &page = load_page(r.page);
                     if (!page.pixels.empty() && page.width > 0 && page.height > 0) {
@@ -2712,6 +2728,7 @@ void GameAssets::blit(Canvas &canvas,
         {
             if (read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, dsi_sub_pixels_u16_)) {
                 dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, r.w, r.h, key);
+                trim_dsi_staging(dsi_sub_pixels_u16_);
                 (void)dsi_gpu_cached_image(r.w, r.h, x, y, w, h, angle, tint, alpha, key);
                 return;
             }
@@ -3397,6 +3414,7 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
         if (!dsi_gpu_has_cached_image(base_key)) {
             if (read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, dsi_sub_pixels_u16_)) {
                 dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, r.w, r.h, base_key);
+                trim_dsi_staging(dsi_sub_pixels_u16_);
             } else {
                 bool used_page = false;
                 if (r.page >= 0 && static_cast<std::size_t>(r.page) < pages_.size()) {
@@ -3678,6 +3696,7 @@ void GameAssets::draw_text(Canvas &canvas,
                 if (tp_ok) {
                     (void)page_dimensions(atlas.page, page_w, page_h);
                     dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, atlas.w, atlas.h, active_key);
+                    trim_dsi_staging(dsi_sub_pixels_u16_);
                 } else {
                     const auto &page = load_page(atlas.page);
                     page_w = page.width;
