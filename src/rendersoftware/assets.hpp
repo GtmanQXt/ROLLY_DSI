@@ -343,6 +343,18 @@ class GameAssets {
     std::vector<std::uint32_t> page_buffer_;
     mutable std::vector<std::uint32_t> dsi_sub_pixels_;
     mutable std::vector<std::uint16_t> dsi_sub_pixels_u16_;
+#if REGML_DSI
+    // Fonts drawn much smaller than their size on the top screen: each glyph shrunk on its own
+    // into a small atlas, drawn one texel per pixel (see draw_text).
+    struct DsiSmallFont {
+        std::uint32_t generation = 0;
+        int font = -1;
+        int qx = 0, qy = 0;
+        int width = 0, height = 0;
+        std::array<std::uint32_t, 256> cells{};
+    };
+    mutable std::vector<DsiSmallFont> dsi_small_fonts_;
+#endif
     struct RegionKeyHash {
         std::size_t operator()(const std::array<int, 5> &key) const noexcept {
             std::size_t hash = 0;

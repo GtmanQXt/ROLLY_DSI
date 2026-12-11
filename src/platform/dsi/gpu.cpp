@@ -172,6 +172,64 @@ void choose_tex_size(int width, int height, int cap_w, int cap_h, int &tex_w, in
     }
 }
 
+// True when an image of size texels shows at cap pixels or fewer, at most 60% of its size (a
+// 640x480 battle shows at 40%). The texture then holds the image at exactly the size it shows,
+// shrunk by shrink_soft: the DS samples without filtering, and dropping 3 texels in 5 breaks
+// the strokes of letters.
+[[nodiscard]] bool strong_shrink(int size, int cap) noexcept {
+    return cap > 0 && cap * 5 <= size * 3;
+}
+
+// The texels of an image of width x height that a texture of tex_w x tex_h holds for an image
+// that shows at cap_w x cap_h pixels (0 = unknown).
+void choose_used_size(int width, int height, int cap_w, int cap_h, int tex_w, int tex_h, int &used_w,
+                      int &used_h) noexcept {
+    used_w = std::min(width, tex_w);
+    used_h = std::min(height, tex_h);
+    if (strong_shrink(width, cap_w))
+        used_w = std::min(used_w, cap_w);
+    if (strong_shrink(height, cap_h))
+        used_h = std::min(used_h, cap_h);
+}
+
+// Shrinks width x height texels, read by fetch(x, y) as RGB5A1, to used_w x used_h in dst (rows
+// tex_w apart). Each texel looks at 4x4 points of its footprint: at least 4 opaque ones make it
+// opaque, in their average colour dimmed by how much of it they cover. Strokes thinner than a
+// texel stay visible, with grey edges where a filtered image would have them.
+template <typename Fetch>
+void shrink_soft(int width, int height, int used_w, int used_h, int tex_w, std::uint16_t *dst,
+                 const Fetch &fetch) noexcept {
+    for (int dy = 0; dy < used_h; ++dy) {
+        int sy[4];
+        for (int j = 0; j < 4; ++j)
+            sy[j] = std::min(height - 1, ((dy * 8 + j * 2 + 1) * height) / (used_h * 8));
+        std::uint16_t *row = dst + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w);
+        for (int dx = 0; dx < used_w; ++dx) {
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int i = 0; i < 4; ++i) {
+                const int sx = std::min(width - 1, ((dx * 8 + i * 2 + 1) * width) / (used_w * 8));
+                for (int j = 0; j < 4; ++j) {
+                    const std::uint16_t c = fetch(sx, sy[j]);
+                    if (c & 0x8000u) {
+                        ++n;
+                        r += c & 31u;
+                        g += (c >> 5) & 31u;
+                        b += (c >> 10) & 31u;
+                    }
+                }
+            }
+            if (n < 4) {
+                row[dx] = 0;
+                continue;
+            }
+            // Average colour, times min(1, 1.6 * coverage) with coverage n / 16.
+            const unsigned level = std::min(16u, n * 8u / 5u);
+            const auto dim = [&](unsigned sum) { return (sum * level / n + 8u) / 16u; };
+            row[dx] = static_cast<std::uint16_t>(0x8000u | dim(r) | (dim(g) << 5) | (dim(b) << 10));
+        }
+    }
+}
+
 void size_hint(std::uint64_t key, int &cap_w, int &cap_h) noexcept {
     cap_w = cap_h = 0;
     const auto it = s_size_hints.find(key);
@@ -338,9 +396,12 @@ void evict_one_lru() noexcept {
 [[nodiscard]] bool wants_resize(const CachedTexture &tex) noexcept {
     if (tex.need_w <= 0 || tex.need_h <= 0)
         return false;
-    int want_w = 0, want_h = 0;
+    int want_w = 0, want_h = 0, want_used_w = 0, want_used_h = 0;
     choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h);
-    return want_w * want_h * 2 <= tex.tex_w * tex.tex_h || want_w > tex.tex_w || want_h > tex.tex_h;
+    choose_used_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, want_used_w, want_used_h);
+    return want_w * want_h * 2 <= tex.tex_w * tex.tex_h || want_w > tex.tex_w || want_h > tex.tex_h ||
+           want_used_w * want_used_h * 2 <= tex.used_w * tex.used_h || want_used_w > tex.used_w ||
+           want_used_h > tex.used_h;
 }
 
 // Notes the on-screen size of a draw of the whole image at dw x dh, or of the fraction
@@ -431,8 +492,9 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
     static std::vector<std::uint16_t> buf;
 
     for (int attempt = 0; attempt < 2; ++attempt) {
-        const int used_w = (width > tex_w) ? tex_w : width;
-        const int used_h = (height > tex_h) ? tex_h : height;
+        int used_w = 0, used_h = 0;
+        choose_used_size(width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h);
+        const bool soft = (used_w < width || used_h < height) && (strong_shrink(width, cap_w) || strong_shrink(height, cap_h));
         const std::size_t tex_bytes =
             static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * sizeof(std::uint16_t);
 
@@ -453,7 +515,17 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
         const bool resample_y = (used_h != height);
         const bool fast_bounds = !resample_x && !resample_y && left >= 0 && top >= 0 && left + used_w <= stride;
 
-        for (int dy = 0; dy < used_h; ++dy) {
+        if (soft) {
+            shrink_soft(width, height, used_w, used_h, tex_w, buf.data(), [&](int sx, int sy) -> std::uint16_t {
+                const int col = left + sx, row = top + sy;
+                if (col < 0 || col >= stride || row < 0)
+                    return 0;
+                const std::size_t idx =
+                    static_cast<std::size_t>(row) * static_cast<std::size_t>(stride) + static_cast<std::size_t>(col);
+                return idx < total_src ? argb_to_rgb5a1(pixels[idx]) : 0;
+            });
+        }
+        for (int dy = 0; dy < (soft ? 0 : used_h); ++dy) {
             const int sy = resample_y ? (dy * height / used_h) : dy;
             const int row = top + sy;
             if (row < 0) {
@@ -976,8 +1048,9 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     s_bound_gl_id = gl_id;
     glBindTexture(0, gl_id);
 
-    const int used_w = (width > tex_w) ? tex_w : width;
-    const int used_h = (height > tex_h) ? tex_h : height;
+    int used_w = 0, used_h = 0;
+    choose_used_size(width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h);
+    const bool soft = strong_shrink(width, cap_w) || strong_shrink(height, cap_h);
     const std::size_t tex_bytes =
         static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * sizeof(std::uint16_t);
 
@@ -994,7 +1067,12 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         pad_buf.assign(static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h), 0u);
         const bool resample_x = (used_w != width);
         const bool resample_y = (used_h != height);
-        for (int dy = 0; dy < used_h; ++dy) {
+        const bool soft_shrink = soft && (resample_x || resample_y);
+        if (soft_shrink)
+            shrink_soft(width, height, used_w, used_h, tex_w, pad_buf.data(), [&](int sx, int sy) -> std::uint16_t {
+                return pixels[static_cast<std::size_t>(sy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(sx)];
+            });
+        for (int dy = 0; dy < (soft_shrink ? 0 : used_h); ++dy) {
             std::uint16_t *dst_row = pad_buf.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w);
             if (!resample_x && !resample_y) {
                 std::copy_n(pixels.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(width), used_w,
@@ -1196,6 +1274,11 @@ void dsi_gpu_set_viewport(int width, int height) {
         glViewport(0, 0, 255, 191);
         apply_matrices();
     }
+}
+
+void dsi_gpu_viewport(int &width, int &height) noexcept {
+    width = s_viewport_w;
+    height = s_viewport_h;
 }
 
 void dsi_gpu_set_blend_enable(bool enabled) {

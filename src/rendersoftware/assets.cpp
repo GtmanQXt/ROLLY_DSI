@@ -37,6 +37,49 @@ std::uint32_t dsi_free_heap_bytes();
 #endif
 namespace {
 #if REGML_DSI
+// Shrinks the glyph at (x0, y0) size gw x gh of an RGB5A1 image (src_w x src_h) to cw x ch
+// texels at dst (rows dst_stride apart). Each texel looks at 4x4 points of its footprint: at
+// least 4 opaque ones make it opaque, in their average colour dimmed by how much of it they
+// cover, so strokes thinner than a pixel stay visible. Every glyph starts on a whole texel, so
+// each copy of a letter looks the same.
+void dsi_shrink_glyph(const std::uint16_t *src, int src_w, int src_h, float x0, float y0, float gw, float gh,
+                      std::uint16_t *dst, int dst_stride, int cw, int ch) noexcept {
+    for (int dy = 0; dy < ch; ++dy) {
+        int sy[4];
+        for (int j = 0; j < 4; ++j)
+            sy[j] = static_cast<int>(std::floor(y0 + (static_cast<float>(dy) + (j * 2 + 1) / 8.0f) * gh / ch));
+        std::uint16_t *row = dst + static_cast<std::size_t>(dy) * static_cast<std::size_t>(dst_stride);
+        for (int dx = 0; dx < cw; ++dx) {
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int i = 0; i < 4; ++i) {
+                const int sx =
+                    static_cast<int>(std::floor(x0 + (static_cast<float>(dx) + (i * 2 + 1) / 8.0f) * gw / cw));
+                if (sx < 0 || sx >= src_w)
+                    continue;
+                for (int j = 0; j < 4; ++j) {
+                    if (sy[j] < 0 || sy[j] >= src_h)
+                        continue;
+                    const std::uint16_t c = src[static_cast<std::size_t>(sy[j]) * static_cast<std::size_t>(src_w) +
+                                                static_cast<std::size_t>(sx)];
+                    if (c & 0x8000u) {
+                        ++n;
+                        r += c & 31u;
+                        g += (c >> 5) & 31u;
+                        b += (c >> 10) & 31u;
+                    }
+                }
+            }
+            if (n < 4) {
+                row[dx] = 0;
+                continue;
+            }
+            const unsigned level = std::min(16u, n * 8u / 5u);
+            const auto dim = [&](unsigned sum) { return (sum * level / n + 8u) / 16u; };
+            row[dx] = static_cast<std::uint16_t>(0x8000u | dim(r) | (dim(g) << 5) | (dim(b) << 10));
+        }
+    }
+}
+
 // RAM copy of recently read texpack regions. VRAM only holds ~350 KB of textures, so scenes
 // that draw more than that keep re-uploading; this keeps those re-uploads off the SD card.
 constexpr std::size_t kDsiTexpackRamCacheBytes = 2U * 1024U * 1024U;
@@ -3734,6 +3777,146 @@ void GameAssets::draw_text(Canvas &canvas,
         const bool boxed = f.dsi_box_w > 0 && f.dsi_box_h > 0;
         const int box_x = boxed ? f.dsi_box_x : 0, box_y = boxed ? f.dsi_box_y : 0;
         const int box_w = boxed ? f.dsi_box_w : atlas.w, box_h = boxed ? f.dsi_box_h : atlas.h;
+        // Text shown at 60% of its size or less (a 640x480 battle shows at 40%): one texture of
+        // the glyphs each shrunk on its own, drawn one texel per screen pixel. Shrinking the whole
+        // atlas and sampling it without filtering would drop strokes, differently in each copy
+        // of a letter.
+        if (boxed && page_dimensions(atlas.page, page_w, page_h)) {
+            int vw = 0, vh = 0;
+            dsi_gpu_viewport(vw, vh);
+            const double to_sx = 256.0 / std::max(1, vw), to_sy = 192.0 / std::max(1, vh);
+            const double scale = canvas.render_scale();
+            const double total_sx = sx * view_sx_ * scale, total_sy = sy * view_sy_ * scale;
+            const int qx = static_cast<int>(std::lround(total_sx * to_sx * 64.0));
+            const int qy = static_cast<int>(std::lround(total_sy * to_sy * 64.0));
+            if (qx >= 6 && qy >= 6 && qx <= 60 && qy <= 60) {
+                int orig_w = page_w, orig_h = page_h;
+                if (static_cast<std::size_t>(atlas.page) < dsi_texpack_pages_.size() &&
+                    dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].valid) {
+                    orig_w = static_cast<int>(dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].orig_w);
+                    orig_h = static_cast<int>(dsi_texpack_pages_[static_cast<std::size_t>(atlas.page)].orig_h);
+                }
+                const float scale_x = static_cast<float>(page_w) / static_cast<float>(std::max(1, orig_w));
+                const float scale_y = static_cast<float>(page_h) / static_cast<float>(std::max(1, orig_h));
+                const float frac_x =
+                    f.has_orig_atlas ? static_cast<float>(f.orig_atlas_x) * scale_x - static_cast<float>(atlas.x) : 0.0f;
+                const float frac_y =
+                    f.has_orig_atlas ? static_cast<float>(f.orig_atlas_y) * scale_y - static_cast<float>(atlas.y) : 0.0f;
+                DsiSmallFont *small = nullptr;
+                for (auto &e : dsi_small_fonts_) {
+                    if (e.generation == cache_generation_ && e.font == font && e.qx == qx && e.qy == qy) {
+                        small = &e;
+                        break;
+                    }
+                }
+                if (!small && dsi_small_fonts_.size() < 16) {
+                    // Shelf-pack the glyph cells, at most 256 texels wide. They need no gap: each
+                    // glyph is drawn one texel per pixel, so its neighbours are never sampled.
+                    DsiSmallFont e;
+                    e.generation = cache_generation_;
+                    e.font = font;
+                    e.qx = qx;
+                    e.qy = qy;
+                    int cx = 0, cy = 0, row_h = 0;
+                    bool fits = true;
+                    for (std::size_t c = 0; c < 256 && fits; ++c) {
+                        const auto &g = f.glyphs[c];
+                        if (!f.has_glyph[c] || g.w == 0 || g.h == 0)
+                            continue;
+                        const int cw = std::max(1, static_cast<int>(std::lround(g.w * qx / 64.0)));
+                        const int ch = std::max(1, static_cast<int>(std::lround(g.h * qy / 64.0)));
+                        if (cx + cw > 256) {
+                            cx = 0;
+                            cy += row_h;
+                            row_h = 0;
+                        }
+                        if (cw > 255 || ch > 255 || cy + ch > 256) {
+                            fits = false;
+                            break;
+                        }
+                        e.cells[c] = static_cast<std::uint32_t>(cx) | (static_cast<std::uint32_t>(cy) << 8) |
+                                     (static_cast<std::uint32_t>(cw) << 16) | (static_cast<std::uint32_t>(ch) << 24);
+                        e.width = std::max(e.width, cx + cw);
+                        e.height = std::max(e.height, cy + ch);
+                        row_h = std::max(row_h, ch);
+                        cx += cw;
+                    }
+                    if (fits && e.width > 0 && e.height > 0) {
+                        try {
+                            dsi_small_fonts_.push_back(e);
+                            small = &dsi_small_fonts_.back();
+                        } catch (const std::bad_alloc &) {
+                        }
+                    }
+                }
+                const std::uint64_t small_key = small ? ((static_cast<std::uint64_t>(cache_generation_) << 32) |
+                                                         0x40000000ULL | (static_cast<std::uint64_t>(qx & 0x3F) << 24) |
+                                                         (static_cast<std::uint64_t>(qy & 0x3F) << 18) |
+                                                         (static_cast<std::uint32_t>(font) & 0x3FFFFU))
+                                                      : 0;
+                if (small && !dsi_gpu_has_cached_image(small_key) &&
+                    read_dsi_texpack_region_rgb5a1(atlas.page, atlas.x + box_x, atlas.y + box_y, box_w, box_h,
+                                                   dsi_sub_pixels_u16_)) {
+                    std::vector<std::uint16_t> pixels;
+                    try {
+                        pixels.assign(static_cast<std::size_t>(small->width) * static_cast<std::size_t>(small->height), 0);
+                    } catch (const std::bad_alloc &) {
+                    }
+                    if (!pixels.empty()) {
+                        for (std::size_t c = 0; c < 256; ++c) {
+                            const std::uint32_t cell = small->cells[c];
+                            const int cw = static_cast<int>((cell >> 16) & 0xFFu), ch = static_cast<int>(cell >> 24);
+                            if (cw == 0 || ch == 0)
+                                continue;
+                            const auto &g = f.glyphs[c];
+                            dsi_shrink_glyph(dsi_sub_pixels_u16_.data(), box_w, box_h,
+                                             frac_x + static_cast<float>(g.x) * scale_x - static_cast<float>(box_x),
+                                             frac_y + static_cast<float>(g.y) * scale_y - static_cast<float>(box_y),
+                                             static_cast<float>(g.w) * scale_x, static_cast<float>(g.h) * scale_y,
+                                             pixels.data() + (cell >> 8 & 0xFFu) * static_cast<std::size_t>(small->width) +
+                                                 (cell & 0xFFu),
+                                             small->width, cw, ch);
+                        }
+                        dsi_gpu_preload_rgb5a1(pixels, small->width, small->height, small_key);
+                    }
+                    trim_dsi_staging(dsi_sub_pixels_u16_);
+                }
+                if (small && dsi_gpu_has_cached_image(small_key)) {
+                    const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+                    const double line_advance = text_height(font) + 2;
+                    const double base_x = (x - view_x_) * view_sx_ * scale + port_x_ * scale;
+                    const double base_y = (y - view_y_) * view_sy_ * scale + port_y_ * scale;
+                    const float inv_w = 1.0f / static_cast<float>(small->width);
+                    const float inv_h = 1.0f / static_cast<float>(small->height);
+                    for (char raw : text) {
+                        const auto c = static_cast<unsigned char>(raw);
+                        if (c == '\n' || c == '#') {
+                            lx = start;
+                            ly += line_advance;
+                            continue;
+                        }
+                        if (!f.has_glyph[c])
+                            continue;
+                        const auto &g = f.glyphs[c];
+                        const std::uint32_t cell = small->cells[c];
+                        const int cw = static_cast<int>((cell >> 16) & 0xFFu), ch = static_cast<int>(cell >> 24);
+                        if (cw > 0 && ch > 0) {
+                            // Whole screen pixels, a quarter pixel in: the 3D engine snaps corners
+                            // down, and the glyph then maps one texel to each pixel.
+                            const double px = std::floor((base_x + (lx + g.offset) * total_sx) * to_sx + 0.5);
+                            const double py = std::floor((base_y + ly * total_sy) * to_sy + 0.5);
+                            const int tx = static_cast<int>(cell & 0xFFu), ty = static_cast<int>((cell >> 8) & 0xFFu);
+                            (void)dsi_gpu_cached_sub_image((px + 0.25) / to_sx, (py + 0.25) / to_sy, cw / to_sx, ch / to_sy,
+                                                           static_cast<float>(tx) * inv_w, static_cast<float>(ty) * inv_h,
+                                                           static_cast<float>(tx + cw) * inv_w,
+                                                           static_cast<float>(ty + ch) * inv_h, tint, alpha, small_key);
+                        }
+                        lx += g.shift;
+                    }
+                    return;
+                }
+            }
+        }
         const bool use_font_subatlas = box_w > 0 && box_h > 0 && box_w <= 512 && box_h <= 512;
         const std::uint64_t active_key =
             use_font_subatlas

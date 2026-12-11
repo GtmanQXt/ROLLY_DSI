@@ -76,6 +76,8 @@ void dsi_gpu_image(std::span<const std::uint32_t> pixels,
                    std::uint64_t key = 0);
 
 void dsi_gpu_set_viewport(int width, int height);
+// Size of the canvas the 3D engine shows on its 256x192 pixels.
+void dsi_gpu_viewport(int &width, int &height) noexcept;
 
 void dsi_gpu_set_blend_enable(bool enabled);
 void dsi_gpu_set_blend_mode(int src_rgb, int dst_rgb, int src_a, int dst_a, int eq_rgb = 0, int eq_a = 0);
