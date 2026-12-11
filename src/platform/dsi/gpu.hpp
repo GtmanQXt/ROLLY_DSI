@@ -43,6 +43,16 @@ bool dsi_gpu_has_cached_image(std::uint64_t key);
 // Draws an untinted, opaque, unscaled cached image as a quad whose corners are already in
 // v16 units (1/32 pixel). Returns false if the image is not cached, so the caller can upload it.
 bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, bool mirror, bool flip);
+// One glyph of a text: corners in v16 units (1/32 pixel of the viewport), texels in whole texels
+// of the cached image.
+struct DsiGlyphQuad {
+    std::int16_t x0, y0, x1, y1;
+    std::uint8_t tx, ty, tw, th;
+};
+// Draws the glyphs of one text from a cached image, tinted and faded alike. Returns false if the
+// image is not cached.
+bool dsi_gpu_cached_glyphs_v16(std::uint64_t key, std::span<const DsiGlyphQuad> quads, unsigned tint,
+                               double opacity);
 void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
                            int stride,
                            int left,

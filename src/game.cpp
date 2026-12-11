@@ -1969,6 +1969,9 @@ struct GameSession::Impl {
         std::uint8_t label_group = 0xff;
         std::uint16_t label = 0;
         bool labels_allowed = true;
+        // Nonzero for the few one-argument built-ins the call instruction runs directly
+        // (see fast_builtin); they are called dozens of times per frame in battles.
+        std::uint8_t fast = 0;
     };
     std::vector<CallTarget> call_targets;
     // Mouse (or touch screen) state; positions are window pixels.
@@ -2075,6 +2078,69 @@ struct GameSession::Impl {
                 target.kind = CallTarget::script;
                 target.code = it->second;
             }
+        }
+        target.fast = 0;
+        if (target.kind == CallTarget::builtin && !is_shadowed) {
+            if (name == "draw_set_color" || name == "draw_set_colour")
+                target.fast = 1;
+            else if (name == "draw_set_font")
+                target.fast = 2;
+            else if (name == "keyboard_check" || name == "keyboard_check_direct")
+                target.fast = 3;
+            else if (name == "keyboard_check_pressed")
+                target.fast = 4;
+            else if (name == "keyboard_check_released")
+                target.fast = 5;
+            else if (name == "instance_exists")
+                target.fast = 6;
+        }
+    }
+    // Runs a CallTarget::fast built-in with one integer argument exactly as call() would,
+    // without call()'s per-call setup. Returns nullopt to take the normal path instead.
+    std::optional<Value> fast_builtin(std::uint8_t fast, std::int32_t argument, const InstancePtr &self,
+                                      const InstancePtr &other) {
+        if (fast == 1 && argument < 0)
+            return std::nullopt;
+        // What call() does before any built-in: reset the dispatch hints, resolve the
+        // current surface target and configure the shader on it.
+        pending_builtin_group = -1;
+        pending_builtin_label = 0;
+        Canvas *target = &canvas;
+        while (surface_target != 0) {
+            const auto found = surfaces.find(surface_target);
+            if (found != surfaces.end()) {
+                target = &found->second;
+                break;
+            }
+            surface_target = surface_target_stack.empty() ? 0 : surface_target_stack.back();
+            if (!surface_target_stack.empty())
+                surface_target_stack.pop_back();
+        }
+        configure_shader(*target);
+        switch (fast) {
+        case 1:
+            draw_color = static_cast<unsigned>(argument);
+            target->color(draw_color);
+            return Value{std::monostate{}};
+        case 2:
+            draw_font = argument;
+            return Value{std::monostate{}};
+        case 3:
+        case 4:
+        case 5: {
+            if (argument < 0 || argument >= 256)
+                return Value{false};
+            const auto &state = fast == 4 ? pressed : fast == 5 ? released : held;
+            if (argument == 0 || argument == 1) {
+                const bool any = std::any_of(state.begin() + 2, state.end(), [](bool v) { return v; });
+                return Value{argument == 1 ? any : !any};
+            }
+            return Value{static_cast<bool>(state[static_cast<std::size_t>(argument)])};
+        }
+        case 6:
+            return Value{first_target(argument, self, other) != nullptr};
+        default:
+            return std::nullopt;
         }
     }
     // A call through a resolved target, as the call instruction makes it.
@@ -5876,7 +5942,10 @@ struct GameSession::Impl {
             }
         } scratch_guard{scratch};
         if (!arguments.empty()) {
-            locals.reserve(arguments.size() * 2);
+            // reserve() with fewer buckets than the table has shrinks it, and the check above
+            // then grows it again on the next call: two rehashes per script call.
+            if (locals.bucket_count() < arguments.size() * 2)
+                locals.reserve(arguments.size() * 2);
             const auto &argument_names = argument_variable_names();
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (i < argument_names.size()) {
@@ -5960,6 +6029,382 @@ struct GameSession::Impl {
             std::size_t &executed;
             ~InstructionCountGuard() { total += executed; }
         } instruction_count_guard{instruction_count, executed_in_code};
+        // Built once per call: rebuilding this closure for every instruction cost ~25 ARM
+        // instructions per bytecode instruction on the DSi.
+        const Instruction *current_ins = nullptr;
+        auto variable = [&](bool writing, const Value &value = std::monostate{}) -> Value {
+            const auto &ins = *current_ins;
+            const auto opcode = ins.opcode();
+            const auto id = static_cast<std::size_t>(ins.symbol_id);
+            const auto kind = (ins.reference_value() >> 24) & 0xf8;
+            const int encoded_scope =
+                regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(ins.word));
+            // Per-symbol flags, computed once instead of six name comparisons per access:
+            // bit 0 = depth/layer, bit 1 = speed/direction/hspeed/vspeed, bit 7 = computed.
+            std::uint8_t symbol_flags = 0;
+            if (ins.symbol_id != Instruction::no_symbol) {
+                if (variable_symbol_flags.size() != linked.variables.size())
+                    variable_symbol_flags.assign(linked.variables.size(), 0);
+                auto &flags = variable_symbol_flags[id];
+                if (flags == 0) {
+                    const auto symbol_name = linked.variables[id].name;
+                    flags = 0x80;
+                    if (symbol_name == "depth" || symbol_name == "layer")
+                        flags |= 1;
+                    if (symbol_name == "speed" || symbol_name == "direction" || symbol_name == "hspeed" ||
+                        symbol_name == "vspeed")
+                        flags |= 2;
+                }
+                symbol_flags = flags;
+            }
+            const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
+            if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
+                auto &cached = scratch.variable_cache[id & 255U];
+                if (cached.symbol == id && cached.value) {
+                    if (encoded_scope == -7 && cached.store == &locals &&
+                        cached.generation == locals.serial()) {
+                        if (writing) {
+                            *cached.value = value;
+                            return value;
+                        }
+                        return *cached.value;
+                    }
+                    if (!struct_self && self && (encoded_scope == -1 || encoded_scope == -6)) {
+                        if (cached.store == &self->vars && cached.generation == self->vars.serial() &&
+                            cached.engine_size == engine.size()) {
+                            if (writing) {
+                                *cached.value = value;
+                                note_instance_geometry_write(&self->vars, linked.variables[id].name);
+                                return value;
+                            }
+                            return *cached.value;
+                        }
+                        if (cached.store == &engine && cached.generation == engine.serial()) {
+                            if (writing) {
+                                *cached.value = value;
+                                return value;
+                            }
+                            return *cached.value;
+                        }
+                    }
+                }
+            }
+            const auto &symbol = linked.variables[id];
+            std::string indexed_name;
+            std::string_view name = symbol.name;
+#if REGML_WIIU
+            if (code == 44 && pc == 24)
+                wiiu_load_trace(std::string("local-store symbol=") + std::to_string(id) + " length=" +
+                                std::to_string(name.size()) + " name=" + std::string(name));
+#endif
+            int scope = encoded_scope;
+            int array_index = -1;
+            StructPtr explicit_struct;
+            if (kind == 0 || kind == 0x10 || kind == 0x90) {
+                array_index = number(pop());
+                if (array_index < 0 || array_index >= 32000 * 32000)
+                    throw Error(ErrorKind::vm, "array index out of range");
+                scope = scope_number(pop());
+                // Same "name[index]" text, built in place without three temporary strings.
+                char index_digits[16];
+                const auto index_end =
+                    std::to_chars(index_digits, index_digits + sizeof(index_digits), array_index).ptr;
+                indexed_name.reserve(symbol.name.size() + 2 +
+                                     static_cast<std::size_t>(index_end - index_digits));
+                indexed_name.assign(symbol.name);
+                indexed_name.push_back('[');
+                indexed_name.append(index_digits, index_end);
+                indexed_name.push_back(']');
+                name = indexed_name;
+            } else if (kind == 0x80)
+                scope = scope_number(pop());
+            else if (kind == 0xe0)
+                scope = static_cast<int>(static_cast<std::uint16_t>(ins.word)) + 100000;
+            else if (kind != 0xa0)
+                throw Error(ErrorKind::unsupported,
+                            "unsupported variable reference kind " + std::to_string(kind));
+            if (!writing && opcode == Opcode::push_builtin && name == "infinity")
+                return std::numeric_limits<double>::infinity();
+            if (scope == -9) {
+                const auto receiver = pop();
+                if (const auto *object = std::get_if<StructPtr>(&receiver))
+                    explicit_struct = *object;
+                else if (const auto *callable = std::get_if<CallablePtr>(&receiver);
+                         callable && *callable) {
+                    if (!(*callable)->properties)
+                        (*callable)->properties = make_struct();
+                    explicit_struct = (*callable)->properties;
+                } else {
+                    scope = scope_number(receiver);
+                }
+            }
+            if (!explicit_struct && !struct_self && !writing && name.starts_with("bbox_")) {
+                const auto *found = first_target_for_variable(scope, self, other);
+                if (!found)
+                    return 0.0;
+                const auto b = bounds(*found);
+                if (name == "bbox_left")
+                    return std::floor(b.left);
+                if (name == "bbox_right")
+                    return std::ceil(b.right) - 1;
+                if (name == "bbox_top")
+                    return std::floor(b.top);
+                if (name == "bbox_bottom")
+                    return std::ceil(b.bottom) - 1;
+            }
+            if (!explicit_struct && !struct_self && !writing &&
+                (name == "sprite_width" || name == "sprite_height" || name == "sprite_xoffset" ||
+                 name == "sprite_yoffset" || name == "image_number")) {
+                const auto *found = first_target_for_variable(scope, self, other);
+                if (!found)
+                    return 0.0;
+                const int id = number(found->vars.at("sprite_index"));
+                if (!assets.sprite_exists(id))
+                    return 0.0;
+                const auto &spr = assets.sprite(id);
+                if (name == "sprite_width")
+                    return static_cast<double>(spr.width) *
+                           value_number(found->vars.at("image_xscale"));
+                if (name == "sprite_height")
+                    return static_cast<double>(spr.height) *
+                           value_number(found->vars.at("image_yscale"));
+                if (name == "sprite_xoffset")
+                    return static_cast<double>(spr.ox) *
+                           value_number(found->vars.at("image_xscale"));
+                if (name == "sprite_yoffset")
+                    return static_cast<double>(spr.oy) *
+                           value_number(found->vars.at("image_yscale"));
+                return static_cast<double>(spr.frames.size());
+            }
+            VariableStore *store = nullptr;
+            bool multi_target = false;
+            const bool struct_scope = scope == -1 || scope == -6;
+            const bool struct_store = explicit_struct || (struct_self && struct_scope);
+            const bool static_store = scope == -16;
+            if (explicit_struct)
+                store = &explicit_struct->variables;
+            else if (struct_self && struct_scope)
+                store = &struct_self->variables;
+            else if (scope == -5)
+                store = &globals;
+            else if (static_store)
+                store = &ensure_static_struct(code)->variables;
+            else if (scope == -7 || name.starts_with("argument"))
+                store = &locals;
+            else if (engine.contains(name) || (kind == 0xa0 && opcode == Opcode::push_builtin &&
+                                               (!self || !self->vars.contains(name))))
+                store = &engine;
+            // Global-script initializers run without an instance. Their implicit
+            // self-scope writes still initialize globals (including script
+            // function values such as `console`).
+            else if (scope == -1 && !self)
+                store = &globals;
+            else if ((scope == -1 || scope == -6) && self)
+                store = &self->vars;
+            else if (scope == -2 && other)
+                store = &other->vars;
+            else {
+                multi_target = writing;
+                if (!writing) {
+                    auto *found = first_target_for_variable(scope, self, other);
+                    if (!found)
+                        return missing_target_builtin_default(symbol.name);
+                    store = &found->vars;
+                }
+            }
+            auto access = [&](VariableStore *store) -> Value {
+                if (!writing && name == "undefined")
+                    return std::monostate{};
+                if (!writing && store == &locals && name == "argument_count" &&
+                    !locals.contains(name))
+                    return static_cast<std::int32_t>(arguments.size());
+                if (!writing && store == &locals && !locals.contains(name) &&
+                    name.starts_with("argument") && name.size() > 8 &&
+                    std::all_of(name.begin() + 8, name.end(),
+                                [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+                    return std::monostate{};
+                if (store == &locals && name.starts_with("argument[") && store->contains(name)) {
+                    if (writing)
+                        (*store)[name] = value;
+                    return store->at(name);
+                }
+                if (array_index >= 0) {
+                    // The array lives under the plain symbol name, the same slot the
+                    // scalar cache remembers for this symbol and store.
+                    auto &base_cache = scratch.variable_cache[id % scratch.variable_cache.size()];
+                    Value *base_value = nullptr;
+                    if (!multi_target && base_cache.symbol == id && base_cache.store == store &&
+                        base_cache.value && base_cache.generation == store->serial()) {
+                        base_value = base_cache.value;
+                    } else {
+                        auto base = store->find(symbol.name);
+                        if (base == store->end()) {
+                            if (const auto flat = store->find(name); flat != store->end()) {
+                                if (writing)
+                                    flat->second = value;
+                                return writing ? value : flat->second;
+                            }
+                            if (!writing && kind != 0x90)
+                                return std::monostate{};
+                            base = store->emplace(symbol.name, ArrayPtr(new ArrayValue)).first;
+                        }
+                        base_value = &base->second;
+                        if (!multi_target && symbol.name != "depth" && symbol.name != "layer" &&
+                            (store != &engine ||
+                             (symbol.name != "event_type" && symbol.name != "event_number")))
+                            base_cache = {store, base_value, static_cast<std::uint32_t>(id),
+                                          cache_stamp(store), static_cast<std::uint32_t>(engine.size())};
+                    }
+                    auto *array = std::get_if<ArrayPtr>(base_value);
+                    if ((writing || kind == 0x90) && (!array || !*array)) {
+                        *base_value = ArrayPtr(new ArrayValue);
+                        array = std::get_if<ArrayPtr>(base_value);
+                    }
+                    if (!array || !*array)
+                        throw Error(ErrorKind::vm,
+                                    "indexed variable is not an array: " + std::string(symbol.name));
+                    const int row = array_index / 32000, col = array_index % 32000;
+                    if (kind == 0x90) {
+                        if (array->use_count() > 1)
+                            *array = ArrayPtr(new ArrayValue(**array));
+                        auto *element = (*array)->elements.find(array_index);
+                        if (!element || !std::holds_alternative<ArrayPtr>(*element) ||
+                            !std::get<ArrayPtr>(*element)) {
+                            (*array)->elements[array_index] = ArrayPtr(new ArrayValue);
+                            auto &length = (*array)->row_lengths[row];
+                            length =
+                                std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
+                        }
+                        return (*array)->elements.at(array_index);
+                    }
+                    if (writing) {
+                        if (array->use_count() > 1)
+                            *array = ArrayPtr(new ArrayValue(**array));
+                        if ((*array)->elements.size() >= 1'000'000)
+                            throw Error(ErrorKind::vm, "array element limit reached");
+                        (*array)->elements[array_index] = value;
+                        auto &length = (*array)->row_lengths[row];
+                        length = std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
+                        return value;
+                    }
+                    const auto length = (*array)->row_lengths.find(row);
+                    if (length == (*array)->row_lengths.end() || col >= length->second)
+                        return std::monostate{};
+                    const auto *element = (*array)->elements.find(array_index);
+                    return element ? *element : Value{std::int32_t{0}};
+                }
+                const bool cacheable =
+                    !multi_target && name != "depth" && name != "layer" &&
+                    (store != &engine || (name != "event_type" && name != "event_number"));
+                auto &cached = scratch.variable_cache[id % scratch.variable_cache.size()];
+                const bool cache_hit = cacheable && cached.symbol == id && cached.store == store &&
+                                       cached.value && cached.generation == store->serial();
+                if (writing) {
+                    Value *destination_pointer = nullptr;
+                    if (cache_hit) {
+                        destination_pointer = cached.value;
+                    } else if (store == &locals && indexed_name.empty()) {
+#if REGML_WIIU
+                        if (code == 44 && pc == 24)
+                            wiiu_load_trace("local-store.insert.begin");
+#endif
+                        destination_pointer = &store->try_emplace(name).first->second;
+#if REGML_WIIU
+                        if (code == 44 && pc == 24)
+                            wiiu_load_trace("local-store.insert.end");
+#endif
+                    } else {
+                        destination_pointer = &(*store)[name];
+                    }
+                    Value &destination = *destination_pointer;
+                    destination = value;
+                    if (!struct_store && !static_store && store != &engine && store != &globals &&
+                        store != &locals)
+                        note_instance_geometry_write(store, name);
+                    if (!struct_store && !static_store && store != &engine && store != &globals &&
+                        store != &locals && (name == "depth" || name == "layer")) {
+                        const bool manual_depth = name == "depth";
+                        bool marked = false;
+                        auto mark_instance = [&](const InstancePtr &instance) {
+                            if (instance && &instance->vars == store) {
+                                instance->manual_depth = manual_depth;
+                                marked = true;
+                            }
+                        };
+                        mark_instance(self);
+                        mark_instance(other);
+                        if (!marked)
+                            if (const auto found = instance_store_owners.find(store);
+                                found != instance_store_owners.end())
+                                found->second->manual_depth = manual_depth;
+                    }
+                    if (cacheable)
+                        cached = {store, &destination, static_cast<std::uint32_t>(id),
+                                  cache_stamp(store),
+                                  static_cast<std::uint32_t>(engine.size())};
+                    if (store == &engine && name == "room")
+                        pending_room = number(value);
+                    if (!struct_store && !static_store && store != &engine && store != &globals &&
+                        store != &locals) {
+                        if (name == "speed" || name == "direction") {
+                            const double rad = value_number(store->at("direction")) *
+                                               3.141592653589793 / 180,
+                                         speed = value_number(store->at("speed"));
+                            (*store)["hspeed"] = speed * std::cos(rad);
+                            (*store)["vspeed"] = -speed * std::sin(rad);
+                        }
+                        if (name == "hspeed" || name == "vspeed") {
+                            const double h = value_number(store->at("hspeed")),
+                                         v = value_number(store->at("vspeed"));
+                            (*store)["speed"] = gml_length(h, v);
+                            if (h != 0 || v != 0)
+                                (*store)["direction"] =
+                                    gml_direction(-v, h);
+                        }
+                    }
+                    return value;
+                }
+                if (name == "instance_count")
+                    return static_cast<std::int32_t>(instances.size());
+                Value *found_value = cache_hit ? cached.value : nullptr;
+                if (!found_value) {
+                    const auto it = store->find(name);
+                    if (it != store->end()) {
+                        found_value = &it->second;
+                        if (cacheable)
+                            cached = {store, found_value, static_cast<std::uint32_t>(id),
+                                      cache_stamp(store),
+                                      static_cast<std::uint32_t>(engine.size())};
+                    }
+                }
+                if (!found_value && struct_store) {
+                    const StructValue *struct_target =
+                        explicit_struct ? explicit_struct.get() : struct_self.get();
+                    if (const auto *inherited =
+                            find_struct_variable(struct_target->static_parent.get(), name))
+                        return *inherited;
+                }
+                if (!found_value && (name.starts_with("u_") || name.starts_with("tex_")))
+                    return std::int32_t{-1};
+                if (!found_value)
+                    return std::int32_t{0};
+                return *found_value;
+            };
+            if (multi_target) {
+                bool found = false;
+                visit_target_candidates(scope, [&](const InstancePtr &target) {
+                    if (target->alive && !target->deactivated) {
+                        access(&target->vars);
+                        found = true;
+                    }
+                    return false;
+                });
+                if (!found)
+                    return value;
+                return value;
+            }
+            return access(store);
+        };
         std::size_t last_instruction_pc = pc;
         try {
             while (pc < program.byte_length) {
@@ -5976,6 +6421,7 @@ struct GameSession::Impl {
                 const auto &ins = program.instructions[instruction_index];
 #endif
                 const auto opcode = ins.opcode();
+                current_ins = &ins;
 #if REGML_WIIU
                 if (!event_stack.empty() && event_stack.back().type == 8 && (executed_in_code & 63U) == 0)
                     wiiu_load_trace(std::string("draw-vm-progress code=") +
@@ -6035,377 +6481,6 @@ struct GameSession::Impl {
                         current_stack_type = DataType::int32;
                 }
                 std::size_t next = pc + ins.size;
-                auto variable = [&](bool writing, const Value &value = std::monostate{}) -> Value {
-                    const auto id = static_cast<std::size_t>(ins.symbol_id);
-                    const auto kind = (ins.reference_value() >> 24) & 0xf8;
-                    const int encoded_scope =
-                        regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(ins.word));
-                    // Per-symbol flags, computed once instead of six name comparisons per access:
-                    // bit 0 = depth/layer, bit 1 = speed/direction/hspeed/vspeed, bit 7 = computed.
-                    std::uint8_t symbol_flags = 0;
-                    if (ins.symbol_id != Instruction::no_symbol) {
-                        if (variable_symbol_flags.size() != linked.variables.size())
-                            variable_symbol_flags.assign(linked.variables.size(), 0);
-                        auto &flags = variable_symbol_flags[id];
-                        if (flags == 0) {
-                            const auto symbol_name = linked.variables[id].name;
-                            flags = 0x80;
-                            if (symbol_name == "depth" || symbol_name == "layer")
-                                flags |= 1;
-                            if (symbol_name == "speed" || symbol_name == "direction" || symbol_name == "hspeed" ||
-                                symbol_name == "vspeed")
-                                flags |= 2;
-                        }
-                        symbol_flags = flags;
-                    }
-                    const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
-                    if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
-                        auto &cached = scratch.variable_cache[id & 255U];
-                        if (cached.symbol == id && cached.value) {
-                            if (encoded_scope == -7 && cached.store == &locals &&
-                                cached.generation == locals.serial()) {
-                                if (writing) {
-                                    *cached.value = value;
-                                    return value;
-                                }
-                                return *cached.value;
-                            }
-                            if (!struct_self && self && (encoded_scope == -1 || encoded_scope == -6)) {
-                                if (cached.store == &self->vars && cached.generation == self->vars.serial() &&
-                                    cached.engine_size == engine.size()) {
-                                    if (writing) {
-                                        *cached.value = value;
-                                        note_instance_geometry_write(&self->vars, linked.variables[id].name);
-                                        return value;
-                                    }
-                                    return *cached.value;
-                                }
-                                if (cached.store == &engine && cached.generation == engine.serial()) {
-                                    if (writing) {
-                                        *cached.value = value;
-                                        return value;
-                                    }
-                                    return *cached.value;
-                                }
-                            }
-                        }
-                    }
-                    const auto &symbol = linked.variables[id];
-                    std::string indexed_name;
-                    std::string_view name = symbol.name;
-#if REGML_WIIU
-                    if (code == 44 && pc == 24)
-                        wiiu_load_trace(std::string("local-store symbol=") + std::to_string(id) + " length=" +
-                                        std::to_string(name.size()) + " name=" + std::string(name));
-#endif
-                    int scope = encoded_scope;
-                    int array_index = -1;
-                    StructPtr explicit_struct;
-                    if (kind == 0 || kind == 0x10 || kind == 0x90) {
-                        array_index = number(pop());
-                        if (array_index < 0 || array_index >= 32000 * 32000)
-                            throw Error(ErrorKind::vm, "array index out of range");
-                        scope = scope_number(pop());
-                        // Same "name[index]" text, built in place without three temporary strings.
-                        char index_digits[16];
-                        const auto index_end =
-                            std::to_chars(index_digits, index_digits + sizeof(index_digits), array_index).ptr;
-                        indexed_name.reserve(symbol.name.size() + 2 +
-                                             static_cast<std::size_t>(index_end - index_digits));
-                        indexed_name.assign(symbol.name);
-                        indexed_name.push_back('[');
-                        indexed_name.append(index_digits, index_end);
-                        indexed_name.push_back(']');
-                        name = indexed_name;
-                    } else if (kind == 0x80)
-                        scope = scope_number(pop());
-                    else if (kind == 0xe0)
-                        scope = static_cast<int>(static_cast<std::uint16_t>(ins.word)) + 100000;
-                    else if (kind != 0xa0)
-                        throw Error(ErrorKind::unsupported,
-                                    "unsupported variable reference kind " + std::to_string(kind));
-                    if (!writing && opcode == Opcode::push_builtin && name == "infinity")
-                        return std::numeric_limits<double>::infinity();
-                    if (scope == -9) {
-                        const auto receiver = pop();
-                        if (const auto *object = std::get_if<StructPtr>(&receiver))
-                            explicit_struct = *object;
-                        else if (const auto *callable = std::get_if<CallablePtr>(&receiver);
-                                 callable && *callable) {
-                            if (!(*callable)->properties)
-                                (*callable)->properties = make_struct();
-                            explicit_struct = (*callable)->properties;
-                        } else {
-                            scope = scope_number(receiver);
-                        }
-                    }
-                    if (!explicit_struct && !struct_self && !writing && name.starts_with("bbox_")) {
-                        const auto *found = first_target_for_variable(scope, self, other);
-                        if (!found)
-                            return 0.0;
-                        const auto b = bounds(*found);
-                        if (name == "bbox_left")
-                            return std::floor(b.left);
-                        if (name == "bbox_right")
-                            return std::ceil(b.right) - 1;
-                        if (name == "bbox_top")
-                            return std::floor(b.top);
-                        if (name == "bbox_bottom")
-                            return std::ceil(b.bottom) - 1;
-                    }
-                    if (!explicit_struct && !struct_self && !writing &&
-                        (name == "sprite_width" || name == "sprite_height" || name == "sprite_xoffset" ||
-                         name == "sprite_yoffset" || name == "image_number")) {
-                        const auto *found = first_target_for_variable(scope, self, other);
-                        if (!found)
-                            return 0.0;
-                        const int id = number(found->vars.at("sprite_index"));
-                        if (!assets.sprite_exists(id))
-                            return 0.0;
-                        const auto &spr = assets.sprite(id);
-                        if (name == "sprite_width")
-                            return static_cast<double>(spr.width) *
-                                   value_number(found->vars.at("image_xscale"));
-                        if (name == "sprite_height")
-                            return static_cast<double>(spr.height) *
-                                   value_number(found->vars.at("image_yscale"));
-                        if (name == "sprite_xoffset")
-                            return static_cast<double>(spr.ox) *
-                                   value_number(found->vars.at("image_xscale"));
-                        if (name == "sprite_yoffset")
-                            return static_cast<double>(spr.oy) *
-                                   value_number(found->vars.at("image_yscale"));
-                        return static_cast<double>(spr.frames.size());
-                    }
-                    VariableStore *store = nullptr;
-                    bool multi_target = false;
-                    const bool struct_scope = scope == -1 || scope == -6;
-                    const bool struct_store = explicit_struct || (struct_self && struct_scope);
-                    const bool static_store = scope == -16;
-                    if (explicit_struct)
-                        store = &explicit_struct->variables;
-                    else if (struct_self && struct_scope)
-                        store = &struct_self->variables;
-                    else if (scope == -5)
-                        store = &globals;
-                    else if (static_store)
-                        store = &ensure_static_struct(code)->variables;
-                    else if (scope == -7 || name.starts_with("argument"))
-                        store = &locals;
-                    else if (engine.contains(name) || (kind == 0xa0 && opcode == Opcode::push_builtin &&
-                                                       (!self || !self->vars.contains(name))))
-                        store = &engine;
-                    // Global-script initializers run without an instance. Their implicit
-                    // self-scope writes still initialize globals (including script
-                    // function values such as `console`).
-                    else if (scope == -1 && !self)
-                        store = &globals;
-                    else if ((scope == -1 || scope == -6) && self)
-                        store = &self->vars;
-                    else if (scope == -2 && other)
-                        store = &other->vars;
-                    else {
-                        multi_target = writing;
-                        if (!writing) {
-                            auto *found = first_target_for_variable(scope, self, other);
-                            if (!found)
-                                return missing_target_builtin_default(symbol.name);
-                            store = &found->vars;
-                        }
-                    }
-                    auto access = [&](VariableStore *store) -> Value {
-                        if (!writing && name == "undefined")
-                            return std::monostate{};
-                        if (!writing && store == &locals && name == "argument_count" &&
-                            !locals.contains(name))
-                            return static_cast<std::int32_t>(arguments.size());
-                        if (!writing && store == &locals && !locals.contains(name) &&
-                            name.starts_with("argument") && name.size() > 8 &&
-                            std::all_of(name.begin() + 8, name.end(),
-                                        [](unsigned char ch) { return std::isdigit(ch) != 0; }))
-                            return std::monostate{};
-                        if (store == &locals && name.starts_with("argument[") && store->contains(name)) {
-                            if (writing)
-                                (*store)[name] = value;
-                            return store->at(name);
-                        }
-                        if (array_index >= 0) {
-                            // The array lives under the plain symbol name, the same slot the
-                            // scalar cache remembers for this symbol and store.
-                            auto &base_cache = scratch.variable_cache[id % scratch.variable_cache.size()];
-                            Value *base_value = nullptr;
-                            if (!multi_target && base_cache.symbol == id && base_cache.store == store &&
-                                base_cache.value && base_cache.generation == store->serial()) {
-                                base_value = base_cache.value;
-                            } else {
-                                auto base = store->find(symbol.name);
-                                if (base == store->end()) {
-                                    if (const auto flat = store->find(name); flat != store->end()) {
-                                        if (writing)
-                                            flat->second = value;
-                                        return writing ? value : flat->second;
-                                    }
-                                    if (!writing && kind != 0x90)
-                                        return std::monostate{};
-                                    base = store->emplace(symbol.name, ArrayPtr(new ArrayValue)).first;
-                                }
-                                base_value = &base->second;
-                                if (!multi_target && symbol.name != "depth" && symbol.name != "layer" &&
-                                    (store != &engine ||
-                                     (symbol.name != "event_type" && symbol.name != "event_number")))
-                                    base_cache = {store, base_value, static_cast<std::uint32_t>(id),
-                                                  cache_stamp(store), static_cast<std::uint32_t>(engine.size())};
-                            }
-                            auto *array = std::get_if<ArrayPtr>(base_value);
-                            if ((writing || kind == 0x90) && (!array || !*array)) {
-                                *base_value = ArrayPtr(new ArrayValue);
-                                array = std::get_if<ArrayPtr>(base_value);
-                            }
-                            if (!array || !*array)
-                                throw Error(ErrorKind::vm,
-                                            "indexed variable is not an array: " + std::string(symbol.name));
-                            const int row = array_index / 32000, col = array_index % 32000;
-                            if (kind == 0x90) {
-                                if (array->use_count() > 1)
-                                    *array = ArrayPtr(new ArrayValue(**array));
-                                auto *element = (*array)->elements.find(array_index);
-                                if (!element || !std::holds_alternative<ArrayPtr>(*element) ||
-                                    !std::get<ArrayPtr>(*element)) {
-                                    (*array)->elements[array_index] = ArrayPtr(new ArrayValue);
-                                    auto &length = (*array)->row_lengths[row];
-                                    length =
-                                        std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
-                                }
-                                return (*array)->elements.at(array_index);
-                            }
-                            if (writing) {
-                                if (array->use_count() > 1)
-                                    *array = ArrayPtr(new ArrayValue(**array));
-                                if ((*array)->elements.size() >= 1'000'000)
-                                    throw Error(ErrorKind::vm, "array element limit reached");
-                                (*array)->elements[array_index] = value;
-                                auto &length = (*array)->row_lengths[row];
-                                length = std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
-                                return value;
-                            }
-                            const auto length = (*array)->row_lengths.find(row);
-                            if (length == (*array)->row_lengths.end() || col >= length->second)
-                                return std::monostate{};
-                            const auto *element = (*array)->elements.find(array_index);
-                            return element ? *element : Value{std::int32_t{0}};
-                        }
-                        const bool cacheable =
-                            !multi_target && name != "depth" && name != "layer" &&
-                            (store != &engine || (name != "event_type" && name != "event_number"));
-                        auto &cached = scratch.variable_cache[id % scratch.variable_cache.size()];
-                        const bool cache_hit = cacheable && cached.symbol == id && cached.store == store &&
-                                               cached.value && cached.generation == store->serial();
-                        if (writing) {
-                            Value *destination_pointer = nullptr;
-                            if (cache_hit) {
-                                destination_pointer = cached.value;
-                            } else if (store == &locals && indexed_name.empty()) {
-#if REGML_WIIU
-                                if (code == 44 && pc == 24)
-                                    wiiu_load_trace("local-store.insert.begin");
-#endif
-                                destination_pointer = &store->try_emplace(name).first->second;
-#if REGML_WIIU
-                                if (code == 44 && pc == 24)
-                                    wiiu_load_trace("local-store.insert.end");
-#endif
-                            } else {
-                                destination_pointer = &(*store)[name];
-                            }
-                            Value &destination = *destination_pointer;
-                            destination = value;
-                            if (!struct_store && !static_store && store != &engine && store != &globals &&
-                                store != &locals)
-                                note_instance_geometry_write(store, name);
-                            if (!struct_store && !static_store && store != &engine && store != &globals &&
-                                store != &locals && (name == "depth" || name == "layer")) {
-                                const bool manual_depth = name == "depth";
-                                bool marked = false;
-                                auto mark_instance = [&](const InstancePtr &instance) {
-                                    if (instance && &instance->vars == store) {
-                                        instance->manual_depth = manual_depth;
-                                        marked = true;
-                                    }
-                                };
-                                mark_instance(self);
-                                mark_instance(other);
-                                if (!marked)
-                                    if (const auto found = instance_store_owners.find(store);
-                                        found != instance_store_owners.end())
-                                        found->second->manual_depth = manual_depth;
-                            }
-                            if (cacheable)
-                                cached = {store, &destination, static_cast<std::uint32_t>(id),
-                                          cache_stamp(store),
-                                          static_cast<std::uint32_t>(engine.size())};
-                            if (store == &engine && name == "room")
-                                pending_room = number(value);
-                            if (!struct_store && !static_store && store != &engine && store != &globals &&
-                                store != &locals) {
-                                if (name == "speed" || name == "direction") {
-                                    const double rad = value_number(store->at("direction")) *
-                                                       3.141592653589793 / 180,
-                                                 speed = value_number(store->at("speed"));
-                                    (*store)["hspeed"] = speed * std::cos(rad);
-                                    (*store)["vspeed"] = -speed * std::sin(rad);
-                                }
-                                if (name == "hspeed" || name == "vspeed") {
-                                    const double h = value_number(store->at("hspeed")),
-                                                 v = value_number(store->at("vspeed"));
-                                    (*store)["speed"] = gml_length(h, v);
-                                    if (h != 0 || v != 0)
-                                        (*store)["direction"] =
-                                            gml_direction(-v, h);
-                                }
-                            }
-                            return value;
-                        }
-                        if (name == "instance_count")
-                            return static_cast<std::int32_t>(instances.size());
-                        Value *found_value = cache_hit ? cached.value : nullptr;
-                        if (!found_value) {
-                            const auto it = store->find(name);
-                            if (it != store->end()) {
-                                found_value = &it->second;
-                                if (cacheable)
-                                    cached = {store, found_value, static_cast<std::uint32_t>(id),
-                                              cache_stamp(store),
-                                              static_cast<std::uint32_t>(engine.size())};
-                            }
-                        }
-                        if (!found_value && struct_store) {
-                            const StructValue *struct_target =
-                                explicit_struct ? explicit_struct.get() : struct_self.get();
-                            if (const auto *inherited =
-                                    find_struct_variable(struct_target->static_parent.get(), name))
-                                return *inherited;
-                        }
-                        if (!found_value && (name.starts_with("u_") || name.starts_with("tex_")))
-                            return std::int32_t{-1};
-                        if (!found_value)
-                            return std::int32_t{0};
-                        return *found_value;
-                    };
-                    if (multi_target) {
-                        bool found = false;
-                        visit_target_candidates(scope, [&](const InstancePtr &target) {
-                            if (target->alive && !target->deactivated) {
-                                access(&target->vars);
-                                found = true;
-                            }
-                            return false;
-                        });
-                        if (!found)
-                            return value;
-                        return value;
-                    }
-                    return access(store);
-                };
                 switch (opcode) {
                 case Opcode::push_i:
                 case Opcode::push:
@@ -6575,6 +6650,37 @@ struct GameSession::Impl {
                 case Opcode::bit_xor:
                 case Opcode::shl:
                 case Opcode::shr: {
+                    if (opcode == Opcode::cmp && stack.size() >= 2) {
+                        // Integer and boolean operands: compare_numbers() on the converted doubles
+                        // gives the exact integer result whenever the epsilon is below 1, so skip
+                        // the conversion and the soft-float compares (most compares in battle).
+                        const auto &right_slot = stack.back();
+                        const auto &left_slot = stack[stack.size() - 2];
+                        const auto right_index = right_slot.index(), left_index = left_slot.index();
+                        std::uint64_t epsilon_bits = 0;
+                        std::memcpy(&epsilon_bits, &comparison_epsilon, sizeof epsilon_bits);
+                        const bool exact = (epsilon_bits >> 63) != 0 || epsilon_bits < 0x3ff0000000000000ULL;
+                        const auto kind = ins.comparison();
+                        if ((right_index == 0 || right_index == 2) && (left_index == 0 || left_index == 2) &&
+                            exact && kind >= 1 && kind <= 6) {
+                            const std::int32_t a = left_index == 0 ? *std::get_if<std::int32_t>(&left_slot)
+                                                                   : (*std::get_if<bool>(&left_slot) ? 1 : 0);
+                            const std::int32_t b = right_index == 0 ? *std::get_if<std::int32_t>(&right_slot)
+                                                                    : (*std::get_if<bool>(&right_slot) ? 1 : 0);
+                            const bool result = kind == 1   ? a < b
+                                                : kind == 2 ? a <= b
+                                                : kind == 3 ? a == b
+                                                : kind == 4 ? a != b
+                                                : kind == 5 ? a >= b
+                                                            : a > b;
+                            stack.pop_back();
+                            stack.pop_back();
+                            stack_types.pop_back();
+                            stack_types.pop_back();
+                            push(result);
+                            break;
+                        }
+                    }
                     const auto right = pop(), left = pop();
                     if (opcode == Opcode::cmp && (std::holds_alternative<std::monostate>(left) ||
                                                   std::holds_alternative<std::monostate>(right))) {
@@ -6732,6 +6838,17 @@ struct GameSession::Impl {
                     const auto symbol = static_cast<std::size_t>(ins.symbol_id);
                     const auto &name = linked.functions.at(symbol).name;
                     const auto count = static_cast<std::size_t>(ins.word & 0xffff);
+                    auto &target = call_target(symbol, name);
+                    if (target.fast != 0 && count == 1 && !profile_tick_timing && !stack.empty()) {
+                        if (const auto *argument = std::get_if<std::int32_t>(&stack.back())) {
+                            if (auto result = fast_builtin(target.fast, *argument, self, other)) {
+                                stack.pop_back();
+                                stack_types.pop_back();
+                                push(std::move(*result));
+                                break;
+                            }
+                        }
+                    }
                     auto &args = scratch.arguments;
                     args.clear();
                     if (count > stack.size())
@@ -6741,7 +6858,6 @@ struct GameSession::Impl {
                         args.push_back(pop());
                     // Resolve each function symbol once: scripts jump straight to
                     // execute(), built-ins skip the name hash and go to their group.
-                    auto &target = call_target(symbol, name);
                     Value result;
                     if (target.kind == CallTarget::script) {
                         result = execute(target.code, self, args, other, struct_self);
@@ -6766,45 +6882,49 @@ struct GameSession::Impl {
                     break;
                 }
                 case Opcode::call_v: {
-                    const auto count = static_cast<std::size_t>(ins.word & 0xff);
-                    if (stack.size() < count + 2)
-                        throw Error(ErrorKind::vm, "CALLV argument stack underflow", program.origin + pc);
-                    const auto function = pop();
-                    const auto receiver = pop();
-                    auto &args = scratch.arguments;
-                    args.clear();
-                    args.reserve(count);
-                    for (std::size_t i = 0; i < count; ++i)
-                        args.push_back(pop());
-                    Value result;
-                    if (const auto *callable = std::get_if<CallablePtr>(&function)) {
-                        if (!*callable || !(*callable)->invoke)
-                            throw Error(ErrorKind::vm, "CALLV received an empty callable",
-                                        program.origin + pc);
-                        if (!(*callable)->bound && (*callable)->symbol_id != Instruction::no_symbol) {
-                            if (const auto *object = std::get_if<StructPtr>(&receiver))
+                    // Rare in practice: kept out of line so the hot loop stays small enough for
+                    // the DSi's ITCM (calls through a variable).
+                    [&]() REGML_NOINLINE_LAMBDA {
+                        const auto count = static_cast<std::size_t>(ins.word & 0xff);
+                        if (stack.size() < count + 2)
+                            throw Error(ErrorKind::vm, "CALLV argument stack underflow", program.origin + pc);
+                        const auto function = pop();
+                        const auto receiver = pop();
+                        auto &args = scratch.arguments;
+                        args.clear();
+                        args.reserve(count);
+                        for (std::size_t i = 0; i < count; ++i)
+                            args.push_back(pop());
+                        Value result;
+                        if (const auto *callable = std::get_if<CallablePtr>(&function)) {
+                            if (!*callable || !(*callable)->invoke)
+                                throw Error(ErrorKind::vm, "CALLV received an empty callable",
+                                            program.origin + pc);
+                            if (!(*callable)->bound && (*callable)->symbol_id != Instruction::no_symbol) {
+                                if (const auto *object = std::get_if<StructPtr>(&receiver))
+                                    result =
+                                        invoke_function((*callable)->symbol_id, args, {}, other, *object);
+                                else
+                                    result = invoke_function((*callable)->symbol_id, args,
+                                                             instance_for_value(receiver, self, other), other);
+                            } else {
+                                const auto caller = instance_for_value(receiver, self, other);
                                 result =
-                                    invoke_function((*callable)->symbol_id, args, {}, other, *object);
+                                    (*callable)->invoke(args, caller ? std::optional<int>{caller->id} : std::nullopt);
+                            }
+                        } else if (const auto *reference = std::get_if<FunctionReference>(&function)) {
+                            if (const auto *object = std::get_if<StructPtr>(&receiver))
+                                result = invoke_function(reference->symbol_id, args, {}, other, *object);
                             else
-                                result = invoke_function((*callable)->symbol_id, args,
+                                result = invoke_function(reference->symbol_id, args,
                                                          instance_for_value(receiver, self, other), other);
                         } else {
-                            const auto caller = instance_for_value(receiver, self, other);
-                            result =
-                                (*callable)->invoke(args, caller ? std::optional<int>{caller->id} : std::nullopt);
+                            throw Error(ErrorKind::unsupported, "CALLV requires a function value",
+                                        program.origin + pc);
                         }
-                    } else if (const auto *reference = std::get_if<FunctionReference>(&function)) {
-                        if (const auto *object = std::get_if<StructPtr>(&receiver))
-                            result = invoke_function(reference->symbol_id, args, {}, other, *object);
-                        else
-                            result = invoke_function(reference->symbol_id, args,
-                                                     instance_for_value(receiver, self, other), other);
-                    } else {
-                        throw Error(ErrorKind::unsupported, "CALLV requires a function value",
-                                    program.origin + pc);
-                    }
-                    args.clear();
-                    push(std::move(result));
+                        args.clear();
+                        push(std::move(result));
+                    }();
                     break;
                 }
                 case Opcode::ret:
@@ -6822,83 +6942,121 @@ struct GameSession::Impl {
                     break;
                 }
                 case Opcode::push_env: {
-                    const int scope = scope_number(pop());
-                    int target = scope;
-                    StructPtr struct_target;
-                    bool target_is_struct = false;
-                    if (scope == -9) {
-                        Value target_value = pop();
-                        if (const auto *value = std::get_if<StructPtr>(&target_value)) {
-                            struct_target = *value;
-                            target_is_struct = true;
-                        } else if (std::holds_alternative<std::monostate>(target_value)) {
-                            // `with (undefined)` has no instances to visit. Several games use
-                            // undefined as the empty value for an optional instance handle.
-                            target = -4;
-                        } else {
-                            // `with` accepts a numeric instance ID, but arbitrary numeric
-                            // sentinels are valid expressions too. An ID outside the VM's
-                            // 32-bit instance/object range cannot match anything, so treat it
-                            // like noone instead of aborting the enclosing event.
-                            const double target_number = value_number(target_value);
-                            target = std::isfinite(target_number) && target_number >= INT32_MIN &&
-                                             target_number <= INT32_MAX
-                                         ? static_cast<int>(target_number)
-                                         : -4;
+                    // Rare in practice: kept out of line so the hot loop stays small enough for
+                    // the DSi's ITCM (with (...) entry).
+                    [&]() REGML_NOINLINE_LAMBDA {
+                        const int scope = scope_number(pop());
+                        int target = scope;
+                        StructPtr struct_target;
+                        bool target_is_struct = false;
+                        if (scope == -9) {
+                            Value target_value = pop();
+                            if (const auto *value = std::get_if<StructPtr>(&target_value)) {
+                                struct_target = *value;
+                                target_is_struct = true;
+                            } else if (std::holds_alternative<std::monostate>(target_value)) {
+                                // `with (undefined)` has no instances to visit. Several games use
+                                // undefined as the empty value for an optional instance handle.
+                                target = -4;
+                            } else {
+                                // `with` accepts a numeric instance ID, but arbitrary numeric
+                                // sentinels are valid expressions too. An ID outside the VM's
+                                // 32-bit instance/object range cannot match anything, so treat it
+                                // like noone instead of aborting the enclosing event.
+                                const double target_number = value_number(target_value);
+                                target = std::isfinite(target_number) && target_number >= INT32_MIN &&
+                                                 target_number <= INT32_MAX
+                                             ? static_cast<int>(target_number)
+                                             : -4;
+                            }
                         }
-                    }
-                    if (environment_count == environments.size())
-                        environments.emplace_back();
-                    auto &environment = environments[environment_count];
-                    environment.saved = self;
-                    environment.saved_other = other;
-                    environment.saved_struct = struct_self;
-                    environment.index = 0;
-                    environment.struct_scope = false;
-                    environment.choices.clear();
-                    if (target_is_struct) {
-                        if (struct_target) {
-                            if (code == 8376 && std::getenv("REGML_TRACE_PARTICLE_SCOPE")) {
-                                static std::size_t particle_scope_traces = 0;
-                                if (particle_scope_traces++ < 32) {
-                                    std::cerr << "particle struct scope pc=" << std::hex
-                                              << (program.origin + pc) << std::dec;
-                                    constexpr std::string_view fields[] = {"timer",
-                                                                           "x",
-                                                                           "y",
-                                                                           "hspeed",
-                                                                           "vspeed",
-                                                                           "gravity",
-                                                                           "friction",
-                                                                           "image_index",
-                                                                           "image_speed",
-                                                                           "image_alpha",
-                                                                           "fadeout_speed",
-                                                                           "sprite_index",
-                                                                           "animation_mode",
-                                                                           "lifetime",
-                                                                           "particle_step_func"};
-                                    for (const auto field : fields) {
-                                        const auto value = struct_target->variables.find(field);
-                                        std::cerr << " " << field << '='
-                                                  << (value == struct_target->variables.end()
-                                                          ? "<missing>"
-                                                          : value_text(value->second));
+                        if (environment_count == environments.size())
+                            environments.emplace_back();
+                        auto &environment = environments[environment_count];
+                        environment.saved = self;
+                        environment.saved_other = other;
+                        environment.saved_struct = struct_self;
+                        environment.index = 0;
+                        environment.struct_scope = false;
+                        environment.choices.clear();
+                        if (target_is_struct) {
+                            if (struct_target) {
+                                if (code == 8376 && std::getenv("REGML_TRACE_PARTICLE_SCOPE")) {
+                                    static std::size_t particle_scope_traces = 0;
+                                    if (particle_scope_traces++ < 32) {
+                                        std::cerr << "particle struct scope pc=" << std::hex
+                                                  << (program.origin + pc) << std::dec;
+                                        constexpr std::string_view fields[] = {"timer",
+                                                                               "x",
+                                                                               "y",
+                                                                               "hspeed",
+                                                                               "vspeed",
+                                                                               "gravity",
+                                                                               "friction",
+                                                                               "image_index",
+                                                                               "image_speed",
+                                                                               "image_alpha",
+                                                                               "fadeout_speed",
+                                                                               "sprite_index",
+                                                                               "animation_mode",
+                                                                               "lifetime",
+                                                                               "particle_step_func"};
+                                        for (const auto field : fields) {
+                                            const auto value = struct_target->variables.find(field);
+                                            std::cerr << " " << field << '='
+                                                      << (value == struct_target->variables.end()
+                                                              ? "<missing>"
+                                                              : value_text(value->second));
+                                        }
+                                        std::cerr << '\n';
                                     }
-                                    std::cerr << '\n';
+                                }
+                                environment.struct_scope = true;
+                                ++environment_count;
+                                other = self;
+                                self.reset();
+                                struct_self = std::move(struct_target);
+                            } else {
+                                environment.saved.reset();
+                                environment.saved_other.reset();
+                                environment.saved_struct = {};
+                                next = ins.branch_target_value();
+    #if REGML_DSI
+                                if (streamed) {
+                                    if (next < program.byte_length) {
+                                        const auto &end = fetch_streamed(next);
+                                        if (end.opcode() == Opcode::pop_env)
+                                            next += end.size;
+                                    }
+                                } else
+    #endif
+                                if (const auto found = instruction_at(next)) {
+                                    const auto &end = program.instructions.at(*found);
+                                    if (end.opcode() == Opcode::pop_env)
+                                        next += end.size;
                                 }
                             }
-                            environment.struct_scope = true;
-                            ++environment_count;
-                            other = self;
-                            self.reset();
-                            struct_self = std::move(struct_target);
+                            return;
+                        }
+                        if (target == -1) {
+                            if (self)
+                                environment.choices.push_back(self);
+                        } else if (target == -2) {
+                            if (other && other->alive)
+                                environment.choices.push_back(other);
                         } else {
+                            visit_target_candidates(target, [&](const InstancePtr &instance) {
+                                if (instance->alive && !instance->deactivated)
+                                    environment.choices.push_back(instance);
+                                return false;
+                            });
+                        }
+                        if (environment.choices.empty()) {
                             environment.saved.reset();
                             environment.saved_other.reset();
                             environment.saved_struct = {};
                             next = ins.branch_target_value();
-#if REGML_DSI
+    #if REGML_DSI
                             if (streamed) {
                                 if (next < program.byte_length) {
                                     const auto &end = fetch_streamed(next);
@@ -6906,152 +7064,126 @@ struct GameSession::Impl {
                                         next += end.size;
                                 }
                             } else
-#endif
+    #endif
                             if (const auto found = instruction_at(next)) {
                                 const auto &end = program.instructions.at(*found);
                                 if (end.opcode() == Opcode::pop_env)
                                     next += end.size;
                             }
+                        } else {
+                            ++environment_count;
+                            other = self;
+                            self = environment.choices[0];
+                            struct_self = {};
                         }
-                        break;
-                    }
-                    if (target == -1) {
-                        if (self)
-                            environment.choices.push_back(self);
-                    } else if (target == -2) {
-                        if (other && other->alive)
-                            environment.choices.push_back(other);
-                    } else {
-                        visit_target_candidates(target, [&](const InstancePtr &instance) {
-                            if (instance->alive && !instance->deactivated)
-                                environment.choices.push_back(instance);
-                            return false;
-                        });
-                    }
-                    if (environment.choices.empty()) {
-                        environment.saved.reset();
-                        environment.saved_other.reset();
-                        environment.saved_struct = {};
-                        next = ins.branch_target_value();
-#if REGML_DSI
-                        if (streamed) {
-                            if (next < program.byte_length) {
-                                const auto &end = fetch_streamed(next);
-                                if (end.opcode() == Opcode::pop_env)
-                                    next += end.size;
-                            }
-                        } else
-#endif
-                        if (const auto found = instruction_at(next)) {
-                            const auto &end = program.instructions.at(*found);
-                            if (end.opcode() == Opcode::pop_env)
-                                next += end.size;
-                        }
-                    } else {
-                        ++environment_count;
-                        other = self;
-                        self = environment.choices[0];
-                        struct_self = {};
-                    }
+                    }();
                     break;
                 }
                 case Opcode::pop_env: {
-                    if (environment_count == 0)
-                        throw Error(ErrorKind::vm, "environment underflow");
-                    auto &e = environments[environment_count - 1];
-                    if (e.struct_scope) {
-                        self = e.saved;
-                        other = e.saved_other;
-                        struct_self = e.saved_struct;
-                        --environment_count;
-                        e.saved.reset();
-                        e.saved_other.reset();
-                        e.saved_struct = {};
-                        e.struct_scope = false;
-                        break;
-                    }
-                    if (!ins.environment_exit() && ++e.index < e.choices.size()) {
-                        self = e.choices[e.index];
-                        struct_self = {};
-                        next = ins.branch_target_value();
-                    } else {
-                        self = e.saved;
-                        other = e.saved_other;
-                        struct_self = e.saved_struct;
-                        --environment_count;
-                        e.choices.clear();
-                        if (e.choices.capacity() > 64)
-                            std::vector<InstancePtr>{}.swap(e.choices);
-                        e.saved.reset();
-                        e.saved_other.reset();
-                        e.saved_struct = {};
-                    }
+                    // Rare in practice: kept out of line so the hot loop stays small enough for
+                    // the DSi's ITCM (with (...) loop step and exit).
+                    [&]() REGML_NOINLINE_LAMBDA {
+                        if (environment_count == 0)
+                            throw Error(ErrorKind::vm, "environment underflow");
+                        auto &e = environments[environment_count - 1];
+                        if (e.struct_scope) {
+                            self = e.saved;
+                            other = e.saved_other;
+                            struct_self = e.saved_struct;
+                            --environment_count;
+                            e.saved.reset();
+                            e.saved_other.reset();
+                            e.saved_struct = {};
+                            e.struct_scope = false;
+                            return;
+                        }
+                        if (!ins.environment_exit() && ++e.index < e.choices.size()) {
+                            self = e.choices[e.index];
+                            struct_self = {};
+                            next = ins.branch_target_value();
+                        } else {
+                            self = e.saved;
+                            other = e.saved_other;
+                            struct_self = e.saved_struct;
+                            --environment_count;
+                            e.choices.clear();
+                            if (e.choices.capacity() > 64)
+                                std::vector<InstancePtr>{}.swap(e.choices);
+                            e.saved.reset();
+                            e.saved_other.reset();
+                            e.saved_struct = {};
+                        }
+                    }();
                     break;
                 }
                 case Opcode::extended: {
-                    const auto sub = regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(ins.word));
-                    if (sub == -11) {
-                        if (ins.immediate_kind != Instruction::ImmediateKind::int32)
-                            throw Error(ErrorKind::malformed, "pushref has no 32-bit reference");
-                        if (ins.symbol_id != Instruction::no_symbol)
-                            push(FunctionReference{ins.symbol_id});
-                        else
-                            push(ins.immediate_i32());
-                    } else if (sub == -1) {
-                        if (stack.empty() || number(stack.back()) < 0 || number(stack.back()) >= 32000)
-                            throw Error(ErrorKind::vm, "legacy two-dimensional array index out of range");
-                    } else if (sub == -2 || sub == -4) {
-                        const auto index = number(pop());
-                        const auto array_value = pop();
-                        const auto *array = std::get_if<ArrayPtr>(&array_value);
-                        if (index < 0 || index >= 32000 * 32000)
-                            throw Error(ErrorKind::vm, "invalid multi-dimensional array access");
-                        if (!array || !*array) {
+                    // Rare in practice: kept out of line so the hot loop stays small enough for
+                    // the DSi's ITCM (extended opcodes).
+                    [&]() REGML_NOINLINE_LAMBDA {
+                        const auto sub = regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(ins.word));
+                        if (sub == -11) {
+                            if (ins.immediate_kind != Instruction::ImmediateKind::int32)
+                                throw Error(ErrorKind::malformed, "pushref has no 32-bit reference");
+                            if (ins.symbol_id != Instruction::no_symbol)
+                                push(FunctionReference{ins.symbol_id});
+                            else
+                                push(ins.immediate_i32());
+                        } else if (sub == -1) {
+                            if (stack.empty() || number(stack.back()) < 0 || number(stack.back()) >= 32000)
+                                throw Error(ErrorKind::vm, "legacy two-dimensional array index out of range");
+                        } else if (sub == -2 || sub == -4) {
+                            const auto index = number(pop());
+                            const auto array_value = pop();
+                            const auto *array = std::get_if<ArrayPtr>(&array_value);
+                            if (index < 0 || index >= 32000 * 32000)
+                                throw Error(ErrorKind::vm, "invalid multi-dimensional array access");
+                            if (!array || !*array) {
+                                if (sub == -2) {
+                                    push(std::monostate{});
+                                    return;
+                                }
+                                throw Error(ErrorKind::vm, "invalid multi-dimensional array access");
+                            }
+                            auto *found = (*array)->elements.find(index);
                             if (sub == -2) {
-                                push(std::monostate{});
-                                break;
+                                push(found ? *found : Value{std::monostate{}});
+                            } else {
+                                if (!found || !std::holds_alternative<ArrayPtr>(*found) ||
+                                    !std::get<ArrayPtr>(*found)) {
+                                    (*array)->elements[index] = ArrayPtr(new ArrayValue);
+                                    auto &length = (*array)->row_lengths[index / 32000];
+                                    length = std::max<std::int32_t>(length,
+                                                                    static_cast<std::int32_t>(index % 32000 + 1));
+                                }
+                                push((*array)->elements.at(index));
                             }
-                            throw Error(ErrorKind::vm, "invalid multi-dimensional array access");
-                        }
-                        auto *found = (*array)->elements.find(index);
-                        if (sub == -2) {
-                            push(found ? *found : Value{std::monostate{}});
-                        } else {
-                            if (!found || !std::holds_alternative<ArrayPtr>(*found) ||
-                                !std::get<ArrayPtr>(*found)) {
-                                (*array)->elements[index] = ArrayPtr(new ArrayValue);
-                                auto &length = (*array)->row_lengths[index / 32000];
-                                length = std::max<std::int32_t>(length,
-                                                                static_cast<std::int32_t>(index % 32000 + 1));
-                            }
-                            push((*array)->elements.at(index));
-                        }
-                    } else if (sub == -3) {
-                        const auto index = number(pop());
-                        const auto array_value = pop();
-                        const auto value = pop();
-                        const auto *array = std::get_if<ArrayPtr>(&array_value);
-                        if (!array || !*array || index < 0 || index >= 32000 * 32000)
-                            throw Error(ErrorKind::vm, "invalid multi-dimensional array assignment");
-                        (*array)->elements[index] = value;
-                        auto &length = (*array)->row_lengths[index / 32000];
-                        length = std::max<std::int32_t>(length, static_cast<std::int32_t>(index % 32000 + 1));
-                    } else if (sub == -5) {
-                        (void)pop();
-                    } else if (sub == -6) {
-                        push(static_initialized.contains(code));
-                    } else if (sub == -7) {
-                        static_initialized.insert(code);
-                    } else if (sub == -8 || sub == -9) {
-                        // The VM owns array values through reference-counted ArrayPtr values, so
-                        // savearef/restorearef's temporary GC roots need no extra bookkeeping.
-                    } else if (sub == -10) {
-                        const Value value = pop();
-                        push(value);
-                        push(std::holds_alternative<std::monostate>(value));
-                    } else
-                        throw Error(ErrorKind::unsupported,
-                                    "native extended opcode pending: " + std::to_string(sub));
+                        } else if (sub == -3) {
+                            const auto index = number(pop());
+                            const auto array_value = pop();
+                            const auto value = pop();
+                            const auto *array = std::get_if<ArrayPtr>(&array_value);
+                            if (!array || !*array || index < 0 || index >= 32000 * 32000)
+                                throw Error(ErrorKind::vm, "invalid multi-dimensional array assignment");
+                            (*array)->elements[index] = value;
+                            auto &length = (*array)->row_lengths[index / 32000];
+                            length = std::max<std::int32_t>(length, static_cast<std::int32_t>(index % 32000 + 1));
+                        } else if (sub == -5) {
+                            (void)pop();
+                        } else if (sub == -6) {
+                            push(static_initialized.contains(code));
+                        } else if (sub == -7) {
+                            static_initialized.insert(code);
+                        } else if (sub == -8 || sub == -9) {
+                            // The VM owns array values through reference-counted ArrayPtr values, so
+                            // savearef/restorearef's temporary GC roots need no extra bookkeeping.
+                        } else if (sub == -10) {
+                            const Value value = pop();
+                            push(value);
+                            push(std::holds_alternative<std::monostate>(value));
+                        } else
+                            throw Error(ErrorKind::unsupported,
+                                        "native extended opcode pending: " + std::to_string(sub));
+                    }();
                     break;
                 }
                 default:
@@ -7060,11 +7192,16 @@ struct GameSession::Impl {
                 }
                 if (!streamed) {
                     if (next != pc + ins.size && next != program.byte_length) {
-                        const auto target = instruction_at(next);
-                        if (!target)
-                            throw Error(ErrorKind::vm, "program counter is not an instruction boundary",
-                                        program.origin + next);
-                        instruction_index = *target;
+                        const auto hinted_index = ins.branch_target_index_plus_one();
+                        if (hinted_index != 0 && ins.has_branch_target() && next == ins.branch_target_value()) {
+                            instruction_index = hinted_index - 1;
+                        } else {
+                            const auto target = instruction_at(next);
+                            if (!target)
+                                throw Error(ErrorKind::vm, "program counter is not an instruction boundary",
+                                            program.origin + next);
+                            instruction_index = *target;
+                        }
                     } else {
                         ++instruction_index;
                     }

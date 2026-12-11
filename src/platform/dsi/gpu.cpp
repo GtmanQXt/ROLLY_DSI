@@ -1231,6 +1231,78 @@ bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, 
     return true;
 }
 
+bool dsi_gpu_cached_glyphs_v16(std::uint64_t key, std::span<const DsiGlyphQuad> quads, unsigned tint,
+                               double opacity) {
+    CachedTexture *tex = lookup_cached_tex(key);
+    if (!tex || tex->gl_id <= 0) {
+        return false;
+    }
+    touch_lru(*tex);
+    if (quads.empty()) {
+        return true;
+    }
+    ensure_hw_initialized();
+    const Color4 c = unpack_tint_opacity(tint, opacity);
+    bool visible = false;
+    const std::uint32_t fmt = make_poly_fmt(c.a, visible);
+    if (!visible) {
+        return true;
+    }
+    if (s_bound_gl_id != tex->gl_id) {
+        s_bound_gl_id = tex->gl_id;
+        glBindTexture(0, tex->gl_id);
+    }
+    if (s_bound_poly_fmt != fmt) {
+        s_bound_poly_fmt = fmt;
+        glPolyFmt(fmt);
+    }
+    const std::uint32_t color_key =
+        (static_cast<std::uint32_t>(c.r) << 16) | (static_cast<std::uint32_t>(c.g) << 8) | c.b;
+    if (s_bound_color != color_key) {
+        s_bound_color = color_key;
+        glColor3b(c.r, c.g, c.b);
+    }
+    const int max_x = s_viewport_w * static_cast<int>(kV16PerPixel);
+    const int max_y = s_viewport_h * static_cast<int>(kV16PerPixel);
+    // Texels of the image map to the texels the texture holds (fewer if it was uploaded smaller).
+    const int orig_w = std::max(1, tex->orig_w), orig_h = std::max(1, tex->orig_h);
+    const int used_w = tex->used_w, used_h = tex->used_h;
+    const auto to_s = [&](int texel) {
+        return static_cast<t16>(used_w == orig_w ? texel << 4 : (texel * used_w * 16) / orig_w);
+    };
+    const auto to_t = [&](int texel) {
+        return static_cast<t16>(used_h == orig_h ? texel << 4 : (texel * used_h * 16) / orig_h);
+    };
+    bool begun = false;
+    for (const auto &q : quads) {
+        if (q.x1 <= 0 || q.y1 <= 0 || q.x0 >= max_x || q.y0 >= max_y || q.x1 <= q.x0 || q.y1 <= q.y0) {
+            continue;
+        }
+        if (!begun) {
+            glBegin(GL_QUAD);
+            begun = true;
+        }
+        const t16 s0 = to_s(q.tx), s1 = to_s(q.tx + q.tw);
+        const t16 t0 = to_t(q.ty), t1 = to_t(q.ty + q.th);
+        const v16 z = next_depth();
+        glTexCoord2t16(s0, t0);
+        glVertex3v16(q.x0, q.y0, z);
+        glTexCoord2t16(s1, t0);
+        glVertex3v16(q.x1, q.y0, z);
+        glTexCoord2t16(s1, t1);
+        glVertex3v16(q.x1, q.y1, z);
+        glTexCoord2t16(s0, t1);
+        glVertex3v16(q.x0, q.y1, z);
+        ++s_frame_draw_calls;
+        ++s_flush_draw_calls;
+    }
+    if (begun) {
+        glEnd();
+    }
+    s_last_texture_id = static_cast<std::uint32_t>(tex->gl_id);
+    return true;
+}
+
 void dsi_gpu_image(std::span<const std::uint32_t> pixels,
                    int stride,
                    int left,

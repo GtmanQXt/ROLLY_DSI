@@ -49,9 +49,21 @@ $(BUILD)/%.o: %.cpp
 	@if [ "$<" = src/game.cpp ]; then python3 tools/dsi_itcm.py $@ $(ARM_NONE_EABI_PATH)arm-none-eabi-objcopy \
 	  $(ARM_NONE_EABI_PATH)arm-none-eabi-objdump $(ARM_NONE_EABI_PATH)arm-none-eabi-c++filt; fi
 
-$(BUILD)/$(NAME).elf: $(OBJS)
+# libgcc's soft-float double routines, linked into ITCM: the bytecode loop and the text drawing
+# call them all the time, and from main RAM they kept missing the 8 KB instruction cache
+# (unsigned division: src/platform/dsi/udiv_itcm.cpp). The linker script places every object
+# whose name contains .itcm in ITCM. About 3 KB of ITCM are left; if the link reports that
+# region `itcm' overflowed, drop _arm_muldivdf3 from this list first.
+LIBGCC_ITCM      := _arm_addsubdf3 _arm_muldivdf3 _arm_cmpdf2 _arm_fixdfsi _arm_fixunsdfsi
+LIBGCC_ITCM_OBJS := $(patsubst %,$(BUILD)/libgcc/%.itcm.o,$(LIBGCC_ITCM))
+
+$(BUILD)/libgcc/%.itcm.o:
+	@mkdir -p $(dir $@)
+	@$(ARM_NONE_EABI_PATH)arm-none-eabi-ar p "$$($(CXX) $(ARCH) -print-libgcc-file-name)" $*.o > $@
+
+$(BUILD)/$(NAME).elf: $(OBJS) $(LIBGCC_ITCM_OBJS)
 	@echo "  LD  $@"
-	@$(CXX) -o $@ $(OBJS) $(LDFLAGS)
+	@$(CXX) -o $@ $(OBJS) $(LIBGCC_ITCM_OBJS) $(LDFLAGS)
 	@python3 tools/dsi_embed_symbols.py $@ $(ARM_NONE_EABI_PATH)arm-none-eabi-nm
 	@$(ARM_NONE_EABI_PATH)arm-none-eabi-nm $@ | python3 -c "import sys; s = {l.split()[2]: int(l.split()[0], 16) \
 	  for l in sys.stdin if len(l.split()) == 3}; sys.exit(0 if s['__sbss_end'] <= s['__dtcm_data_top'] else \

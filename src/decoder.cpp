@@ -265,11 +265,15 @@ Program decode(BinaryView code, std::uint8_t version, DecodeLimits limits) {
         program.instructions.push_back(ins);
         offset += ins.size;
     }
-    for (const auto &ins : program.instructions) {
-        if (ins.has_branch_target() && ins.branch_target_value() != program.byte_length &&
-            !program.instruction_at(ins.branch_target_value()))
+    for (auto &ins : program.instructions) {
+        if (!ins.has_branch_target() || ins.branch_target_value() == program.byte_length)
+            continue;
+        const auto target = program.instruction_at(ins.branch_target_value());
+        if (!target)
             throw Error(ErrorKind::malformed, "branch targets an immediate payload instead of an instruction",
                         code.origin() + ins.offset);
+        if (*target < std::numeric_limits<std::uint32_t>::max())
+            ins.set_branch_target_index(*target);
     }
     return program;
 }

@@ -78,6 +78,15 @@ struct Instruction {
                has_reference();
     }
     [[nodiscard]] std::uint32_t branch_target_value() const noexcept { return reference_value(); }
+    // Branches keep their target offset in the low half of immediate_bits; decode() puts the
+    // target's instruction index plus one in the high half (0: not known), so a taken branch
+    // needs no search.
+    [[nodiscard]] std::uint32_t branch_target_index_plus_one() const noexcept {
+        return static_cast<std::uint32_t>(immediate_bits >> 32);
+    }
+    void set_branch_target_index(std::size_t index) noexcept {
+        immediate_bits = (immediate_bits & 0xffffffffULL) | (static_cast<std::uint64_t>(index + 1) << 32);
+    }
     [[nodiscard]] bool environment_exit() const noexcept { return (flags & 2U) != 0; }
     void set_environment_exit() noexcept { flags |= 2U; }
     void set_operand(std::uint32_t value) noexcept {
