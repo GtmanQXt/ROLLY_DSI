@@ -187,6 +187,23 @@ template <typename Engine> double canonical_double(Engine &engine) {
     return std::generate_canonical<double, 53>(engine);
 #endif
 }
+// value_number and assignment of a double, inline for the per-instance work of every frame
+// (motion, alarms) where the value is nearly always a double or an int already. Storing into
+// a Value that already holds a double is the same as assigning one, without the variant's
+// assignment machinery.
+inline double quick_number(const Value &value) {
+    if (const auto *real = std::get_if<double>(&value))
+        return *real;
+    if (const auto *integer = std::get_if<std::int32_t>(&value))
+        return *integer;
+    return value_number(value);
+}
+inline void store_double(Value &slot, double value) {
+    if (auto *real = std::get_if<double>(&slot))
+        *real = value;
+    else
+        slot = value;
+}
 // Truncates a double to int32 without soft-float library calls when its
 // magnitude is below 2^31; returns false for anything the slow path must check.
 inline bool fast_double_to_int32(double d, int &out) {
@@ -4584,37 +4601,75 @@ struct GameSession::Impl {
             keys.swap(keys_out);
         }
     }
+    // What each collision instance contributed to the last grid: the grid depends only on
+    // these, so when none of them changed (most instances of a room stand still), the sorted
+    // entries are reused instead of rebuilt and sorted again (1400 entries in Undertale's
+    // spike-maze room, several milliseconds a frame on the DSi).
+    struct CollisionGridFootprint {
+        const Instance *instance = nullptr;
+        std::int32_t left = 0, right = 0, top = 0, bottom = 0;
+        std::uint8_t kind = 0; // 0 skipped, 1 not a target, 2 invalid box, 3 large, 4 cells
+        bool operator==(const CollisionGridFootprint &) const = default;
+    };
+    std::vector<CollisionGridFootprint> collision_grid_footprints, collision_grid_footprints_next;
+    bool collision_grid_footprints_valid = false;
     void rebuild_collision_grid() {
-        collision_target_instance_count = 0;
-        collision_grid_entries.clear();
-        collision_grid_large_instances.clear();
+        auto &next = collision_grid_footprints_next;
+        next.resize(collision_instances.size());
+        std::size_t targets = 0;
         for (std::size_t index = 0; index < collision_instances.size(); ++index) {
             const auto &instance = collision_instances[index];
+            auto &footprint = next[index];
+            footprint = CollisionGridFootprint{};
+            footprint.instance = instance.get();
             if (!instance->alive || instance->object < 0 ||
                 static_cast<std::size_t>(instance->object) >= objects.size())
                 continue;
             instance->ensure_cached_vars();
-            ++collision_target_instance_count;
+            ++targets;
+            footprint.kind = 1;
             const auto box = bounds(*instance);
-            if (!box.valid)
+            if (!box.valid) {
+                footprint.kind = 2;
                 continue;
+            }
             std::int32_t left = 0, right = 0, top = 0, bottom = 0;
             std::size_t cell_count = 0;
             if (!collision_cell_range(box, left, right, top, bottom) ||
                 !collision_cell_count(left, right, top, bottom, cell_count)) {
+                footprint.kind = 3;
+                continue;
+            }
+            footprint.kind = 4;
+            footprint.left = left;
+            footprint.right = right;
+            footprint.top = top;
+            footprint.bottom = bottom;
+        }
+        collision_target_instance_count = targets;
+        collision_candidate_stamps.resize(collision_instances.size());
+        collision_grid_dirty = false;
+        if (collision_grid_footprints_valid && next == collision_grid_footprints)
+            return;
+        collision_grid_footprints.swap(next);
+        collision_grid_footprints_valid = true;
+        collision_grid_entries.clear();
+        collision_grid_large_instances.clear();
+        for (std::size_t index = 0; index < collision_grid_footprints.size(); ++index) {
+            const auto &footprint = collision_grid_footprints[index];
+            if (footprint.kind == 3) {
                 collision_grid_large_instances.push_back(index);
                 continue;
             }
-            (void)cell_count;
-            for (std::int64_t y = top; y <= bottom; ++y)
-                for (std::int64_t x = left; x <= right; ++x)
+            if (footprint.kind != 4)
+                continue;
+            for (std::int64_t y = footprint.top; y <= footprint.bottom; ++y)
+                for (std::int64_t x = footprint.left; x <= footprint.right; ++x)
                     collision_grid_entries.push_back(
                         {collision_cell_key(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)),
                          index});
         }
         sort_collision_grid_entries();
-        collision_candidate_stamps.resize(collision_instances.size());
-        collision_grid_dirty = false;
     }
     bool collect_collision_candidates(const Bounds &box) {
         collision_query_indices.clear();
@@ -17144,7 +17199,10 @@ struct GameSession::Impl {
                     auto &cv = i->ensure_cached_vars();
                     for (int a = 0; a < 12; ++a) {
                         auto &v = *cv.alarm[static_cast<std::size_t>(a)];
-                        const auto timer = number(v);
+                        const auto *integer = std::get_if<std::int32_t>(&v);
+                        if (integer && *integer <= 0) // unset (-1) or spent: number(v) would be the same
+                            continue;
+                        const auto timer = integer ? *integer : number(v);
                         if (timer > 0) {
                             v = std::int32_t{timer - 1};
                             if (timer == 1)
@@ -17162,17 +17220,17 @@ struct GameSession::Impl {
                     auto &cv = i->ensure_cached_vars();
                     auto &x_var = *cv.x;
                     auto &y_var = *cv.y;
-                    const double spatial_x_before = value_number(x_var);
-                    const double spatial_y_before = value_number(y_var);
-                    double h = value_number(*cv.hspeed), v = value_number(*cv.vspeed);
-                    const double friction = value_number(*cv.friction);
+                    const double spatial_x_before = quick_number(x_var);
+                    const double spatial_y_before = quick_number(y_var);
+                    double h = quick_number(*cv.hspeed), v = quick_number(*cv.vspeed);
+                    const double friction = quick_number(*cv.friction);
                     if (friction != 0 && (h != 0 || v != 0)) {
                         const double speed = gml_length(h, v);
                         const double next = std::max(0.0, speed - friction);
                         h *= next / speed;
                         v *= next / speed;
                     }
-                    const double gravity = value_number(*cv.gravity);
+                    const double gravity = quick_number(*cv.gravity);
                     if (gravity != 0) {
                         const double direction = value_number(*cv.gravity_direction);
                         if (direction == 0 || direction == 360)
@@ -17189,13 +17247,13 @@ struct GameSession::Impl {
                             v -= gravity * std::sin(angle);
                         }
                     }
-                    *cv.hspeed = h;
-                    *cv.vspeed = v;
-                    *cv.speed = h == 0 && v == 0 ? 0 : gml_length(h, v);
+                    store_double(*cv.hspeed, h);
+                    store_double(*cv.vspeed, v);
+                    store_double(*cv.speed, h == 0 && v == 0 ? 0.0 : gml_length(h, v));
                     if (h != 0 || v != 0)
-                        *cv.direction =
-                            gml_direction(-v, h);
-                    const int path_id = number(*cv.path_index);
+                        store_double(*cv.direction, gml_direction(-v, h));
+                    const auto *path_integer = std::get_if<std::int32_t>(&*cv.path_index);
+                    const int path_id = path_integer ? *path_integer : number(*cv.path_index);
                     if (path_id >= 0) {
                         const auto &path = paths.at(static_cast<std::size_t>(path_id));
                         if (path.length > 0) {
@@ -17262,12 +17320,12 @@ struct GameSession::Impl {
                                 event(i, 7, 8);
                         }
                     }
-                    const double next_x = value_number(x_var) + h;
-                    const double next_y = value_number(y_var) + v;
+                    const double next_x = quick_number(x_var) + h;
+                    const double next_y = quick_number(y_var) + v;
                     if (h != 0)
-                        x_var = next_x;
+                        store_double(x_var, next_x);
                     if (v != 0)
-                        y_var = next_y;
+                        store_double(y_var, next_y);
                     if (next_x != spatial_x_before || next_y != spatial_y_before)
                         update_spatial_instance(*i);
                     if (objects[static_cast<std::size_t>(i->object)].has_keyboard_events) {
