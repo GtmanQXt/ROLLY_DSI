@@ -44,7 +44,10 @@ struct LinkedPackage {
                                                           std::vector<std::uint8_t> &window,
                                                           std::size_t &window_offset) const;
     void release_program(std::size_t program_index);
-    void release_programs(std::span<const std::size_t> active_programs = {}, bool force = false);
+    // force: release even under the budget. emergency (out of RAM): keep only the active programs,
+    // not the recently used ones.
+    void release_programs(std::span<const std::size_t> active_programs = {}, bool force = false,
+                          bool emergency = false);
     // True when decoded programs should be released: on DSi they stay decoded while memory
     // allows, because re-decoding a script means reading it again from the SD card.
     [[nodiscard]] bool program_budget_exceeded() const noexcept;

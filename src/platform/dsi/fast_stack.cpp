@@ -104,4 +104,51 @@ regml_dsi_call_on_stack:
     .size regml_dsi_call_on_stack, . - regml_dsi_call_on_stack
     .popsection
 )");
+
+// Exception unwinding finds a function's unwind entry by binary search over the .ARM.exidx table,
+// which must be sorted by address. The linker sorts the table in output order, and the ITCM code
+// (0x01FF0000, below the main RAM code) is placed after .text, so its entries end up at the end of
+// the table and the search never finds them: an exception thrown through execute() (a script error,
+// or RAM running out inside a script) ended in std::terminate. libgcc asks this optional hook for
+// the table: answer with the sorted run that holds the address.
+extern "C" char __exidx_start[];
+extern "C" char __exidx_end[];
+extern "C" std::uintptr_t __gnu_Unwind_Find_exidx(std::uintptr_t pc, int *nrec) {
+    struct Run {
+        const std::uint32_t *first;
+        int count;
+        std::uintptr_t lowest;
+    };
+    static Run runs[8];
+    static int run_count = 0;
+    const auto *table = reinterpret_cast<const std::uint32_t *>(__exidx_start);
+    const int entries = static_cast<int>((__exidx_end - __exidx_start) / 8);
+    auto function_of = [&](int index) {
+        const std::uint32_t *entry = table + index * 2;
+        const auto offset = static_cast<std::int32_t>(entry[0] << 1) >> 1;
+        return reinterpret_cast<std::uintptr_t>(entry) + static_cast<std::uintptr_t>(offset);
+    };
+    if (run_count == 0) {
+        // Split the table into runs that are each sorted. Too many runs (not expected) leaves the
+        // rest of the table in the last one, as libgcc would search it.
+        int start = 0;
+        for (int i = 1; i <= entries; ++i) {
+            if (i == entries || (function_of(i) < function_of(i - 1) && run_count < 7)) {
+                runs[run_count++] = {table + start * 2, i - start, start < entries ? function_of(start) : 0};
+                start = i;
+            }
+        }
+    }
+    // The run whose first function is the highest one at or below pc.
+    const Run *best = nullptr;
+    for (int i = 0; i < run_count; ++i)
+        if (runs[i].count > 0 && runs[i].lowest <= pc && (!best || runs[i].lowest > best->lowest))
+            best = &runs[i];
+    if (!best) {
+        *nrec = entries;
+        return reinterpret_cast<std::uintptr_t>(table);
+    }
+    *nrec = best->count;
+    return reinterpret_cast<std::uintptr_t>(best->first);
+}
 #endif

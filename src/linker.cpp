@@ -579,20 +579,21 @@ bool LinkedPackage::program_budget_exceeded() const noexcept {
     return false;
 #endif
 }
-void LinkedPackage::release_programs(std::span<const std::size_t> active_programs, bool force) {
+void LinkedPackage::release_programs(std::span<const std::size_t> active_programs, bool force,
+                                     bool emergency) {
     if (!lazy_programs)
         return;
 #if REGML_DSI
-    if (!force && !program_budget_exceeded())
+    if (!force && !emergency && !program_budget_exceeded())
         return;
 #endif
 #if REGML_WII || REGML_DSI || REGML_LOW_MEMORY
 #if REGML_DSI
-    const std::size_t retained_program_limit = isDSiMode() ? 1024 * 1024 : 256 * 1024;
+    const std::size_t retained_program_limit = emergency ? 0 : isDSiMode() ? 1024 * 1024 : 256 * 1024;
 #else
-    constexpr std::size_t retained_program_limit = 1024 * 1024;
+    const std::size_t retained_program_limit = emergency ? 0 : 1024 * 1024;
 #endif
-    if (decoded_program_bytes <= retained_program_limit)
+    if (!emergency && decoded_program_bytes <= retained_program_limit)
         return;
     std::array<std::size_t, 192> retained{};
     std::size_t retained_count = 0, retained_bytes = 0;

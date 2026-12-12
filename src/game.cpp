@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "audio/sdl/audio.hpp"
 #include "bit_cast.hpp"
+#include "fs_compat.hpp"
 #include "gmrt_ir.hpp"
 #include "gmrt_project.hpp"
 #include "gmrt_vm.hpp"
@@ -4017,6 +4018,20 @@ struct GameSession::Impl {
 #define REGML_DSI_SKIP_DUST(object)
 #endif
 #if REGML_DSI
+    // Decoding a script needs a few contiguous KB. If the heap has none, drop every decoded
+    // script the call stack is not running and the CPU-side picture caches, then decode again:
+    // a battle's room entry decodes many scripts at once.
+    const Program &dsi_program_or_flush(std::size_t code) {
+        try {
+            return linked.program(package, code);
+        } catch (const std::bad_alloc &) {
+        }
+        linked.release_programs(std::span<const std::size_t>(active_program_stack.data(), depth), true, true);
+        assets.release_memory();
+        std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
+        std::printf("Poca RAM: scripts liberados (frame %lu)\n", static_cast<unsigned long>(frame));
+        return linked.program(package, code);
+    }
     // Running out of RAM mid-frame used to end the game with an error screen.
     // On the DSi the caches are already dropped by then, so finish the frame
     // as if it was drawn and carry on; only a burst (4 within 300 frames)
@@ -5081,8 +5096,36 @@ struct GameSession::Impl {
         wiiu_load_trace("room-payload.begin");
 #if REGML_DSI
         assets.evict_cpu_caches();
-#endif
+        {
+            const std::span<const std::size_t> running(active_program_stack.data(), depth);
+            // A battle's room entry decodes many scripts and loads its payload at once: start it
+            // with the decoded scripts and picture caches dropped when RAM is short.
+            if (dsi_free_heap_bytes() < 1536u * 1024u) {
+                linked.release_programs(running, true, true);
+                assets.release_memory();
+            }
+            auto &target = rooms[static_cast<std::size_t>(id)];
+            try {
+                load_room_payload(target);
+            } catch (const std::bad_alloc &) {
+                std::vector<Placement>{}.swap(target.instances);
+                std::vector<RoomLayer>{}.swap(target.layers);
+                std::unordered_map<int, std::size_t>{}.swap(target.layer_indices);
+                VariableStore{}.swap(target.views);
+                std::vector<Background>{}.swap(target.backgrounds);
+                std::vector<Tile>{}.swap(target.tiles);
+                target.payload_loaded = false;
+                linked.release_programs(running, true, true);
+                assets.release_memory();
+                std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
+                std::printf("Poca RAM al entrar en %.*s: reintento\n", static_cast<int>(target.name.size()),
+                            target.name.data());
+                load_room_payload(target);
+            }
+        }
+#else
         load_room_payload(rooms[static_cast<std::size_t>(id)]);
+#endif
         wiiu_load_trace("room-payload.end");
         std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
 #endif
@@ -6608,7 +6651,11 @@ struct GameSession::Impl {
         };
 #else
         constexpr bool streamed = false;
+#if REGML_DSI
+        const auto &program = dsi_program_or_flush(static_cast<std::size_t>(code));
+#else
         const auto &program = linked.program(package, static_cast<std::size_t>(code));
+#endif
 #endif
         if (program.byte_length == 0)
             return std::monostate{};
@@ -8059,13 +8106,13 @@ struct GameSession::Impl {
     }
     bool prepare_save_directory() const {
         std::error_code error;
-        if (std::filesystem::is_directory(save_dir, error))
+        if (fs::is_directory(save_dir, error))
             return true;
         error.clear();
-        std::filesystem::create_directories(save_dir, error);
+        fs::create_directories(save_dir, error);
         if (error)
             return false;
-        return std::filesystem::is_directory(save_dir, error) && !error;
+        return fs::is_directory(save_dir, error) && !error;
     }
     InstancePtr instance_for_value(const Value &value, InstancePtr self, InstancePtr other) {
         // A struct can be the receiver of a method call, but it is never an
@@ -8623,7 +8670,7 @@ struct GameSession::Impl {
             std::error_code error;
             const auto target = std::find_if(candidates.begin(), candidates.end(), [&](const auto &path) {
                 error.clear();
-                return std::filesystem::is_regular_file(path, error) && !error;
+                return fs::is_regular_file(path, error) && !error;
             });
             if (target == candidates.end())
                 throw Error(ErrorKind::io, "game_change package not found for " + request);
@@ -11257,7 +11304,7 @@ struct GameSession::Impl {
                     is_absolute_or_device_path(requested, requested_text) ? requested : save_dir / requested;
                 std::error_code error;
                 if (!path.parent_path().empty())
-                    std::filesystem::create_directories(path.parent_path(), error);
+                    fs::create_directories(path.parent_path(), error);
                 if (error)
                     return std::int32_t{-1};
                 try {
@@ -11276,7 +11323,7 @@ struct GameSession::Impl {
                     is_absolute_or_device_path(requested, requested_text) ? requested : save_dir / requested;
                 std::error_code error;
                 if (!path.parent_path().empty())
-                    std::filesystem::create_directories(path.parent_path(), error);
+                    fs::create_directories(path.parent_path(), error);
                 if (error)
                     throw Error(ErrorKind::io, "cannot create screenshot directory");
                 auto save_image = [&](const Canvas &image) {
@@ -11325,7 +11372,7 @@ struct GameSession::Impl {
                     absolute ? requested : save_dir / requested, requested};
                 for (const auto &candidate : candidates) {
                     std::error_code error;
-                    if (!std::filesystem::is_regular_file(candidate, error))
+                    if (!fs::is_regular_file(candidate, error))
                         continue;
                     return std::int32_t{assets.create_sprite_from_file(candidate, value_number(args[2]) != 0,
                                                                        value_number(args[3]) != 0,
@@ -11347,17 +11394,17 @@ struct GameSession::Impl {
                 const auto requested_text = text(0);
                 const std::filesystem::path requested(requested_text);
                 if (is_absolute_or_device_path(requested, requested_text))
-                    return std::filesystem::is_regular_file(requested, error);
+                    return fs::is_regular_file(requested, error);
                 if (requested.has_parent_path()) {
-                    if (std::filesystem::is_regular_file(requested, error))
+                    if (fs::is_regular_file(requested, error))
                         return true;
                     error.clear();
-                    return std::filesystem::is_regular_file(game_dir / requested, error);
+                    return fs::is_regular_file(game_dir / requested, error);
                 }
-                if (std::filesystem::is_regular_file(save_path(requested_text), error))
+                if (fs::is_regular_file(save_path(requested_text), error))
                     return true;
                 error.clear();
-                return std::filesystem::is_regular_file(game_dir / requested, error);
+                return fs::is_regular_file(game_dir / requested, error);
             }
             jump_19: // gen-jump
             if (name == "file_delete") {
@@ -11374,19 +11421,18 @@ struct GameSession::Impl {
                 if (!is_absolute_or_device_path(source, requested_text)) {
                     if (!source.has_parent_path()) {
                         const auto saved_source = save_path(requested_text);
-                        if (std::filesystem::is_regular_file(saved_source, error))
+                        if (fs::is_regular_file(saved_source, error))
                             source = saved_source;
                         else
                             source = game_dir / requested;
-                    } else if (!std::filesystem::is_regular_file(source, error))
+                    } else if (!fs::is_regular_file(source, error))
                         source = game_dir / requested;
                 }
                 const auto destination = save_path(text(1));
-                if (!prepare_save_directory() || !std::filesystem::is_regular_file(source, error))
+                if (!prepare_save_directory() || !fs::is_regular_file(source, error))
                     return false;
                 error.clear();
-                std::filesystem::copy_file(source, destination,
-                                           std::filesystem::copy_options::overwrite_existing, error);
+                fs::copy_file_overwrite(source, destination, error);
                 return !error;
             }
             jump_21: // gen-jump
@@ -13769,7 +13815,7 @@ struct GameSession::Impl {
                 std::error_code error;
                 if (path.is_relative() && !has_device_prefix(requested_text)) {
                     const auto game_path = game_dir / path;
-                    path = std::filesystem::is_regular_file(game_path, error) && !error
+                    path = fs::is_regular_file(game_path, error) && !error
                                ? game_path
                                : std::filesystem::current_path(error) / requested;
                 }
@@ -18185,7 +18231,7 @@ struct GameSession::Impl {
             return;
         } catch (const std::bad_alloc &) {
 #if REGML_WII || REGML_DSI
-            linked.release_programs({}, true);
+            linked.release_programs({}, true, true);
             assets.release_memory();
             std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
 #if REGML_WII
@@ -18201,7 +18247,7 @@ struct GameSession::Impl {
 #if REGML_DSI
             // A script that ran out of RAM reports "out of memory in <code>".
             if (std::string_view(error.what()).starts_with("out of memory")) {
-                linked.release_programs({}, true);
+                linked.release_programs({}, true, true);
                 assets.release_memory();
                 if (dsi_recover_from_oom(allocation_stage))
                     return;

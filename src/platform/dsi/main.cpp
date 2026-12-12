@@ -1,3 +1,4 @@
+#include "fs_compat.hpp"
 #include "lookup.hpp"
 #include "platform/dsi/fast_stack.hpp"
 #include "platform/dsi/gpu.hpp"
@@ -109,12 +110,12 @@ bool path_exists(const std::filesystem::path &path) noexcept {
 
 void ensure_directory_exists(const std::filesystem::path &dir) noexcept {
     std::error_code ec;
-    if (std::filesystem::is_directory(dir, ec)) {
+    if (regml::fs::is_directory(dir, ec)) {
         return;
     }
     ec.clear();
-    std::filesystem::create_directories(dir, ec);
-    if (std::filesystem::is_directory(dir, ec)) {
+    regml::fs::create_directories(dir, ec);
+    if (regml::fs::is_directory(dir, ec)) {
         return;
     }
     const auto parent = dir.parent_path();
@@ -205,7 +206,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi (v33: interprete reescrito)\n", static_cast<int>(regml::version.size()),
+    std::printf("reGML %.*s DSi (v34: guardado y combates sin crash)\n", static_cast<int>(regml::version.size()),
                 regml::version.data());
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",
@@ -286,9 +287,12 @@ int main(int argc, char **argv) {
         }
 
 #if REGML_BLOCKSDS
-        // Sampling profiler: always on in this test build, saved every 900 frames next to data.win.
-        regml::g_dsi_profile_path = (game_directory / "regml-pcprof.bin").string();
-        regml::dsi_profiler_start();
+        // Sampling profiler, only with regml-pcprof.enabled next to data.win: its histogram takes
+        // about 230 KB of heap, which battles need.
+        if (path_exists(game_directory / "regml-pcprof.enabled")) {
+            regml::g_dsi_profile_path = (game_directory / "regml-pcprof.bin").string();
+            regml::dsi_profiler_start();
+        }
 #endif
         std::printf("Starting play_game...\n");
         std::fflush(stdout);
