@@ -19,6 +19,7 @@ import sys
 # (about 30 KB); the link fails if it does not fit.
 HOT = [
     # The bytecode loop.
+    re.compile(r"^void regml::GameSession::Impl::vm_fast_run<"),
     re.compile(r"^regml::GameSession::Impl::execute\(int, .*regml::StructPtr\)$"),
     # Variable read and write (the slot cache and its slow path).
     re.compile(r"^regml::GameSession::Impl::execute\(.*\)::\{lambda\(bool, std::variant<.*> const&\)#1\}"),
@@ -26,6 +27,13 @@ HOT = [
     re.compile(r"^regml::GameSession::Impl::execute\(.*\)::\{lambda\(std::variant<.*>, std::optional<regml::DataType>\)#1\}::operator\(\)"),
     # Operand stack pop.
     re.compile(r"^regml::GameSession::Impl::execute\(.*\)::\{lambda\(\)#2\}::operator\(\)\(\) const$"),
+]
+
+
+# Excluded even when a HOT pattern matches: the variable lookup's slow path, which the
+# cache and the fast loop keep off the common path.
+COLD = [
+    re.compile(r"::\{lambda\(regml::VariableStore\*\)#1\}"),
 ]
 
 
@@ -41,7 +49,7 @@ def main() -> int:
                                capture_output=True, text=True).stdout.splitlines()
     args = []
     for (section, symbol), name in zip(sections, demangled):
-        if any(p.search(name) for p in HOT):
+        if any(p.search(name) for p in HOT) and not any(p.search(name) for p in COLD):
             args += ["--rename-section", f"{section}=.itcm.{symbol}"]
     if args:
         subprocess.run([objcopy, *args, obj], check=True)

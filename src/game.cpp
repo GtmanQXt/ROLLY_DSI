@@ -62,8 +62,17 @@ std::uint32_t dsi_free_heap_bytes();
 
 #if defined(__GNUC__) || defined(__clang__)
 #define REGML_NOINLINE_LAMBDA __attribute__((noinline))
+#define REGML_NOINLINE __attribute__((noinline))
 #else
 #define REGML_NOINLINE_LAMBDA
+#define REGML_NOINLINE
+#endif
+// The DSi build is Thumb code; a few hot loops in ITCM are ARM code, which has twice the
+// registers and conditional execution.
+#if REGML_DSI && defined(__GNUC__) && !defined(__clang__)
+#define REGML_DSI_ARM_CODE __attribute__((target("arm")))
+#else
+#define REGML_DSI_ARM_CODE
 #endif
 #if REGML_WITH_SDL2
 #include <SDL2/SDL.h>
@@ -311,6 +320,53 @@ const std::array<std::array<std::string, 2>, 16> &argument_variable_names() {
 }
 Package load_game_package(const std::filesystem::path &path) {
     return Package::load(path);
+}
+// The stack type the bytecode loop gives an instruction's untyped pushes: call results are
+// variables, arithmetic and compares refine their operand types, the rest keep type1.
+inline DataType vm_stack_type(const Instruction &ins) noexcept {
+    const auto opcode = ins.opcode();
+    DataType current_stack_type =
+        opcode == Opcode::call || opcode == Opcode::call_v || opcode == Opcode::extended ? DataType::variable
+                                                                                         : ins.type1;
+    // Only the arithmetic/compare opcodes (mul..cmp) refine the type;
+    // skip the chain below for everything else (push, pop, branches, calls).
+    if (static_cast<std::uint8_t>(opcode) < static_cast<std::uint8_t>(Opcode::mul) ||
+        static_cast<std::uint8_t>(opcode) > static_cast<std::uint8_t>(Opcode::cmp)) {
+    } else if (opcode == Opcode::cmp) {
+        current_stack_type = DataType::boolean;
+    } else if (opcode == Opcode::neg || opcode == Opcode::bit_not) {
+        current_stack_type = ins.type2();
+    } else if (opcode == Opcode::add || opcode == Opcode::sub || opcode == Opcode::mul ||
+               opcode == Opcode::div || opcode == Opcode::rem || opcode == Opcode::mod) {
+        const auto right_type = ins.type1;
+        const auto left_type = ins.type2();
+        if (right_type == DataType::variable || left_type == DataType::variable)
+            current_stack_type = DataType::variable;
+        else if (opcode == Opcode::add && right_type == DataType::string &&
+                 left_type == DataType::string)
+            current_stack_type = DataType::string;
+        else if (right_type == DataType::real || left_type == DataType::real)
+            current_stack_type = DataType::real;
+        else if (right_type == DataType::float32 || left_type == DataType::float32)
+            current_stack_type = DataType::float32;
+        else if (right_type == DataType::int64 || left_type == DataType::int64)
+            current_stack_type = DataType::int64;
+        else if (right_type == DataType::boolean && left_type == DataType::boolean)
+            current_stack_type = DataType::boolean;
+        else
+            current_stack_type = DataType::int32;
+    } else if (opcode == Opcode::bit_and || opcode == Opcode::bit_or ||
+               opcode == Opcode::bit_xor || opcode == Opcode::shl || opcode == Opcode::shr) {
+        const auto right_type = ins.type1;
+        const auto left_type = ins.type2();
+        if (right_type == DataType::variable || left_type == DataType::variable)
+            current_stack_type = DataType::variable;
+        else if (right_type == DataType::boolean && left_type == DataType::boolean)
+            current_stack_type = DataType::boolean;
+        else
+            current_stack_type = DataType::int32;
+    }
+    return current_stack_type;
 }
 struct Object {
     using EventKey = std::pair<int, int>;
@@ -2570,14 +2626,15 @@ struct GameSession::Impl {
         struct BranchCacheEntry {
             std::uint32_t offset = std::numeric_limits<std::uint32_t>::max();
             std::uint32_t instruction_index = 0;
+            std::uint32_t generation = 0;
         };
         std::vector<Value> stack, arguments;
         std::vector<InstancePtr> targets;
         std::vector<DataType> stack_types;
-        std::array<VariableCacheEntry, 256> variable_cache{};
         std::array<BranchCacheEntry, 64> branch_cache{};
         std::size_t branch_cache_code = std::numeric_limits<std::size_t>::max();
-        std::uint32_t variable_cache_generation = 0;
+        // Entries of other codes have an older generation: a new code needs no clearing.
+        std::uint32_t branch_cache_generation = 0;
         struct Environment {
             InstancePtr saved, saved_other;
             StructPtr saved_struct;
@@ -2596,6 +2653,18 @@ struct GameSession::Impl {
         std::vector<std::uint32_t> stream_cache_codes;
 #endif
     };
+    // Variable lookups the VM resolved, keyed by symbol and store and shared by all call
+    // depths, so event code run for many instances of one object keeps each instance's
+    // entries. An entry is used only while its store is live and its serial unchanged.
+    std::array<VmScratch::VariableCacheEntry, 1024> shared_variable_cache{};
+    std::array<std::vector<std::uint32_t>, 16> argument_symbols;
+    std::vector<std::uint32_t> entry_instructions; // per code: entry instruction index + 1, 0 unknown
+    std::size_t argument_symbols_for = std::numeric_limits<std::size_t>::max();
+    VmScratch::VariableCacheEntry &variable_cache_slot(std::size_t id, const VariableStore *store) noexcept {
+        const auto key = static_cast<std::uint32_t>(id) * 0x9E3779B1u ^
+                         static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(store) >> 3) * 0x85EBCA6Bu;
+        return shared_variable_cache[key >> 22];
+    }
     std::deque<VmScratch> vm_scratch;
     VmScratch &scratch_at(std::size_t idx) {
         if (idx >= vm_scratch.size())
@@ -5726,6 +5795,386 @@ struct GameSession::Impl {
         }
         return true;
     }
+    struct VmFastState {
+        std::vector<Value> *stack;
+        std::vector<DataType> *stack_types;
+        const Instruction *instructions;
+        std::size_t byte_length, pc, instruction_index, budget, executed, last_instruction_pc;
+        const Instruction *current_ins;
+        DataType current_stack_type;
+    };
+    // execute()'s fast loop: runs the common instructions in their common forms (constants,
+    // variables the cache already knows, numeric arithmetic, compares, conversions and
+    // branches) with the same effects as execute()'s switch, and returns at the first
+    // instruction it does not take, which the switch then runs. It leaves the event budget's
+    // every 64th step to the switch, which checks the budget there. On the DSi it is ARM code
+    // in ITCM: as Thumb code inside execute() it spent most of its time on register spills.
+    template <class CachedVariable, class CachedArrayBase, class NewLocal, class InstructionAt>
+    REGML_NOINLINE REGML_DSI_ARM_CODE void vm_fast_run(VmFastState &state, CachedVariable &cached_variable,
+                                                      CachedArrayBase &cached_array_base, NewLocal &new_local,
+                                                      InstructionAt &instruction_at) {
+        auto &stack = *state.stack;
+        auto &stack_types = *state.stack_types;
+        const Instruction *const instructions = state.instructions;
+        const auto byte_length = state.byte_length;
+        std::size_t pc = state.pc, instruction_index = state.instruction_index, budget = state.budget,
+                    executed = 0, last_instruction_pc = state.last_instruction_pc;
+        const Instruction *current_ins = state.current_ins;
+        DataType current_stack_type = state.current_stack_type;
+        const bool flags_ready = variable_symbol_flags.size() == linked.variables.size();
+        // Written back on every exit, exceptions included.
+        struct WriteBack {
+            VmFastState &state;
+            std::size_t &pc, &instruction_index, &budget, &executed, &last_instruction_pc;
+            const Instruction *&current_ins;
+            DataType &current_stack_type;
+            ~WriteBack() {
+                state.pc = pc;
+                state.instruction_index = instruction_index;
+                state.budget = budget;
+                state.executed = executed;
+                state.last_instruction_pc = last_instruction_pc;
+                state.current_ins = current_ins;
+                state.current_stack_type = current_stack_type;
+            }
+        } write_back{state, pc, instruction_index, budget, executed, last_instruction_pc, current_ins,
+                     current_stack_type};
+        while (pc < byte_length && ((budget + 1) & 63U) != 0) {
+            const Instruction &fi = instructions[instruction_index];
+            const auto fop = fi.opcode();
+            last_instruction_pc = pc;
+            current_ins = &fi;
+            std::size_t fnext = pc + fi.size;
+            std::size_t findex = instruction_index + 1;
+            DataType ftype = fi.type1;
+            // Index of the instruction at a branch target, or false when unknown.
+            const auto branch_to = [&](std::size_t target) {
+                fnext = target;
+                if (target == pc + fi.size || target == byte_length)
+                    return true;
+                const auto hinted = fi.branch_target_index_plus_one();
+                if (hinted != 0 && fi.has_branch_target() && target == fi.branch_target_value()) {
+                    findex = hinted - 1;
+                    return true;
+                }
+                const auto found = instruction_at(target);
+                if (!found)
+                    return false;
+                findex = *found;
+                return true;
+            };
+            const auto numeric = [](const Value &value) { return value.index() <= 2; };
+            // number() / scope_number() of an int or a double that fits, as the switch
+            // computes them; false for anything else.
+            const auto small_int = [](const Value &value, int &out) {
+                if (const auto *integer = std::get_if<std::int32_t>(&value)) {
+                    out = *integer;
+                    return true;
+                }
+                const auto *real = std::get_if<double>(&value);
+                return real && fast_double_to_int32(*real, out);
+            };
+            // The array value of an indexed access with this scope and index, or nullptr.
+            const auto indexed_array = [&](std::uint8_t symbol_flags, std::size_t id, const Value &scope_value,
+                                           const Value &index_value, int &index) -> ArrayPtr * {
+                int scope = 0;
+                if (symbol_flags == 0 || (symbol_flags & (1 | 2 | 4 | 8 | 0x10)) != 0 ||
+                    !small_int(index_value, index) || index < 0 || index >= 32000 * 32000 ||
+                    !small_int(scope_value, scope) || scope == -9)
+                    return nullptr;
+                Value *base = cached_array_base(id, scope);
+                auto *array = base ? std::get_if<ArrayPtr>(base) : nullptr;
+                return array && *array ? array : nullptr;
+            };
+            const auto as_number = [](const Value &value) {
+                const auto index = value.index();
+                return index == 0   ? static_cast<double>(*std::get_if<std::int32_t>(&value))
+                       : index == 1 ? *std::get_if<double>(&value)
+                                    : (*std::get_if<bool>(&value) ? 1.0 : 0.0);
+            };
+            bool taken = true;
+            switch (fop) {
+            case Opcode::push_i:
+            case Opcode::push:
+            case Opcode::push_local:
+            case Opcode::push_global:
+            case Opcode::push_builtin: {
+                if (stack.size() >= 4096) {
+                    taken = false;
+                    break;
+                }
+                if (fi.type1 == DataType::variable && fi.symbol_id != Instruction::no_symbol && flags_ready &&
+                    ((fi.reference_value() >> 24) & 0xf8) == 0 && stack.size() >= 2) {
+                    // name[index] read: the switch pops index and scope, then reads the element
+                    const auto id = static_cast<std::size_t>(fi.symbol_id);
+                    const auto size = stack.size();
+                    int index = 0;
+                    const ArrayPtr *array =
+                        indexed_array(variable_symbol_flags[id], id, stack[size - 2], stack[size - 1], index);
+                    if (!array) {
+                        taken = false;
+                        break;
+                    }
+                    const auto length = (*array)->row_lengths.find(index / 32000);
+                    auto &slot = stack[size - 2];
+                    if (length == (*array)->row_lengths.end() || index % 32000 >= length->second) {
+                        slot.emplace<std::monostate>();
+                    } else if (const Value *element = (*array)->elements.find(index)) {
+                        Value copy = *element;
+                        slot = std::move(copy);
+                    } else {
+                        slot.emplace<0>(0);
+                    }
+                    stack.pop_back();
+                    stack_types.pop_back();
+                    stack_types.back() = fi.type1;
+                    break;
+                }
+                if (fi.type1 == DataType::variable) {
+                    const auto id = static_cast<std::size_t>(fi.symbol_id);
+                    if (fi.symbol_id == Instruction::no_symbol || !flags_ready ||
+                        ((fi.reference_value() >> 24) & 0xf8) != 0xa0) {
+                        taken = false;
+                        break;
+                    }
+                    const auto symbol_flags = variable_symbol_flags[id];
+                    if (symbol_flags == 0 || (symbol_flags & 1) != 0) {
+                        taken = false;
+                        break;
+                    }
+                    VariableStore *noted = nullptr;
+                    const Value *found = cached_variable(
+                        fop, id, regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(fi.word)),
+                        symbol_flags, false, noted);
+                    if (!found) {
+                        taken = false;
+                        break;
+                    }
+                    switch (found->index()) {
+                    case 0:
+                        stack.emplace_back(std::in_place_index<0>, *std::get_if<std::int32_t>(found));
+                        break;
+                    case 1:
+                        stack.emplace_back(std::in_place_index<1>, *std::get_if<double>(found));
+                        break;
+                    case 2:
+                        stack.emplace_back(std::in_place_index<2>, *std::get_if<bool>(found));
+                        break;
+                    default:
+                        stack.push_back(*found);
+                        break;
+                    }
+                } else if (fi.type1 == DataType::string) {
+                    stack.emplace_back(PackageString{package.string_at(fi.reference_value())});
+                } else if (fi.immediate_kind == Instruction::ImmediateKind::int32 &&
+                           fi.symbol_id == Instruction::no_symbol) {
+                    stack.emplace_back(std::in_place_index<0>, fi.immediate_i32());
+                } else if (fi.immediate_kind == Instruction::ImmediateKind::real64 ||
+                           fi.immediate_kind == Instruction::ImmediateKind::real32) {
+                    stack.emplace_back(std::in_place_index<1>, fi.immediate_real());
+                } else if (fi.immediate_kind == Instruction::ImmediateKind::int64) {
+                    stack.emplace_back(std::in_place_index<1>, static_cast<double>(fi.immediate_i64()));
+                } else {
+                    taken = false;
+                    break;
+                }
+                stack_types.push_back(fi.type1);
+                break;
+            }
+            case Opcode::pop: {
+                const auto id = static_cast<std::size_t>(fi.symbol_id);
+                if (fi.type1 != DataType::int16 && fi.symbol_id != Instruction::no_symbol && flags_ready &&
+                    ((fi.reference_value() >> 24) & 0xf8) == 0 && stack.size() >= 3) {
+                    // name[index] = value: [value, scope, index] for pop.v.v, else
+                    // [scope, index, value]
+                    const auto size = stack.size();
+                    const bool value_below = fi.type1 == DataType::variable;
+                    Value &value = stack[value_below ? size - 3 : size - 1];
+                    int index = 0;
+                    ArrayPtr *array = indexed_array(variable_symbol_flags[id], id,
+                                                    stack[value_below ? size - 2 : size - 3],
+                                                    stack[value_below ? size - 1 : size - 2], index);
+                    if (!array || (*array)->elements.size() >= 1'000'000) {
+                        taken = false;
+                        break;
+                    }
+                    if (array->use_count() > 1)
+                        *array = ArrayPtr(new ArrayValue(**array));
+                    (*array)->elements[index] = std::move(value);
+                    auto &length = (*array)->row_lengths[index / 32000];
+                    length = std::max<std::int32_t>(length, static_cast<std::int32_t>(index % 32000 + 1));
+                    stack.pop_back();
+                    stack.pop_back();
+                    stack.pop_back();
+                    stack_types.pop_back();
+                    stack_types.pop_back();
+                    stack_types.pop_back();
+                    break;
+                }
+                if (stack.empty() || fi.type1 == DataType::int16 || fi.symbol_id == Instruction::no_symbol ||
+                    !flags_ready || ((fi.reference_value() >> 24) & 0xf8) != 0xa0) {
+                    taken = false;
+                    break;
+                }
+                const auto symbol_flags = variable_symbol_flags[id];
+                if (symbol_flags == 0 || (symbol_flags & 3) != 0) {
+                    taken = false;
+                    break;
+                }
+                VariableStore *noted = nullptr;
+                const int encoded_scope = regml::bit_cast<std::int16_t>(static_cast<std::uint16_t>(fi.word));
+                Value *target = cached_variable(fop, id, encoded_scope, symbol_flags, true, noted);
+                if (!target && encoded_scope == -7 && (symbol_flags & (4 | 8)) == 0)
+                    target = new_local(id);
+                if (!target) {
+                    taken = false;
+                    break;
+                }
+                *target = std::move(stack.back());
+                stack.pop_back();
+                stack_types.pop_back();
+                if (noted)
+                    note_instance_geometry_write(noted, linked.variables[id].name);
+                break;
+            }
+            case Opcode::popz:
+                if (stack.empty()) {
+                    taken = false;
+                    break;
+                }
+                stack.pop_back();
+                stack_types.pop_back();
+                break;
+            case Opcode::conv: {
+                if (stack.empty()) {
+                    taken = false;
+                    break;
+                }
+                auto &top = stack.back();
+                const auto to = fi.type2();
+                if (to == DataType::int32) {
+                    const auto index = top.index();
+                    int result = 0;
+                    if (index == 0)
+                        result = *std::get_if<std::int32_t>(&top);
+                    else if (index == 2)
+                        result = *std::get_if<bool>(&top) ? 1 : 0;
+                    else if (index != 1 || !fast_double_to_int32(*std::get_if<double>(&top), result)) {
+                        taken = false;
+                        break;
+                    }
+                    top.emplace<0>(result);
+                } else if (to == DataType::real) {
+                    if (!numeric(top)) {
+                        taken = false;
+                        break;
+                    }
+                    top.emplace<1>(as_number(top));
+                } else if (to == DataType::boolean) {
+                    const auto index = top.index();
+                    if (index > 2) {
+                        taken = false;
+                        break;
+                    }
+                    top.emplace<2>(index == 0   ? *std::get_if<std::int32_t>(&top) > 0
+                                   : index == 1 ? *std::get_if<double>(&top) > 0.5
+                                                : *std::get_if<bool>(&top));
+                }
+                stack_types.back() = to;
+                break;
+            }
+            case Opcode::cmp: {
+                const auto size = stack.size();
+                if (size < 2 || !numeric(stack[size - 1]) || !numeric(stack[size - 2])) {
+                    taken = false;
+                    break;
+                }
+                const auto &right = stack[size - 1];
+                const auto &left = stack[size - 2];
+                const auto kind = fi.comparison();
+                const auto right_index = right.index(), left_index = left.index();
+                std::uint64_t epsilon_bits = 0;
+                std::memcpy(&epsilon_bits, &comparison_epsilon, sizeof epsilon_bits);
+                const bool exact = (epsilon_bits >> 63) != 0 || epsilon_bits < 0x3ff0000000000000ULL;
+                bool result;
+                if (right_index != 1 && left_index != 1 && exact && kind >= 1 && kind <= 6) {
+                    const std::int32_t a = left_index == 0 ? *std::get_if<std::int32_t>(&left)
+                                                           : (*std::get_if<bool>(&left) ? 1 : 0);
+                    const std::int32_t b = right_index == 0 ? *std::get_if<std::int32_t>(&right)
+                                                            : (*std::get_if<bool>(&right) ? 1 : 0);
+                    result = kind == 1   ? a < b
+                             : kind == 2 ? a <= b
+                             : kind == 3 ? a == b
+                             : kind == 4 ? a != b
+                             : kind == 5 ? a >= b
+                                         : a > b;
+                } else if (kind == 3 || kind == 4) {
+                    const bool equal =
+                        compare_numbers(as_number(left), as_number(right), 3, comparison_epsilon);
+                    result = kind == 3 ? equal : !equal;
+                } else {
+                    result = compare_numbers(as_number(left), as_number(right), kind, comparison_epsilon);
+                }
+                stack.pop_back();
+                stack.back().emplace<2>(result);
+                stack_types.pop_back();
+                ftype = DataType::boolean;
+                stack_types.back() = ftype;
+                break;
+            }
+            case Opcode::add:
+            case Opcode::sub:
+            case Opcode::mul:
+            case Opcode::div: {
+                const auto size = stack.size();
+                if (size < 2 || !numeric(stack[size - 1]) || !numeric(stack[size - 2])) {
+                    taken = false;
+                    break;
+                }
+                const double b = as_number(stack[size - 1]);
+                const double a = as_number(stack[size - 2]);
+                const double result = fop == Opcode::add   ? a + b
+                                      : fop == Opcode::sub ? a - b
+                                      : fop == Opcode::mul ? a * b
+                                                           : (b == 0 ? 0.0 : a / b);
+                stack.pop_back();
+                stack.back().emplace<1>(result);
+                stack_types.pop_back();
+                ftype = vm_stack_type(fi);
+                stack_types.back() = ftype;
+                break;
+            }
+            case Opcode::branch:
+                taken = branch_to(fi.branch_target_value());
+                break;
+            case Opcode::branch_true:
+            case Opcode::branch_false: {
+                if (stack.empty()) {
+                    taken = false;
+                    break;
+                }
+                const bool condition = value_truthy(stack.back());
+                if (condition == (fop == Opcode::branch_true) && !branch_to(fi.branch_target_value())) {
+                    taken = false;
+                    break;
+                }
+                stack.pop_back();
+                stack_types.pop_back();
+                break;
+            }
+            default:
+                taken = false;
+                break;
+            }
+            if (!taken)
+                break;
+            ++budget;
+            ++executed;
+            current_stack_type = ftype;
+            instruction_index = findex;
+            pc = fnext;
+        }
+    }
     Value execute(int code,
                   InstancePtr self,
                   std::span<const Value> arguments,
@@ -6195,11 +6644,25 @@ struct GameSession::Impl {
             if (locals.bucket_count() < arguments.size() * 2)
                 locals.reserve(arguments.size() * 2);
             const auto &argument_names = argument_variable_names();
+            if (argument_symbols_for != linked.variables.size()) {
+                // symbol ids named argument0..argument15, so a call can point the variable
+                // cache at its fresh argument values
+                for (auto &ids : argument_symbols)
+                    ids.clear();
+                for (std::size_t id = 0; id < linked.variables.size(); ++id)
+                    for (std::size_t i = 0; i < argument_names.size(); ++i)
+                        if (linked.variables[id].name == argument_names[i][0])
+                            argument_symbols[i].push_back(static_cast<std::uint32_t>(id));
+                argument_symbols_for = linked.variables.size();
+            }
             for (std::size_t i = 0; i < arguments.size(); ++i) {
                 if (i < argument_names.size()) {
                     const auto &names = argument_names[i];
-                    locals.try_emplace(std::string_view(names[0]), arguments[i]);
+                    Value *argument = &locals.try_emplace(std::string_view(names[0]), arguments[i]).first->second;
                     locals.try_emplace(std::string_view(names[1]), arguments[i]);
+                    for (const auto symbol : argument_symbols[i])
+                        variable_cache_slot(symbol, &locals) = {&locals, argument, symbol, locals.serial(),
+                                                                static_cast<std::uint32_t>(engine.size())};
                 } else {
                     locals["argument" + std::to_string(i)] = arguments[i];
                     locals["argument[" + std::to_string(i) + "]"] = arguments[i];
@@ -6218,17 +6681,31 @@ struct GameSession::Impl {
         std::size_t pc = package.code().at(static_cast<std::size_t>(code)).entry_offset;
         std::size_t instruction_index = 0;
         if (!streamed) {
-            const auto entry_instruction = program.instruction_at(pc);
-            if (!entry_instruction)
-                throw Error(ErrorKind::vm, "code entry is not an instruction boundary", program.origin + pc);
-            instruction_index = *entry_instruction;
+            // The entry's instruction index is the same each time a code's program is decoded.
+            if (entry_instructions.size() <= static_cast<std::size_t>(code))
+                entry_instructions.resize(static_cast<std::size_t>(code) + 1, 0);
+            auto &entry_plus_one = entry_instructions[static_cast<std::size_t>(code)];
+            if (entry_plus_one != 0 && entry_plus_one - 1 < program.instructions.size() &&
+                program.instructions[entry_plus_one - 1].offset == pc) {
+                instruction_index = entry_plus_one - 1;
+            } else {
+                const auto entry_instruction = program.instruction_at(pc);
+                if (!entry_instruction)
+                    throw Error(ErrorKind::vm, "code entry is not an instruction boundary", program.origin + pc);
+                instruction_index = *entry_instruction;
+                entry_plus_one = static_cast<std::uint32_t>(instruction_index + 1);
+            }
         } else if (pc >= program.byte_length) {
             throw Error(ErrorKind::vm, "code entry is out of range", program.origin + pc);
         }
         if (scratch.branch_cache_code != static_cast<std::size_t>(code)) {
-            scratch.branch_cache.fill(VmScratch::BranchCacheEntry{});
+            if (++scratch.branch_cache_generation == 0) {
+                scratch.branch_cache.fill(VmScratch::BranchCacheEntry{});
+                scratch.branch_cache_generation = 1;
+            }
             scratch.branch_cache_code = static_cast<std::size_t>(code);
         }
+        const auto branch_generation = scratch.branch_cache_generation;
         const auto instruction_at = [&](std::size_t offset) -> std::optional<std::size_t> {
             if constexpr (build_instruction_index) {
                 return program.instruction_at(offset);
@@ -6237,11 +6714,11 @@ struct GameSession::Impl {
                     return program.instruction_at(offset);
                 const auto cache_offset = static_cast<std::uint32_t>(offset);
                 auto &cached = scratch.branch_cache[(offset >> 2) & 63U];
-                if (cached.offset == cache_offset)
+                if (cached.offset == cache_offset && cached.generation == branch_generation)
                     return cached.instruction_index;
                 const auto found = program.instruction_at(offset);
                 if (found)
-                    cached = {cache_offset, static_cast<std::uint32_t>(*found)};
+                    cached = {cache_offset, static_cast<std::uint32_t>(*found), branch_generation};
                 return found;
             }
         };
@@ -6280,6 +6757,82 @@ struct GameSession::Impl {
         // Built once per call: rebuilding this closure for every instruction cost ~25 ARM
         // instructions per bytecode instruction on the DSi.
         const Instruction *current_ins = nullptr;
+        // The variable cache's hits for a plain (kind 0xa0) access, shared by variable() and the
+        // fast loop: the cached Value, or nullptr. A write to an instance store sets noted to
+        // that store; the caller reports the geometry write.
+        // A local's first write in this call, as variable() makes it: a new entry in the
+        // locals store, remembered by the cache.
+        auto new_local = [&](std::size_t id) REGML_NOINLINE_LAMBDA -> Value * {
+            Value *destination = &locals.try_emplace(linked.variables[id].name).first->second;
+            variable_cache_slot(id, &locals) = {&locals, destination, static_cast<std::uint32_t>(id),
+                                                cache_stamp(&locals), static_cast<std::uint32_t>(engine.size())};
+            return destination;
+        };
+        auto cached_variable = [&](Opcode opcode, std::size_t id, int encoded_scope, std::uint8_t symbol_flags,
+                                   bool writing, VariableStore *&noted) -> Value * {
+            const auto valid = [&](const VmScratch::VariableCacheEntry &entry, const VariableStore *store) {
+                return entry.symbol == id && entry.value && entry.store == store &&
+                       entry.generation == store->serial();
+            };
+            const bool self_scope = encoded_scope == -1 || encoded_scope == -6;
+            if (encoded_scope == -7 || (self_scope && !struct_self && (symbol_flags & 8) != 0)) {
+                auto &entry = variable_cache_slot(id, &locals);
+                return valid(entry, &locals) ? entry.value : nullptr;
+            }
+            if (self_scope && !struct_self && self) {
+                auto &entry = variable_cache_slot(id, &self->vars);
+                if (valid(entry, &self->vars) && entry.engine_size == engine.size()) {
+                    if (writing)
+                        noted = &self->vars;
+                    return entry.value;
+                }
+                auto &builtin = variable_cache_slot(id, &engine);
+                return valid(builtin, &engine) ? builtin.value : nullptr;
+            }
+            if ((symbol_flags & 4) != 0)
+                return nullptr;
+            if (encoded_scope == -5) {
+                auto &entry = variable_cache_slot(id, &globals);
+                return valid(entry, &globals) ? entry.value : nullptr;
+            }
+            if (encoded_scope == -2 && other && opcode != Opcode::push_builtin) {
+                auto &entry = variable_cache_slot(id, &other->vars);
+                if (valid(entry, &other->vars) && entry.engine_size == engine.size()) {
+                    if (writing)
+                        noted = &other->vars;
+                    return entry.value;
+                }
+                return nullptr;
+            }
+            if (encoded_scope >= 0 && !writing && opcode != Opcode::push_builtin) {
+                if (auto *found = first_target_for_variable(encoded_scope, self, other)) {
+                    auto &entry = variable_cache_slot(id, &found->vars);
+                    if (valid(entry, &found->vars) && entry.engine_size == engine.size())
+                        return entry.value;
+                }
+            }
+            return nullptr;
+        };
+        // The array an indexed (kind 0) access in a popped scope reaches, when the cache knows
+        // it: the store that scope picks for symbols the engine keeps no "name[i]" keys of.
+        auto cached_array_base = [&](std::size_t id, int scope) -> Value * {
+            VariableStore *store = nullptr;
+            if (scope == -5)
+                store = &globals;
+            else if (scope == -7)
+                store = &locals;
+            else if ((scope == -1 || scope == -6) && !struct_self && self)
+                store = &self->vars;
+            else if (scope == -2 && other)
+                store = &other->vars;
+            else
+                return nullptr;
+            auto &entry = variable_cache_slot(id, store);
+            return entry.symbol == id && entry.value && entry.store == store &&
+                           entry.generation == store->serial()
+                       ? entry.value
+                       : nullptr;
+        };
         auto variable = [&](bool writing, const Value &value = std::monostate{}) -> Value {
             const auto &ins = *current_ins;
             const auto opcode = ins.opcode();
@@ -6299,6 +6852,23 @@ struct GameSession::Impl {
                     flags = 0x80;
                     if (symbol_name == "depth" || symbol_name == "layer")
                         flags |= 1;
+                    // bit 2: names the generic path treats specially; the cache fast paths
+                    // below that were added for other scopes leave them alone
+                    if (symbol_name.starts_with("bbox_") || symbol_name.starts_with("argument") ||
+                        symbol_name.starts_with("u_") || symbol_name.starts_with("tex_") ||
+                        symbol_name == "sprite_width" || symbol_name == "sprite_height" ||
+                        symbol_name == "sprite_xoffset" || symbol_name == "sprite_yoffset" ||
+                        symbol_name == "image_number" || symbol_name == "infinity" ||
+                        symbol_name == "undefined" || symbol_name == "instance_count" ||
+                        symbol_name == "room" || symbol_name == "event_type" || symbol_name == "event_number")
+                        flags |= 4;
+                    // bit 3: argument* names live in the locals store whatever their scope
+                    if (symbol_name.starts_with("argument"))
+                        flags |= 8;
+                    // bit 4: the engine store keeps "name[i]" keys of its own (the view_* arrays),
+                    // which an indexed access must find before the instance's array
+                    if (symbol_name.starts_with("view_"))
+                        flags |= 0x10;
                     if (symbol_name == "speed" || symbol_name == "direction" || symbol_name == "hspeed" ||
                         symbol_name == "vspeed")
                         flags |= 2;
@@ -6307,34 +6877,15 @@ struct GameSession::Impl {
             }
             const bool side_effect_variable = (symbol_flags & 1) != 0 || (writing && (symbol_flags & 2) != 0);
             if (ins.symbol_id != Instruction::no_symbol && !side_effect_variable && kind == 0xa0) {
-                auto &cached = scratch.variable_cache[id & 255U];
-                if (cached.symbol == id && cached.value) {
-                    if (encoded_scope == -7 && cached.store == &locals &&
-                        cached.generation == locals.serial()) {
-                        if (writing) {
-                            *cached.value = value;
-                            return value;
-                        }
-                        return *cached.value;
+                VariableStore *noted = nullptr;
+                if (Value *cached = cached_variable(opcode, id, encoded_scope, symbol_flags, writing, noted)) {
+                    if (writing) {
+                        *cached = value;
+                        if (noted)
+                            note_instance_geometry_write(noted, linked.variables[id].name);
+                        return value;
                     }
-                    if (!struct_self && self && (encoded_scope == -1 || encoded_scope == -6)) {
-                        if (cached.store == &self->vars && cached.generation == self->vars.serial() &&
-                            cached.engine_size == engine.size()) {
-                            if (writing) {
-                                *cached.value = value;
-                                note_instance_geometry_write(&self->vars, linked.variables[id].name);
-                                return value;
-                            }
-                            return *cached.value;
-                        }
-                        if (cached.store == &engine && cached.generation == engine.serial()) {
-                            if (writing) {
-                                *cached.value = value;
-                                return value;
-                            }
-                            return *cached.value;
-                        }
-                    }
+                    return *cached;
                 }
             }
             const auto &symbol = linked.variables[id];
@@ -6479,7 +7030,7 @@ struct GameSession::Impl {
                 if (array_index >= 0) {
                     // The array lives under the plain symbol name, the same slot the
                     // scalar cache remembers for this symbol and store.
-                    auto &base_cache = scratch.variable_cache[id % scratch.variable_cache.size()];
+                    auto &base_cache = variable_cache_slot(id, store);
                     Value *base_value = nullptr;
                     if (!multi_target && base_cache.symbol == id && base_cache.store == store &&
                         base_cache.value && base_cache.generation == store->serial()) {
@@ -6544,7 +7095,7 @@ struct GameSession::Impl {
                 const bool cacheable =
                     !multi_target && name != "depth" && name != "layer" &&
                     (store != &engine || (name != "event_type" && name != "event_number"));
-                auto &cached = scratch.variable_cache[id % scratch.variable_cache.size()];
+                auto &cached = variable_cache_slot(id, store);
                 const bool cache_hit = cacheable && cached.symbol == id && cached.store == store &&
                                        cached.value && cached.generation == store->serial();
                 if (writing) {
@@ -6656,6 +7207,41 @@ struct GameSession::Impl {
         std::size_t last_instruction_pc = pc;
         try {
             while (pc < program.byte_length) {
+                if (!streamed) {
+                    VmFastState fast{&stack,
+                                     &stack_types,
+                                     program.instructions.data(),
+                                     program.byte_length,
+                                     pc,
+                                     instruction_index,
+                                     event_budget,
+                                     0,
+                                     last_instruction_pc,
+                                     current_ins,
+                                     current_stack_type};
+                    struct FastWriteBack {
+                        VmFastState &fast;
+                        std::size_t &pc, &instruction_index, &event_budget, &executed_in_code, &last_instruction_pc;
+                        const Instruction *&current_ins;
+                        DataType &current_stack_type;
+                        ~FastWriteBack() {
+                            pc = fast.pc;
+                            instruction_index = fast.instruction_index;
+                            event_budget = fast.budget;
+                            executed_in_code += fast.executed;
+                            last_instruction_pc = fast.last_instruction_pc;
+                            current_ins = fast.current_ins;
+                            current_stack_type = fast.current_stack_type;
+                        }
+                    };
+                    {
+                        FastWriteBack write_back{fast, pc, instruction_index, event_budget, executed_in_code,
+                                                 last_instruction_pc, current_ins, current_stack_type};
+                        vm_fast_run(fast, cached_variable, cached_array_base, new_local, instruction_at);
+                    }
+                    if (pc >= program.byte_length)
+                        break;
+                }
                 last_instruction_pc = pc;
                 ++event_budget;
                 // Check the runaway-event budget in batches to keep the guard
@@ -6686,48 +7272,7 @@ struct GameSession::Impl {
                         " code=" + std::string(package.code_name(static_cast<std::size_t>(code))) +
                         " pc=" + std::to_string(pc) + " opcode=" + std::string(opcode_name(opcode)));
 #endif
-                current_stack_type =
-                    opcode == Opcode::call || opcode == Opcode::call_v || opcode == Opcode::extended
-                        ? DataType::variable
-                        : ins.type1;
-                // Only the arithmetic/compare opcodes (mul..cmp) refine the type;
-                // skip the chain below for everything else (push, pop, branches, calls).
-                if (static_cast<std::uint8_t>(opcode) < static_cast<std::uint8_t>(Opcode::mul) ||
-                    static_cast<std::uint8_t>(opcode) > static_cast<std::uint8_t>(Opcode::cmp)) {
-                } else if (opcode == Opcode::cmp) {
-                    current_stack_type = DataType::boolean;
-                } else if (opcode == Opcode::neg || opcode == Opcode::bit_not) {
-                    current_stack_type = ins.type2();
-                } else if (opcode == Opcode::add || opcode == Opcode::sub || opcode == Opcode::mul ||
-                           opcode == Opcode::div || opcode == Opcode::rem || opcode == Opcode::mod) {
-                    const auto right_type = ins.type1;
-                    const auto left_type = ins.type2();
-                    if (right_type == DataType::variable || left_type == DataType::variable)
-                        current_stack_type = DataType::variable;
-                    else if (opcode == Opcode::add && right_type == DataType::string &&
-                             left_type == DataType::string)
-                        current_stack_type = DataType::string;
-                    else if (right_type == DataType::real || left_type == DataType::real)
-                        current_stack_type = DataType::real;
-                    else if (right_type == DataType::float32 || left_type == DataType::float32)
-                        current_stack_type = DataType::float32;
-                    else if (right_type == DataType::int64 || left_type == DataType::int64)
-                        current_stack_type = DataType::int64;
-                    else if (right_type == DataType::boolean && left_type == DataType::boolean)
-                        current_stack_type = DataType::boolean;
-                    else
-                        current_stack_type = DataType::int32;
-                } else if (opcode == Opcode::bit_and || opcode == Opcode::bit_or ||
-                           opcode == Opcode::bit_xor || opcode == Opcode::shl || opcode == Opcode::shr) {
-                    const auto right_type = ins.type1;
-                    const auto left_type = ins.type2();
-                    if (right_type == DataType::variable || left_type == DataType::variable)
-                        current_stack_type = DataType::variable;
-                    else if (right_type == DataType::boolean && left_type == DataType::boolean)
-                        current_stack_type = DataType::boolean;
-                    else
-                        current_stack_type = DataType::int32;
-                }
+                current_stack_type = vm_stack_type(ins);
                 std::size_t next = pc + ins.size;
                 switch (opcode) {
                 case Opcode::push_i:

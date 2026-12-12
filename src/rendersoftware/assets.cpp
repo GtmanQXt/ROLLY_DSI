@@ -128,7 +128,22 @@ void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vecto
         // The cache only uses heap the game does not need. Undertale's battles left ~500 KB
         // free with a full cache, so a 128 KB font read failed and its text drew as garbage;
         // below the reserve the oldest regions give way, and the new one is not kept.
-        std::size_t free_bytes = dsi_free_heap_bytes();
+        // mallinfo() walks the whole heap (milliseconds when it is fragmented), so it is
+        // asked at most every 16 regions unless the last answer, less what the cache took
+        // since, comes within 256 KB of the reserve and there is something to evict.
+        static std::size_t known_free = 0, taken_since = 0;
+        static unsigned puts_since = 16;
+        std::size_t free_bytes = known_free > taken_since ? known_free - taken_since : 0;
+        const bool stale = ++puts_since >= 16;
+        // Nothing left to evict and no room at the last look: keep nothing, ask later.
+        if (!stale && s_dsi_ram_lru.empty() && free_bytes < kDsiHeapReserveBytes + bytes)
+            return;
+        if (stale || free_bytes < kDsiHeapReserveBytes + bytes + 256u * 1024u) {
+            free_bytes = known_free = dsi_free_heap_bytes();
+            taken_since = 0;
+            puts_since = 0;
+        }
+        taken_since += bytes;
         while (free_bytes < kDsiHeapReserveBytes + bytes) {
             if (s_dsi_ram_lru.empty())
                 return;
