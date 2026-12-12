@@ -7,7 +7,8 @@
 // without its special cases (dividing by 1 or a power of two takes the same path), and with
 // the remainder taken from the division itself instead of a multiply. One routine
 // serves __udivsi3, __aeabi_uidiv and __aeabi_uidivmod (quotient in r0, remainder in r1),
-// so libgcc's _udivsi3.o is never linked.
+// so libgcc's _udivsi3.o is never linked. The signed entry points (__divsi3, __aeabi_idiv,
+// __aeabi_idivmod) wrap it, replacing libgcc's _divsi3.o the same way.
 
 #if REGML_DSI
 
@@ -50,12 +51,52 @@ __aeabi_uidivmod:
     mov     r0, r2
     bx      lr
 .Lregml_udiv_zero:
-    @ Like libgcc: quotient 0 (its __aeabi_idiv0 does nothing here).
-    mov     r0, #0
+    @ Like libgcc: quotient 0xffffffff (0 for 0 / 0), remainder 0.
+    cmp     r0, #0
+    mvnne   r0, #0
+    mov     r1, #0
     bx      lr
     .size __udivsi3, . - __udivsi3
     .size __aeabi_uidiv, . - __aeabi_uidiv
     .size __aeabi_uidivmod, . - __aeabi_uidivmod
+
+    @ Signed division (C rounding toward zero; the remainder takes the dividend's sign), on
+    @ the magnitudes through the routine above. libgcc's Thumb __divsi3 is a loop like its
+    @ __udivsi3, and the lower-screen text scaler divides per pixel.
+    .global __divsi3
+    .global __aeabi_idiv
+    .global __aeabi_idivmod
+    .type __divsi3, %function
+    .type __aeabi_idiv, %function
+    .type __aeabi_idivmod, %function
+__divsi3:
+__aeabi_idiv:
+__aeabi_idivmod:
+    cmp     r1, #0
+    beq     .Lregml_idiv_zero
+    push    {r4, lr}
+    eor     r4, r0, r1
+    mov     ip, r0
+    cmp     r0, #0
+    rsblt   r0, r0, #0
+    cmp     r1, #0
+    rsblt   r1, r1, #0
+    bl      __udivsi3
+    cmp     r4, #0
+    rsblt   r0, r0, #0
+    cmp     ip, #0
+    rsblt   r1, r1, #0
+    pop     {r4, pc}
+.Lregml_idiv_zero:
+    @ Like libgcc: the quotient saturates toward the dividend's sign, the remainder is 0.
+    cmp     r0, #0
+    mvngt   r0, #0x80000000
+    movlt   r0, #0x80000000
+    mov     r1, #0
+    bx      lr
+    .size __divsi3, . - __divsi3
+    .size __aeabi_idiv, . - __aeabi_idiv
+    .size __aeabi_idivmod, . - __aeabi_idivmod
     .text
     .thumb
 )");

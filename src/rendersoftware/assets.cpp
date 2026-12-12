@@ -3781,6 +3781,75 @@ void GameAssets::draw_text(Canvas &canvas,
         // the glyphs each shrunk on its own, drawn one texel per screen pixel. Shrinking the whole
         // atlas and sampling it without filtering would drop strokes, differently in each copy
         // of a letter.
+        const auto draw_small_glyphs = [&](const DsiSmallFont &small, const DsiTextMemo &m) {
+            const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+            const double scale = m.scale, to_sx = m.to_sx, to_sy = m.to_sy;
+            // Screen pixels in 16.16 fixed point: the DS has no FPU, and the per-glyph
+            // double arithmetic cost more than the rest of the text.
+            const std::int64_t base_x = std::llround(((x - view_x_) * view_sx_ * scale + port_x_ * scale) * to_sx * 65536.0);
+            const std::int64_t base_y = std::llround(((y - view_y_) * view_sy_ * scale + port_y_ * scale) * to_sy * 65536.0);
+            const std::int64_t kx = m.kx, ky = m.ky;
+            const std::int64_t start_fp = start == 0 ? 0 : std::llround(start * 65536.0);
+            std::int64_t lx_fp = start_fp;
+            std::int64_t ly_fp = ly == 0 ? 0 : std::llround(ly * 65536.0);
+            // v16 (1/32 viewport pixel) of a quarter pixel in from screen pixel p:
+            // (p + 1/4) * 32 * viewport / screen, screen 256x192. The 3D engine snaps
+            // corners down, so each glyph maps one texel to each pixel.
+            const auto v16x = [&](std::int64_t p) {
+                return static_cast<std::int16_t>(
+                    std::clamp<std::int64_t>(((4 * p + 1) * m.v16_per_quarter_x) >> 16, -32768, 32767));
+            };
+            const auto v16y = [&](std::int64_t p) {
+                return static_cast<std::int16_t>(
+                    std::clamp<std::int64_t>(((4 * p + 1) * m.v16_per_quarter_y) >> 16, -32768, 32767));
+            };
+            std::array<DsiGlyphQuad, 32> batch;
+            std::size_t used = 0;
+            const auto flush = [&] {
+                if (used)
+                    (void)dsi_gpu_cached_glyphs_v16(m.small_key, std::span<const DsiGlyphQuad>(batch.data(), used), tint, alpha);
+                used = 0;
+            };
+            for (char raw : text) {
+                const auto c = static_cast<unsigned char>(raw);
+                if (c == '\n' || c == '#') {
+                    lx_fp = start_fp;
+                    ly_fp += m.line_advance_fp;
+                    continue;
+                }
+                if (!f.has_glyph[c])
+                    continue;
+                const auto &g = f.glyphs[c];
+                const std::uint32_t cell = small.cells[c];
+                const int cw = static_cast<int>((cell >> 16) & 0xFFu), ch = static_cast<int>(cell >> 24);
+                if (cw > 0 && ch > 0) {
+                    const std::int64_t gx = lx_fp + (static_cast<std::int64_t>(g.offset) << 16);
+                    const std::int64_t px = (base_x + ((gx * kx) >> 16) + 32768) >> 16;
+                    const std::int64_t py = (base_y + ((ly_fp * ky) >> 16) + 32768) >> 16;
+                    batch[used++] = DsiGlyphQuad{v16x(px), v16y(py), v16x(px + cw), v16y(py + ch),
+                                                 static_cast<std::uint8_t>(cell & 0xFFu),
+                                                 static_cast<std::uint8_t>((cell >> 8) & 0xFFu),
+                                                 static_cast<std::uint8_t>(cw), static_cast<std::uint8_t>(ch)};
+                    if (used == batch.size())
+                        flush();
+                }
+                lx_fp += static_cast<std::int64_t>(g.shift) << 16;
+            }
+            flush();
+        };
+        if (boxed) {
+            auto &m = dsi_text_memo_;
+            if (m.ok && m.generation == cache_generation_ && m.font == font && m.sx == sx && m.sy == sy &&
+                m.view_sx == view_sx_ && m.view_sy == view_sy_ && m.small_index < dsi_small_fonts_.size()) {
+                int vw = 0, vh = 0;
+                dsi_gpu_viewport(vw, vh);
+                if (m.vw == vw && m.vh == vh && m.scale == canvas.render_scale() &&
+                    dsi_gpu_has_cached_image(m.small_key)) {
+                    draw_small_glyphs(dsi_small_fonts_[m.small_index], m);
+                    return;
+                }
+            }
+        }
         if (boxed && page_dimensions(atlas.page, page_w, page_h)) {
             int vw = 0, vh = 0;
             dsi_gpu_viewport(vw, vh);
@@ -3882,65 +3951,29 @@ void GameAssets::draw_text(Canvas &canvas,
                     trim_dsi_staging(dsi_sub_pixels_u16_);
                 }
                 if (small && dsi_gpu_has_cached_image(small_key)) {
-                    const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
-                    const std::int64_t line_advance_fp = std::llround((text_height(font) + 2) * 65536.0);
-                    // Screen pixels in 16.16 fixed point: the DS has no FPU, and the per-glyph
-                    // double arithmetic cost more than the rest of the text.
-                    const std::int64_t base_x = std::llround(((x - view_x_) * view_sx_ * scale + port_x_ * scale) * to_sx * 65536.0);
-                    const std::int64_t base_y = std::llround(((y - view_y_) * view_sy_ * scale + port_y_ * scale) * to_sy * 65536.0);
-                    const std::int64_t kx = std::llround(total_sx * to_sx * 65536.0);
-                    const std::int64_t ky = std::llround(total_sy * to_sy * 65536.0);
-                    const std::int64_t start_fp = std::llround(start * 65536.0);
-                    std::int64_t lx_fp = start_fp;
-                    std::int64_t ly_fp = std::llround(ly * 65536.0);
-                    // v16 (1/32 viewport pixel) of a quarter pixel in from screen pixel p:
-                    // (p + 1/4) * 32 * viewport / screen, screen 256x192. The 3D engine snaps
-                    // corners down, so each glyph maps one texel to each pixel.
+                    auto &m = dsi_text_memo_;
+                    m.ok = true;
+                    m.generation = cache_generation_;
+                    m.font = font;
+                    m.vw = vw;
+                    m.vh = vh;
+                    m.sx = sx;
+                    m.sy = sy;
+                    m.view_sx = view_sx_;
+                    m.view_sy = view_sy_;
+                    m.scale = scale;
+                    m.small_index = static_cast<std::size_t>(small - dsi_small_fonts_.data());
+                    m.small_key = small_key;
+                    m.to_sx = to_sx;
+                    m.to_sy = to_sy;
+                    m.line_advance_fp = std::llround((text_height(font) + 2) * 65536.0);
+                    m.kx = std::llround(total_sx * to_sx * 65536.0);
+                    m.ky = std::llround(total_sy * to_sy * 65536.0);
                     // In 32 bits (viewports are far below 32768 pixels): a 64-bit division by 24
                     // is a slow library call on the ARM9.
-                    const std::int64_t v16_per_quarter_x = static_cast<std::int32_t>((std::clamp(vw, 0, 32767) << 16) / 32);
-                    const std::int64_t v16_per_quarter_y = static_cast<std::int32_t>((std::clamp(vh, 0, 32767) << 16) / 24);
-                    const auto v16x = [&](std::int64_t p) {
-                        return static_cast<std::int16_t>(
-                            std::clamp<std::int64_t>(((4 * p + 1) * v16_per_quarter_x) >> 16, -32768, 32767));
-                    };
-                    const auto v16y = [&](std::int64_t p) {
-                        return static_cast<std::int16_t>(
-                            std::clamp<std::int64_t>(((4 * p + 1) * v16_per_quarter_y) >> 16, -32768, 32767));
-                    };
-                    std::array<DsiGlyphQuad, 32> batch;
-                    std::size_t used = 0;
-                    const auto flush = [&] {
-                        if (used)
-                            (void)dsi_gpu_cached_glyphs_v16(small_key, std::span<const DsiGlyphQuad>(batch.data(), used), tint, alpha);
-                        used = 0;
-                    };
-                    for (char raw : text) {
-                        const auto c = static_cast<unsigned char>(raw);
-                        if (c == '\n' || c == '#') {
-                            lx_fp = start_fp;
-                            ly_fp += line_advance_fp;
-                            continue;
-                        }
-                        if (!f.has_glyph[c])
-                            continue;
-                        const auto &g = f.glyphs[c];
-                        const std::uint32_t cell = small->cells[c];
-                        const int cw = static_cast<int>((cell >> 16) & 0xFFu), ch = static_cast<int>(cell >> 24);
-                        if (cw > 0 && ch > 0) {
-                            const std::int64_t gx = lx_fp + (static_cast<std::int64_t>(g.offset) << 16);
-                            const std::int64_t px = (base_x + ((gx * kx) >> 16) + 32768) >> 16;
-                            const std::int64_t py = (base_y + ((ly_fp * ky) >> 16) + 32768) >> 16;
-                            batch[used++] = DsiGlyphQuad{v16x(px), v16y(py), v16x(px + cw), v16y(py + ch),
-                                                         static_cast<std::uint8_t>(cell & 0xFFu),
-                                                         static_cast<std::uint8_t>((cell >> 8) & 0xFFu),
-                                                         static_cast<std::uint8_t>(cw), static_cast<std::uint8_t>(ch)};
-                            if (used == batch.size())
-                                flush();
-                        }
-                        lx_fp += static_cast<std::int64_t>(g.shift) << 16;
-                    }
-                    flush();
+                    m.v16_per_quarter_x = static_cast<std::int32_t>((std::clamp(vw, 0, 32767) << 16) / 32);
+                    m.v16_per_quarter_y = static_cast<std::int32_t>((std::clamp(vh, 0, 32767) << 16) / 24);
+                    draw_small_glyphs(*small, m);
                     return;
                 }
             }

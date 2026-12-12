@@ -16,6 +16,9 @@ void dsi_subtext_frame_begin() noexcept;
 void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, double end_x,
                         int font, unsigned character, double x, double y, int color, double scale_x, double scale_y,
                         double angle) noexcept;
+// Whether dsi_subtext_letter would use the origin, line height and end it is given for this writer
+// (the first letter of each writer in a step); later letters may pass anything there.
+bool dsi_subtext_needs_writer(const void *writer) noexcept;
 // Set while a text writer draws its letters, so its draw_text calls are not taken for menu text.
 extern bool dsi_subtext_writer_drawing;
 // One letter of text drawn outside a writer (menus, titles): shown below the dialogue, a little

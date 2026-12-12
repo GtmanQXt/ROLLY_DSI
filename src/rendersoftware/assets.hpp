@@ -354,6 +354,19 @@ class GameAssets {
         std::array<std::uint32_t, 256> cells{};
     };
     mutable std::vector<DsiSmallFont> dsi_small_fonts_;
+    // What draw_text derived for the last small-font text: text writers draw one letter
+    // per call, all with the same font and scale.
+    struct DsiTextMemo {
+        bool ok = false;
+        std::uint32_t generation = 0;
+        int font = -1, vw = 0, vh = 0;
+        double sx = 0, sy = 0, view_sx = 0, view_sy = 0, scale = 0;
+        std::size_t small_index = 0;
+        std::uint64_t small_key = 0;
+        double to_sx = 0, to_sy = 0;
+        std::int64_t kx = 0, ky = 0, line_advance_fp = 0, v16_per_quarter_x = 0, v16_per_quarter_y = 0;
+    };
+    mutable DsiTextMemo dsi_text_memo_;
 #endif
     struct RegionKeyHash {
         std::size_t operator()(const std::array<int, 5> &key) const noexcept {

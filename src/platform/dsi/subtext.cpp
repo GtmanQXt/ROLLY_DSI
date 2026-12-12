@@ -604,6 +604,10 @@ void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, do
     }
 }
 
+bool dsi_subtext_needs_writer(const void *writer) noexcept {
+    return g_state && !writer_of(*g_state, writer);
+}
+
 bool dsi_subtext_writer_drawing = false;
 
 void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, int color, double scale_x,
@@ -708,6 +712,7 @@ void dsi_subtext_init(const std::filesystem::path &) {}
 void dsi_subtext_frame_begin() noexcept {}
 void dsi_subtext_letter(const void *, double, double, double, double, int, unsigned, double, double, int, double,
                         double, double) noexcept {}
+bool dsi_subtext_needs_writer(const void *) noexcept { return false; }
 bool dsi_subtext_writer_drawing = false;
 void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double) noexcept {}
 void dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept {}
