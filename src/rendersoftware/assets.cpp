@@ -44,6 +44,15 @@ namespace {
 // each copy of a letter looks the same.
 void dsi_shrink_glyph(const std::uint16_t *src, int src_w, int src_h, float x0, float y0, float gw, float gh,
                       std::uint16_t *dst, int dst_stride, int cw, int ch) noexcept {
+    // The source columns depend only on dx: work them out once per glyph instead of once per
+    // texel (float multiply, divide and floor are library calls on the ARM9).
+    static std::array<std::int32_t, 256 * 4> columns;
+    const bool hoisted = cw <= 256;
+    if (hoisted)
+        for (int dx = 0; dx < cw; ++dx)
+            for (int i = 0; i < 4; ++i)
+                columns[static_cast<std::size_t>(dx * 4 + i)] =
+                    static_cast<int>(std::floor(x0 + (static_cast<float>(dx) + (i * 2 + 1) / 8.0f) * gw / cw));
     for (int dy = 0; dy < ch; ++dy) {
         int sy[4];
         for (int j = 0; j < 4; ++j)
@@ -53,7 +62,8 @@ void dsi_shrink_glyph(const std::uint16_t *src, int src_w, int src_h, float x0, 
             unsigned r = 0, g = 0, b = 0, n = 0;
             for (int i = 0; i < 4; ++i) {
                 const int sx =
-                    static_cast<int>(std::floor(x0 + (static_cast<float>(dx) + (i * 2 + 1) / 8.0f) * gw / cw));
+                    hoisted ? columns[static_cast<std::size_t>(dx * 4 + i)]
+                            : static_cast<int>(std::floor(x0 + (static_cast<float>(dx) + (i * 2 + 1) / 8.0f) * gw / cw));
                 if (sx < 0 || sx >= src_w)
                     continue;
                 for (int j = 0; j < 4; ++j) {

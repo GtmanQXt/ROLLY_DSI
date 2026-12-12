@@ -192,6 +192,20 @@ void choose_used_size(int width, int height, int cap_w, int cap_h, int tex_w, in
         used_h = std::min(used_h, cap_h);
 }
 
+// x / n without the DSi's software division, for the colour averages of the shrinking code:
+// x * (2^18 / n + 1) >> 18 equals x / n for every n <= 64 and x <= max(7936, 33 n) (checked
+// exhaustively), which covers a sum of 5-bit channels plus rounding.
+constexpr std::array<std::uint32_t, 65> make_reciprocals() {
+    std::array<std::uint32_t, 65> table{};
+    for (unsigned n = 1; n < table.size(); ++n)
+        table[n] = (1u << 18) / n + 1u;
+    return table;
+}
+constexpr auto kReciprocals = make_reciprocals();
+inline unsigned small_div(unsigned x, unsigned n) noexcept {
+    return n < kReciprocals.size() ? (x * kReciprocals[n]) >> 18 : x / n;
+}
+
 // Shrinks width x height texels, read by fetch(x, y) as RGB5A1, to used_w x used_h in dst (rows
 // tex_w apart). Each texel looks at 4x4 points of its footprint: at least 4 opaque ones make it
 // opaque, in their average colour dimmed by how much of it they cover. Strokes thinner than a
@@ -199,6 +213,17 @@ void choose_used_size(int width, int height, int cap_w, int cap_h, int tex_w, in
 template <typename Fetch>
 void shrink_soft(int width, int height, int used_w, int used_h, int tex_w, std::uint16_t *dst,
                  const Fetch &fetch) noexcept {
+    // The 4 sample columns of each texel, worked out once instead of per row (textures are at
+    // most 512 wide; anything wider works them out per texel).
+    static std::array<std::uint16_t, 512 * 4> columns;
+    const bool use_columns = used_w <= 512;
+    const auto column = [&](int dx, int i) {
+        return std::min(width - 1, ((dx * 8 + i * 2 + 1) * width) / (used_w * 8));
+    };
+    for (int dx = 0; use_columns && dx < used_w; ++dx)
+        for (int i = 0; i < 4; ++i)
+            columns[static_cast<std::size_t>(dx) * 4 + static_cast<std::size_t>(i)] =
+                static_cast<std::uint16_t>(column(dx, i));
     for (int dy = 0; dy < used_h; ++dy) {
         int sy[4];
         for (int j = 0; j < 4; ++j)
@@ -207,7 +232,8 @@ void shrink_soft(int width, int height, int used_w, int used_h, int tex_w, std::
         for (int dx = 0; dx < used_w; ++dx) {
             unsigned r = 0, g = 0, b = 0, n = 0;
             for (int i = 0; i < 4; ++i) {
-                const int sx = std::min(width - 1, ((dx * 8 + i * 2 + 1) * width) / (used_w * 8));
+                const int sx = use_columns ? columns[static_cast<std::size_t>(dx) * 4 + static_cast<std::size_t>(i)]
+                                           : column(dx, i);
                 for (int j = 0; j < 4; ++j) {
                     const std::uint16_t c = fetch(sx, sy[j]);
                     if (c & 0x8000u) {
@@ -224,8 +250,127 @@ void shrink_soft(int width, int height, int used_w, int used_h, int tex_w, std::
             }
             // Average colour, times min(1, 1.6 * coverage) with coverage n / 16.
             const unsigned level = std::min(16u, n * 8u / 5u);
-            const auto dim = [&](unsigned sum) { return (sum * level / n + 8u) / 16u; };
+            const auto dim = [&](unsigned sum) { return (small_div(sum * level, n) + 8u) / 16u; };
             row[dx] = static_cast<std::uint16_t>(0x8000u | dim(r) | (dim(g) << 5) | (dim(b) << 10));
+        }
+    }
+}
+
+// shrink_soft for RGB5A1 source texels already in memory, as dsi_gpu_preload_rgb5a1 has them:
+// the same samples and the same arithmetic, but the 4 sample rows are pointers worked out once
+// per output row, and red and blue are summed in one register (16 samples of 5 bits stay below
+// bit 10, where blue starts). Compiled as ARM code, which does this loop in about half the
+// cycles of Thumb-1. A battle's backgrounds and sprites (640x480 in Undertale) are shrunk with
+// this when they are first drawn.
+__attribute__((target("arm"), noinline)) void shrink_soft_rgb5a1(const std::uint16_t *pixels, int width, int height,
+                                                                int used_w, int used_h, int tex_w,
+                                                                std::uint16_t *dst) noexcept {
+    static std::array<std::uint16_t, 512 * 4> columns;
+    if (used_w > 512) {
+        shrink_soft(width, height, used_w, used_h, tex_w, dst, [&](int sx, int sy) -> std::uint16_t {
+            return pixels[static_cast<std::size_t>(sy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(sx)];
+        });
+        return;
+    }
+    for (int dx = 0; dx < used_w; ++dx)
+        for (int i = 0; i < 4; ++i)
+            columns[static_cast<std::size_t>(dx) * 4 + static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(
+                std::min(width - 1, ((dx * 8 + i * 2 + 1) * width) / (used_w * 8)));
+    for (int dy = 0; dy < used_h; ++dy) {
+        const std::uint16_t *rows[4];
+        for (int j = 0; j < 4; ++j)
+            rows[j] = pixels + static_cast<std::size_t>(std::min(height - 1, ((dy * 8 + j * 2 + 1) * height) /
+                                                                                  (used_h * 8))) *
+                                   static_cast<std::size_t>(width);
+        std::uint16_t *row = dst + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w);
+        const std::uint16_t *col = columns.data();
+        for (int dx = 0; dx < used_w; ++dx, col += 4) {
+            unsigned rb = 0, g = 0, n = 0;
+            for (int i = 0; i < 4; ++i) {
+                const unsigned sx = col[i];
+                for (int j = 0; j < 4; ++j) {
+                    const unsigned c = rows[j][sx];
+                    if (c & 0x8000u) {
+                        ++n;
+                        rb += c & 0x7C1Fu;
+                        g += c & 0x03E0u;
+                    }
+                }
+            }
+            if (n < 4) {
+                row[dx] = 0;
+                continue;
+            }
+            const unsigned r = rb & 0x3FFu, b = rb >> 10;
+            g >>= 5;
+            const unsigned level = std::min(16u, n * 8u / 5u);
+            const auto dim = [&](unsigned sum) { return (small_div(sum * level, n) + 8u) / 16u; };
+            row[dx] = static_cast<std::uint16_t>(0x8000u | dim(r) | (dim(g) << 5) | (dim(b) << 10));
+        }
+    }
+}
+
+// Shrinking by block averages: each texel is the average of the opaque source texels of its
+// block (so edges do not darken), which keeps thin lines and text that picking one texel would
+// drop; it stays transparent unless at least half of the block is opaque. In ARM code, with the
+// source columns worked out once per texture (the DSi divides in software) and red and blue
+// summed in one register while the block has at most 32 texels.
+__attribute__((target("arm"), noinline)) void shrink_box_rgb5a1(const std::uint16_t *pixels, int width, int height,
+                                                               int used_w, int used_h, int tex_w,
+                                                               std::uint16_t *dst) noexcept {
+    static std::array<std::uint16_t, 512 * 2> columns;
+    const bool use_columns = used_w <= 512;
+    const auto first_column = [&](int dx) { return dx * width / used_w; };
+    const auto end_column = [&](int dx, int sx0) { return std::max(sx0 + 1, (dx + 1) * width / used_w); };
+    for (int dx = 0; use_columns && dx < used_w; ++dx) {
+        const int sx0 = first_column(dx);
+        columns[static_cast<std::size_t>(dx) * 2] = static_cast<std::uint16_t>(sx0);
+        columns[static_cast<std::size_t>(dx) * 2 + 1] = static_cast<std::uint16_t>(end_column(dx, sx0));
+    }
+    for (int dy = 0; dy < used_h; ++dy) {
+        std::uint16_t *dst_row = dst + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w);
+        const int sy0 = dy * height / used_h;
+        const int sy1 = std::max(sy0 + 1, (dy + 1) * height / used_h);
+        for (int dx = 0; dx < used_w; ++dx) {
+            const int sx0 = use_columns ? columns[static_cast<std::size_t>(dx) * 2] : first_column(dx);
+            const int sx1 = use_columns ? columns[static_cast<std::size_t>(dx) * 2 + 1] : end_column(dx, sx0);
+            const unsigned total = static_cast<unsigned>((sx1 - sx0) * (sy1 - sy0));
+            unsigned r = 0, g = 0, b = 0, opaque = 0;
+            if (total <= 32) {
+                unsigned rb = 0;
+                for (int sy = sy0; sy < sy1; ++sy) {
+                    const std::uint16_t *src = pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(width);
+                    for (int sx = sx0; sx < sx1; ++sx) {
+                        const unsigned c = src[sx];
+                        if (c & 0x8000u) {
+                            ++opaque;
+                            rb += c & 0x7C1Fu;
+                            g += c & 0x03E0u;
+                        }
+                    }
+                }
+                r = rb & 0x3FFu;
+                b = rb >> 10;
+                g >>= 5;
+            } else {
+                for (int sy = sy0; sy < sy1; ++sy) {
+                    const std::uint16_t *src = pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(width);
+                    for (int sx = sx0; sx < sx1; ++sx) {
+                        const unsigned c = src[sx];
+                        if (c & 0x8000u) {
+                            ++opaque;
+                            r += c & 31u;
+                            g += (c >> 5) & 31u;
+                            b += (c >> 10) & 31u;
+                        }
+                    }
+                }
+            }
+            dst_row[dx] = (opaque * 2 >= total && opaque > 0)
+                              ? static_cast<std::uint16_t>(0x8000u | small_div(r + opaque / 2, opaque) |
+                                                           (small_div(g + opaque / 2, opaque) << 5) |
+                                                           (small_div(b + opaque / 2, opaque) << 10))
+                              : 0u;
         }
     }
 }
@@ -1069,43 +1214,13 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         const bool resample_y = (used_h != height);
         const bool soft_shrink = soft && (resample_x || resample_y);
         if (soft_shrink)
-            shrink_soft(width, height, used_w, used_h, tex_w, pad_buf.data(), [&](int sx, int sy) -> std::uint16_t {
-                return pixels[static_cast<std::size_t>(sy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(sx)];
-            });
-        for (int dy = 0; dy < (soft_shrink ? 0 : used_h); ++dy) {
-            std::uint16_t *dst_row = pad_buf.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w);
-            if (!resample_x && !resample_y) {
+            shrink_soft_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
+        if (!soft_shrink && !resample_x && !resample_y) {
+            for (int dy = 0; dy < used_h; ++dy)
                 std::copy_n(pixels.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(width), used_w,
-                            dst_row);
-                continue;
-            }
-            // Shrinking: average each block of source texels (the opaque ones, so edges do not
-            // darken), which keeps thin lines and text that picking one texel would drop.
-            const int sy0 = dy * height / used_h;
-            const int sy1 = std::max(sy0 + 1, (dy + 1) * height / used_h);
-            for (int dx = 0; dx < used_w; ++dx) {
-                const int sx0 = dx * width / used_w;
-                const int sx1 = std::max(sx0 + 1, (dx + 1) * width / used_w);
-                unsigned r = 0, g = 0, b = 0, opaque = 0, total = 0;
-                for (int sy = sy0; sy < sy1; ++sy) {
-                    const std::uint16_t *src = pixels.data() + static_cast<std::size_t>(sy) * static_cast<std::size_t>(width);
-                    for (int sx = sx0; sx < sx1; ++sx) {
-                        const std::uint16_t c = src[sx];
-                        ++total;
-                        if (c & 0x8000u) {
-                            ++opaque;
-                            r += c & 31u;
-                            g += (c >> 5) & 31u;
-                            b += (c >> 10) & 31u;
-                        }
-                    }
-                }
-                dst_row[dx] = (opaque * 2 >= total && opaque > 0)
-                                  ? static_cast<std::uint16_t>(0x8000u | ((r + opaque / 2) / opaque) |
-                                                               (((g + opaque / 2) / opaque) << 5) |
-                                                               (((b + opaque / 2) / opaque) << 10))
-                                  : 0u;
-            }
+                            pad_buf.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w));
+        } else if (!soft_shrink) {
+            shrink_box_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
         }
         upload_ptr = pad_buf.data();
     }

@@ -157,6 +157,36 @@ template <class Factory> auto load_stage(std::string_view name, Factory factory)
         throw Error(ErrorKind::io, "out of memory while loading " + std::string(name));
     }
 }
+// std::generate_canonical<double, 53> for a 32-bit engine: (first + second * 2^32) / 2^64,
+// rounded to nearest even once, and the largest double below 1 instead of 1. On the DSi this
+// builds the double from the 64-bit integer directly; libstdc++ spends about ten soft-float
+// calls on it, and GML scripts call random() for every shaking letter.
+template <typename Engine> double canonical_double(Engine &engine) {
+#if REGML_DSI
+    static_assert(Engine::min() == 0 && Engine::max() == 0xffffffffu);
+    const std::uint64_t low = static_cast<std::uint32_t>(engine());
+    const std::uint64_t value = low | (static_cast<std::uint64_t>(static_cast<std::uint32_t>(engine())) << 32);
+    if (value == 0)
+        return 0.0;
+    const int shift = std::countl_zero(value);
+    const std::uint64_t normal = value << shift; // top bit set
+    std::uint64_t mantissa = normal >> 11;       // 53 bits
+    const unsigned rest = static_cast<unsigned>(normal & 0x7ffu);
+    if (rest > 0x400u || (rest == 0x400u && (mantissa & 1u)))
+        ++mantissa;
+    int exponent = 1022 - shift; // value / 2^64 = mantissa / 2^52 * 2^(-1 - shift)
+    if (mantissa >> 53) {
+        mantissa >>= 1;
+        ++exponent;
+    }
+    if (exponent >= 1023)
+        return std::nextafter(1.0, 0.0);
+    return std::bit_cast<double>((static_cast<std::uint64_t>(exponent) << 52) |
+                                 (mantissa & ((std::uint64_t{1} << 52) - 1)));
+#else
+    return std::generate_canonical<double, 53>(engine);
+#endif
+}
 // Truncates a double to int32 without soft-float library calls when its
 // magnitude is below 2^31; returns false for anything the slow path must check.
 inline bool fast_double_to_int32(double d, int &out) {
@@ -4000,7 +4030,9 @@ struct GameSession::Impl {
         }
         if (object < 0 || (object != dsi_dust_objects[0] && object != dsi_dust_objects[1]))
             return false;
-        if (dsi_dust_frame != frame) { // mallinfo is slow: sample once a frame
+        // mallinfo walks the whole heap (about 7 ms once the heap is fragmented): sample it every
+        // 4 frames and count each dust instance against the sample in between.
+        if (dsi_dust_frame == static_cast<std::size_t>(-1) || frame < dsi_dust_frame || frame - dsi_dust_frame >= 4) {
             dsi_dust_frame = frame;
             dsi_dust_free = dsi_free_heap_bytes();
         }
@@ -5495,7 +5527,7 @@ struct GameSession::Impl {
     }
     Value native_random(const Value &value, const InstancePtr &self, const InstancePtr &other) {
         if (const auto number = native_builtin_number(value))
-            return std::generate_canonical<double, 53>(random) * *number;
+            return canonical_double(random) * *number;
         return native_call(nf_random, "random", {value}, self, other);
     }
 
@@ -16681,10 +16713,10 @@ struct GameSession::Impl {
             }
             jump_31: // gen-jump
             if (name == "random")
-                return std::generate_canonical<double, 53>(random) * n(0);
+                return canonical_double(random) * n(0);
             jump_32: // gen-jump
             if (name == "irandom")
-                return std::floor(std::generate_canonical<double, 53>(random) * (n(0) + 1));
+                return std::floor(canonical_double(random) * (n(0) + 1));
             jump_33: // gen-jump
             if (name == "choose") {
                 if (args.empty())

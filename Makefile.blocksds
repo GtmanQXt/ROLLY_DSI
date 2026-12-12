@@ -51,10 +51,11 @@ $(BUILD)/%.o: %.cpp
 
 # libgcc's soft-float double routines, linked into ITCM: the bytecode loop and the text drawing
 # call them all the time, and from main RAM they kept missing the 8 KB instruction cache
-# (unsigned division: src/platform/dsi/udiv_itcm.cpp). The linker script places every object
-# whose name contains .itcm in ITCM. About 3 KB of ITCM are left; if the link reports that
+# (unsigned division, 64-bit products and double comparisons: src/platform/dsi/udiv_itcm.cpp,
+# mul64_itcm.cpp and dcmp_itcm.cpp, which replace libgcc's). The linker script places every object
+# whose name contains .itcm in ITCM. Under 1 KB of ITCM is left; if the link reports that
 # region `itcm' overflowed, drop _arm_muldivdf3 from this list first.
-LIBGCC_ITCM      := _arm_addsubdf3 _arm_muldivdf3 _arm_cmpdf2 _arm_fixdfsi _arm_fixunsdfsi
+LIBGCC_ITCM      := _arm_addsubdf3 _arm_muldivdf3 _arm_fixdfsi _arm_fixunsdfsi
 LIBGCC_ITCM_OBJS := $(patsubst %,$(BUILD)/libgcc/%.itcm.o,$(LIBGCC_ITCM))
 
 $(BUILD)/libgcc/%.itcm.o:
