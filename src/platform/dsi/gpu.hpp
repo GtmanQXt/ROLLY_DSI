@@ -40,6 +40,10 @@ bool dsi_gpu_cached_sub_image(double x,
                               std::uint64_t key,
                               double angle = 0.0);
 bool dsi_gpu_has_cached_image(std::uint64_t key);
+// dsi_gpu_cached_sub_image for many positions of the same image part and size (lookup, colour
+// and texel coordinates done once). Returns false, drawing nothing, if the image is not cached.
+bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, float u1, float v1, unsigned tint,
+                                   double opacity, std::uint64_t key, const double *xy, std::size_t count);
 // Draws an untinted, opaque, unscaled cached image as a quad whose corners are already in
 // v16 units (1/32 pixel). Returns false if the image is not cached, so the caller can upload it.
 bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, bool mirror, bool flip);

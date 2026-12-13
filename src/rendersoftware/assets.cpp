@@ -3476,6 +3476,84 @@ std::uint32_t GameAssets::sample_sprite(int id, double frame, double u, double v
     }
     return result;
 }
+void GameAssets::draw_sprite_part_many(Canvas &canvas, int id, double frame, double left, double top, double width,
+                                       double height, const double *xy, std::size_t count, unsigned color,
+                                       double alpha) {
+    if (count == 0)
+        return;
+    std::size_t next = 0;
+#if REGML_DSI
+    // The first one goes the usual way (it uploads the image if needed); when that left the part's
+    // image cached, the rest are the same quad at other places, sent in one batch.
+    if (count > 1 && canvas.gpu_target()) {
+        draw_sprite_part(canvas, id, frame, left, top, width, height, xy[0], xy[1], 1, 1, color, alpha);
+        next = 1;
+        const bool ok = sprite_exists(unpack_sprite_reference(id)) && !sprite(id).frames.empty() && width > 0 &&
+                        height > 0;
+        if (ok) {
+            const auto &spr = sprite(id);
+            const auto region_index = spr.frames[frame_index(frame, spr.frames.size())];
+            if (region_index != std::numeric_limits<std::uint32_t>::max()) {
+                const auto &r = regions_[region_index].region;
+                const double l = std::max({left, 0.0, static_cast<double>(r.tx)}),
+                             t = std::max({top, 0.0, static_cast<double>(r.ty)});
+                const double rr = std::min({left + width, static_cast<double>(spr.width),
+                                            static_cast<double>(r.tx + r.tw)}),
+                             bb = std::min({top + height, static_cast<double>(spr.height),
+                                            static_cast<double>(r.ty + r.th)});
+                if (rr <= l || bb <= t)
+                    return;
+                const auto base_key = image_cache_key(r);
+                if (r.tw > 0 && r.th > 0 && dsi_gpu_has_cached_image(base_key)) {
+                    const int ix = static_cast<int>(std::floor(l)), iy = static_cast<int>(std::floor(t)),
+                              ir = static_cast<int>(std::ceil(rr)), ib = static_cast<int>(std::ceil(bb));
+                    const double scale = canvas.render_scale();
+                    const double dest_w = (ir - ix) * view_sx_ * scale, dest_h = (ib - iy) * view_sy_ * scale;
+                    constexpr float kTexelInset = 0.01f;
+                    const float u0 = (static_cast<float>(ix - r.tx) + kTexelInset) / static_cast<float>(r.tw);
+                    const float v0 = (static_cast<float>(iy - r.ty) + kTexelInset) / static_cast<float>(r.th);
+                    const float u1 = (static_cast<float>(ir - r.tx) - kTexelInset) / static_cast<float>(r.tw);
+                    const float v1 = (static_cast<float>(ib - r.ty) - kTexelInset) / static_cast<float>(r.th);
+                    const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+                    double dest[64];
+                    std::size_t queued = 0;
+                    const auto flush = [&] {
+                        if (queued)
+                            dsi_gpu_cached_sub_image_many(dest_w, dest_h, u0, v0, u1, v1, tint, alpha, base_key, dest,
+                                                          queued);
+                        queued = 0;
+                    };
+                    for (; next < count; ++next) {
+                        const double x = xy[2 * next], y = xy[2 * next + 1];
+                        if (!std::isfinite(x) || !std::isfinite(y)) {
+                            flush();
+                            draw_sprite_part(canvas, id, frame, left, top, width, height, x, y, 1, 1, color, alpha);
+                            continue;
+                        }
+                        const double dest_x = ((x + (ix - left) - view_x_) * view_sx_ + port_x_) * scale;
+                        const double dest_y = ((y + (iy - top) - view_y_) * view_sy_ + port_y_) * scale;
+                        const double min_dx = dest_w >= 0 ? dest_x : dest_x + dest_w;
+                        const double max_dx = dest_w >= 0 ? dest_x + dest_w : dest_x;
+                        const double min_dy = dest_h >= 0 ? dest_y : dest_y + dest_h;
+                        const double max_dy = dest_h >= 0 ? dest_y + dest_h : dest_y;
+                        if (max_dx <= 0.0 || min_dx >= canvas.width() || max_dy <= 0.0 || min_dy >= canvas.height())
+                            continue;
+                        dest[2 * queued] = dest_x;
+                        dest[2 * queued + 1] = dest_y;
+                        if (++queued == 32)
+                            flush();
+                    }
+                    flush();
+                    return;
+                }
+            }
+        }
+    }
+#endif
+    for (; next < count; ++next)
+        draw_sprite_part(canvas, id, frame, left, top, width, height, xy[2 * next], xy[2 * next + 1], 1, 1, color,
+                         alpha);
+}
 void GameAssets::draw_sprite_part(Canvas &canvas,
                                   int id,
                                   double frame,

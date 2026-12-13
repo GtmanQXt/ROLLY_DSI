@@ -149,6 +149,9 @@ class GameAssets {
     draw_sprite_pos(Canvas &canvas, int id, double frame, const std::array<double, 8> &corners, double alpha);
     [[nodiscard]] std::uint32_t sample_sprite(int id, double frame, double u, double v, bool repeat = true);
     [[nodiscard]] std::uint64_t ensure_sprite_gpu_texture(int id, double frame);
+    // draw_sprite_part at scale 1 for count positions (xy holds x0, y0, x1, y1, ...), in order.
+    void draw_sprite_part_many(Canvas &canvas, int id, double frame, double left, double top, double width,
+                               double height, const double *xy, std::size_t count, unsigned color, double alpha);
     void draw_sprite_part(Canvas &canvas,
                           int id,
                           double frame,

@@ -655,6 +655,7 @@ struct Instance {
     std::size_t references = 0;
     std::size_t spatial_order = 0;
     std::uint32_t spatial_query_generation = 0;
+    std::uint32_t geometry_serial = 0; // bumped whenever x, y, sprite, mask, scale or angle change
     bool alive = true, outside_room = false, deactivated = false, manual_depth = false, destroying = false;
     bool spatial_large = false, frame_visible = false;
     VariableStore vars;
@@ -969,6 +970,12 @@ struct GameSession::Impl {
         int source = -1, target = -1;
     };
     std::unordered_map<std::uint64_t, CollisionRoute> collision_routes;
+    // Direct-mapped memo in front of collision_routes (a route only depends on the object tree).
+    struct CollisionRouteMemo {
+        std::uint64_t key = ~std::uint64_t{0};
+        CollisionRoute route;
+    };
+    std::array<CollisionRouteMemo, 256> collision_route_memo{};
     std::vector<CollisionRoute> tick_collision_routes;
     std::vector<std::uint32_t> tick_collision_route_stamps;
     std::uint32_t tick_collision_route_generation = 0;
@@ -4482,6 +4489,7 @@ struct GameSession::Impl {
             }
     }
     void update_spatial_instance(Instance &instance) {
+        ++instance.geometry_serial;
         if (!spatial_grid_built)
             return;
         remove_spatial_instance(instance);
@@ -4647,14 +4655,43 @@ struct GameSession::Impl {
         bool operator==(const CollisionGridFootprint &) const = default;
     };
     std::vector<CollisionGridFootprint> collision_grid_footprints, collision_grid_footprints_next;
+    // Within one collision pass, an instance whose geometry_serial, alive and object are as at the
+    // last rebuild keeps its footprint: collision events that only change image_index (Undertale's
+    // tall grass) used to recompute the bounds of every instance of the room each time.
+    struct CollisionGridMemo {
+        const Instance *instance = nullptr;
+        std::uint32_t serial = 0;
+        int object = -1;
+        bool alive = false;
+    };
+    std::vector<CollisionGridMemo> collision_grid_memo;
+    bool collision_grid_memo_valid = false;
     bool collision_grid_footprints_valid = false;
     void rebuild_collision_grid() {
         auto &next = collision_grid_footprints_next;
         next.resize(collision_instances.size());
         std::size_t targets = 0;
+#if !REGML_DSI
+        static const bool memo_off = std::getenv("REGML_NO_GRID_MEMO") != nullptr;
+#else
+        constexpr bool memo_off = false;
+#endif
+        const bool reuse = !memo_off && collision_grid_memo_valid && collision_grid_footprints_valid &&
+                           collision_grid_memo.size() == collision_instances.size() &&
+                           collision_grid_footprints.size() == collision_instances.size();
+        collision_grid_memo.resize(collision_instances.size());
         for (std::size_t index = 0; index < collision_instances.size(); ++index) {
             const auto &instance = collision_instances[index];
             auto &footprint = next[index];
+            auto &memo = collision_grid_memo[index];
+            if (reuse && memo.instance == instance.get() && memo.serial == instance->geometry_serial &&
+                memo.object == instance->object && memo.alive == instance->alive) {
+                footprint = collision_grid_footprints[index];
+                if (footprint.kind != 0)
+                    ++targets;
+                continue;
+            }
+            memo = {instance.get(), instance->geometry_serial, instance->object, instance->alive};
             footprint = CollisionGridFootprint{};
             footprint.instance = instance.get();
             if (!instance->alive || instance->object < 0 ||
@@ -4684,6 +4721,7 @@ struct GameSession::Impl {
         collision_target_instance_count = targets;
         collision_candidate_stamps.resize(collision_instances.size());
         collision_grid_dirty = false;
+        collision_grid_memo_valid = true;
         if (collision_grid_footprints_valid && next == collision_grid_footprints)
             return;
         collision_grid_footprints.swap(next);
@@ -4951,11 +4989,17 @@ struct GameSession::Impl {
     CollisionRoute collision_event(int source, int target) {
         const auto key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(source)) << 32) |
                          static_cast<std::uint32_t>(target);
-        if (const auto found = collision_routes.find(key); found != collision_routes.end())
+        auto &memo = collision_route_memo[(static_cast<std::uint32_t>(source) * 37u + static_cast<std::uint32_t>(target)) & 255u];
+        if (memo.key == key)
+            return memo.route;
+        if (const auto found = collision_routes.find(key); found != collision_routes.end()) {
+            memo = {key, found->second};
             return found->second;
+        }
         const auto remember = [&](CollisionRoute route) {
             if (collision_routes.size() < 65536)
                 collision_routes.emplace(key, route);
+            memo = {key, route};
             return route;
         };
         for (std::size_t guard = 0;
@@ -5456,6 +5500,57 @@ struct GameSession::Impl {
         native_rededge_code = detect_native_script("gml_Object_obj_hotland_rededge_Draw_0", 0x9d7046399833fb17ULL, "rededge");
         native_waterfall_code = detect_native_script("gml_Object_obj_foreground_waterfall_Draw_0", 0xe548029b4590c4bcULL, "waterfall");
         native_cogsmall_code = detect_native_script("gml_Object_obj_cogsmall_Draw_0", 0x326753d943628891ULL, "cogsmall");
+        native_ossafe_fill_ok =
+            detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill") >= 0;
+        native_antiwaver_code = !native_ossafe_fill_ok ? -1
+            : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
+    }
+    bool native_ossafe_fill_ok = false;
+    int native_antiwaver_code = -1;
+    // ossafe_fill_rectangle(x1, y1, x2, y2): order the corners, one more pixel when os_type is 14 or 12,
+    // then draw_rectangle(x1, y1, x2, y2, 0). Only for os_type 0, the one this engine reports.
+    bool native_ossafe_fill(Canvas &target, double x1, double y1, double x2, double y2) {
+        if (x1 > x2)
+            std::swap(x1, x2);
+        if (y1 > y2)
+            std::swap(y1, y2);
+        assets.rectangle(target, x1, y1, x2, y2, false);
+        return true;
+    }
+    // siner += 1; for (i = 0; i < 8; i++) { draw_set_alpha((sin(siner / 12) * 0.5 + 0.5) * (1 - i / 8));
+    //   draw_set_color(0); ossafe_fill_rectangle(x, y + 16 - i * 5, x + 20 * image_xscale, y + 20 - i * 5);
+    //   draw_set_alpha(1) }   (i and siner are instance variables)
+    [[gnu::noinline]] bool native_antiwaver_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        const auto found_siner = vars.find("siner");
+        const auto x = field("x"), y = field("y"), xscale = field("image_xscale");
+        const auto os = engine.find("os_type");
+        if (found_siner == vars.end() || !native_builtin_number(found_siner->second) || !x || !y || !xscale ||
+            engine.contains("siner") || engine.contains("i") || os == engine.end() ||
+            !native_builtin_number(os->second) || value_number(os->second) != 0)
+            return false;
+        Value siner = found_siner->second;
+        native_add_int(siner, 1);
+        const double wave = std::sin(value_number(siner) / 12.0) * 0.5 + 0.5;
+        Canvas &target = builtin_prologue();
+        const double right = *x + 20 * *xscale;
+        std::int32_t i = 0;
+        for (i = 0; i < 8; ++i) {
+            draw_alpha = wave * (1 - i / 8.0);
+            target.alpha(draw_alpha);
+            draw_color = 0;
+            target.color(draw_color);
+            native_ossafe_fill(target, *x, *y + 16 - i * 5, right, *y + 20 - i * 5);
+            draw_alpha = 1.0;
+            target.alpha(draw_alpha);
+        }
+        vars["siner"] = std::move(siner);
+        vars["i"] = i;
+        return true;
     }
     int native_bottomedge_code = -1, native_rededge_code = -1, native_cogsmall_code = -1, native_waterfall_code = -1,
         native_lavadraw_code = -1;
@@ -5692,6 +5787,8 @@ struct GameSession::Impl {
             return native_cogsmall_draw(self);
         if (code == native_waterfall_code)
             return native_foreground_waterfall_draw(self);
+        if (code == native_antiwaver_code)
+            return native_antiwaver_draw(self);
         return false;
     }
     // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
@@ -5744,15 +5841,40 @@ struct GameSession::Impl {
                 value = value_number(value) + step;
         };
         Canvas &target = builtin_prologue();
+        // Strips wholly off the canvas draw nothing: skip them before draw_sprite_part's float work.
+        // Same mapping as draw_sprite_part, on the whole strip (which holds the part it draws).
+        const auto view = assets.view_state();
+        const double scale = target.render_scale(), canvas_w = target.width(), canvas_h = target.height();
+        const auto off = [&](double from, double to, double origin, double factor, double port, double limit) {
+            const double p0 = ((from - origin) * factor + port) * scale, p1 = ((to - origin) * factor + port) * scale;
+            return std::max(p0, p1) <= 0.0 || std::min(p0, p1) >= limit;
+        };
         add(a, 3);
         for (int i = 0; i < 40; i += 2) {
             add(a, 1);
             double xx = *x + std::sin(value_number(a) / *period) * *amplitude;
-            for (int g = 0; g < 4; ++g, xx += 100) {
+            const bool finite = std::isfinite(xx) && std::isfinite(*y) && std::isfinite(width) && std::isfinite(*frame) &&
+                                std::isfinite(draw_alpha);
+            bool row_off[8]{};
+            if (finite) {
                 double yy = *y + i;
                 for (int f = 0; f < 8; ++f, yy += 40)
-                    assets.draw_sprite_part(target, id, *frame, 0, i, width, 2, xx, yy, 1, 1, 0xffffff, draw_alpha);
+                    row_off[f] = off(yy - 1, yy + 3, view[1], view[3], view[5], canvas_h);
             }
+            double at[64];
+            std::size_t count = 0;
+            for (int g = 0; g < 4; ++g, xx += 100) {
+                if (finite && width > 0 && off(xx - 1, xx + width + 1, view[0], view[2], view[4], canvas_w))
+                    continue;
+                double yy = *y + i;
+                for (int f = 0; f < 8; ++f, yy += 40)
+                    if (!row_off[f]) {
+                        at[2 * count] = xx;
+                        at[2 * count + 1] = yy;
+                        ++count;
+                    }
+            }
+            assets.draw_sprite_part_many(target, id, *frame, 0, i, width, 2, at, count, 0xffffff, draw_alpha);
         }
         vars["a"] = std::move(a);
         return true;
@@ -17786,6 +17908,7 @@ struct GameSession::Impl {
             // one-step attack hitboxes created during Step can be destroyed by
             // their alarm on the following frame.
             collision_instances.assign(instances.begin(), instances.end());
+            collision_grid_memo_valid = false;
             if (tick_collision_routes.size() != objects.size()) {
                 tick_collision_routes.resize(objects.size());
                 tick_collision_route_stamps.assign(objects.size(), 0);
