@@ -1,237 +1,172 @@
-<h1 align="center">reGML</h1>
+<h1 align="center">🍥 Rolly DS 🍥</h1>
 
 <p align="center">
-  <a href="https://github.com/TimGoTheCreator/reGML/issues"><img src="https://img.shields.io/badge/reGML-issues_%2F_compatibility-green"></a>
-  <a href="https://discord.gg/RsEypMzs6b"><img src="https://img.shields.io/discord/1563248164725596262?color=5865F2&logo=discord&logoColor=white&label=discord"></a>
+  <b>A GameMaker bytecode runner for the Nintendo DSi, built to play Undertale on real hardware.</b>
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Language-C%2B%2B-blue" alt="Language: C++">
-  <img src="https://img.shields.io/badge/fluffy%20boys-ralsei-pink" alt="fluffy boys: ralsei">
-</p>
+Rolly DS is a Nintendo DSi port of [reGML](https://github.com/TimGoTheCreator/reGML), a GameMaker
+bytecode runner written in C++. It loads a game's `data.win` straight from the SD card and runs it on
+the DSi's ARM9 at 134 MHz, using the DSi's 16 MB of RAM and its 3D engine for drawing.
 
-A GameMaker bytecode runner and package inspector in C++.
+> **About the name:** it is a roll, like a cinnamon roll. It is a nod to
+> [Cinnamon](https://project-sunshine-native.github.io/website/) (Project Sunshine's 3DS/Wii/Wii U port)
+> and to [Butterscotch](https://github.com/ButterscotchRunner/Butterscotch), the runners that inspired
+> this project. See [Credits](#credits).
 
-Package inspection reads v14-v17 layouts. Decoding and disassembly cover v15-v17.
-Not every GameMaker feature is implemented yet.
+**Rolly DS does not include any game files.** You need your own legally obtained copy of the game.
 
-## Table of Contents
+---
 
-- [Screenshots](#screenshots)
-- [Platform Status](#platform-status)
-- [Build](#build)
-  - [CMake](#cmake)
-  - [Web / GX.games](#web--gxgames)
-- [Run](#run)
-- [Wii U](#wii-u)
-  - [SD card](#sd-card)
-  - [Cemu](#cemu)
-- [Wii](#wii)
-- [Tools](#tools)
-- [Tests](#tests)
-- [Contributing](#contributing)
+## Table of contents
 
-## Screenshots
+* [Status](#status)
+* [What you need](#what-you-need)
+* [Setting up the SD card](#setting-up-the-sd-card)
+* [Playing](#playing)
+* [Building](#building)
+* [How it is made fast enough](#how-it-is-made-fast-enough)
+* [Credits](#credits)
+* [License](#license)
 
-### Undertale (Desktop / SDL2 + Software Renderer)
+## Status
 
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/regml.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/asriel.png" width="240">
+Experimental. Developed and measured mostly in a cycle-approximate DSi simulator, and tested on hardware
+by the author.
 
-### Undertale (Wii U / Cemu + Software Renderer)
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/wiiu.png" width="240">
-
-### DELTARUNE Chapter 1 (Wii U / Cemu + Software Renderer)
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/king.png" width="240">
-
-### DELTARUNE Chapter 2 (Wii U / Cemu + GX2)
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/hothothot.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/werewires.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/freesamples.png" width="240">
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/wonderfulplace.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/thiscafe.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/fahahaha.png" width="240">
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/seamblabbing.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/pie.png" width="240">  <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/there.png" width="240">
-
-
-### DELTARUNE Chapter 3 (Wii U / Cemu + GX2)
-
-<img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/ralseinotreal.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/ch3things.png" width="240"> <img src="https://raw.githubusercontent.com/TimGoTheCreator/timgothecreator.github.io/master/images/tvtime.png" width="240">
-
-## Platform Status
-
-| Platform | Status | Details |
-| :--- | :--- | :--- |
-| **Desktop (SDL)** | Working | Windows, Linux, and macOS / OpenGL + software fallback, requires C++20, CMake 3.22+, libpng, zlib, libvorbisfile, and SDL2 |
-| **Nintendo Wii U** | Working | Uses devkitPro (`wiiu-dev`) / GX2 hardware rendering, outputs `.rpx` and `.wuhb` |
-| **Web / GX.games** | Working | Build with the Emscripten SDK installed and activated (saves are stored in the browser) |
-| **Nintendo Wii** | Partial | Uses libogc and GX hardware rendering / tested on Dolphin, tighter RAM limits than Wii U |
-| **Android** | Semi-Working | Requires building the Android JNI library / still unstable |
-
-## Build
-
-Requires C++20, CMake 3.22+, libpng, zlib, libvorbisfile, and SDL2.
-
-### CMake
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-ctest --test-dir build --output-on-failure -C Release
-
-```
-
-For a headless build, add `-DREGML_SDL2=OFF`.
-
-As well, the optional miniaudio can be tried:
-
-```sh
-cmake -S . -B build/miniaudio -DREGML_MINIAUDIO=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/miniaudio --config Release
-
-```
-
-(It only replaces the output device. Decoding and mixing still use audio/SDL. Wii and Wii U builds do not support this.)
-
-OpenAL can also be selected for desktop audio output: Install OpenAL-Soft, then configure with `-DREGML_OPENAL=ON`.
-The decode/mix story is the same as SDL.
-
-### Web / GX.games
-
-Build with the Emscripten SDK installed and activated:
-
-```sh
-emcmake cmake -S . -B build/web -DREGML_WEB=ON -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build build/web
-
-```
-
-Once the build finishes, upload index.html, index.js, & index.wasm from build/web as a web game on GX.games. When it opens, pick the folder that has data.win and the game's external files. (Saves are in the browser!!!)
-
-## Run
-
-```sh
-./build/regml run path/to/data.win
-
-```
-
-On Windows with the Visual Studio CMake generator:
-
-```powershell
-.\build\Release\regml.exe run 'C:\path\to\data.win'
-
-```
-
-Keep external files in the same folder as `data.win`.
-Game files aren't included.
-
-For speed:
-
-```powershell
-.\build\Release\regml.exe run 'C:\path\to\data.win' --speed 4x
-
-```
-
-`--speed` accepts values from `0.01` to `1000`, with an optional `x` suffix.
-Hidden and headless runs have no frame delay.
-Add `--debug-overlay` to show FPS, frame time, room, GML code, and bytecode address.
-
-## Wii U
-
-Install devkitPro and run these commands in its MSYS2 terminal.
-
-```sh
-pacman -Syu
-pacman -S --needed cmake ninja wiiu-dev wiiu-sdl2 ppc-libpng ppc-libvorbis
-
-/opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake -S . -B build-wiiu -DCMAKE_BUILD_TYPE=Release -DREGML_WIIU=ON -DBUILD_TESTING=OFF
-cmake --build build-wiiu --config Release
-
-```
-
-Outputs: `build-wiiu/regml.rpx` and `build-wiiu/regml.wuhb`
-
-### SD card
-
-Put `data.win` and external audio files in `sd:/reGML/`.
-
-* Aroma: copy `regml.wuhb` to `sd:/wiiu/apps/reGML/` & launch with Homebrew on Menu.
-* Tiramisu: copy `regml.rpx` to `sd:/wiiu/apps/reGML/` & launch with the Homebrew Launcher.
-
-Saves: `sd:/wiiu/apps/reGML/saves/`
-
-### Cemu
-
-Tested with Cemu v2.6.
-
-1. Put the `data.win` and external files in `sdcard/reGML/` inside the Cemu dir.
-2. Configure a Wii U GamePad in Input settings.
-3. Enable TV audio in General settings > Audio.
-4. Open `build-wiiu/regml.wuhb` through File > Load.
-
-| Controller | GML key |
+| Area | State |
 | --- | --- |
-| D-pad | Arrow keys |
-| A | Z |
-| B | X |
-| X / Y | C |
-| Start | Enter |
+| Undertale (Ruins, Snowdin, Waterfall, Hotland, battles) | Playable; many rooms still run below full speed |
+| Saving and loading | Works (`sd:/reGML/saves`) |
+| Sound effects and music | Works, through a pre-converted sound pack |
+| Dialogue and menus | Shown large on the bottom screen, with the speaker's portrait |
+| Script errors | Logged on the bottom screen and skipped; the game keeps running |
+| Running out of RAM in a frame | That frame is skipped instead of crashing |
+| Original DS / DS Lite | Not supported (4 MB of RAM is not enough) |
+| DS mode (TWiLight Menu++, flashcarts) | Not supported: crashes with a data abort. Use DSi mode |
 
-## Wii
+Undertale targets 30 frames per second (33 ms per frame). Battles and most of the Ruins are close to
+that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzzle) are still slower.
 
-The Wii build uses libogc for video, input, and audio, with GX hardware rendering. The VM is shared with desktop and Wii U. SDL2 isn't linked. Wii code is in `src/platform/wii/`.
+## What you need
 
-Install devkitPro and run these in its MSYS2 terminal:
+* A Nintendo DSi (or DSi XL) with [Unlaunch](https://problemkaputt.de/unlaunch.htm) installed.
+* An SD card.
+* Your own copy of the game: its `data.win` and, for music, its `.ogg` files.
+* A PC (Linux or Windows) to convert the textures, fonts and sounds once.
 
-```sh
-pacman -S --needed cmake ninja wii-dev ppc-libpng ppc-libvorbis ppc-zlib
+## Setting up the SD card
 
-/opt/devkitpro/portlibs/wii/bin/powerpc-eabi-cmake -G Ninja -S . -B build/wii \
-  -DCMAKE_BUILD_TYPE=Release -DREGML_WII=ON -DBUILD_TESTING=OFF
-cmake --build build/wii --config Release
+1. Convert the game's graphics and sound on your PC. Run the command from the game's folder, with the
+   `.ogg` files next to `data.win`:
 
+   ```bash
+   ./regml-linux pack-dsi data.win out/
+   ```
+
+   On Windows: `regml-windows.exe pack-dsi data.win out`
+
+   This writes `regml-dsi.texpack` (textures resized for the DSi screens), `regml-dsi.fontpack` and
+   `regml-dsi.sndpack` (sound effects and music) into `out/`.
+
+   Options:
+   * `--audio-rate 16000`: smaller sound pack, lower quality (default 22050 Hz).
+   * `--no-audio`: textures and fonts only.
+   * `--audio-only`: rebuild only the sound pack.
+   * `--scale 0.8`, `--max-dim 2048`: texture scale (defaults shown).
+
+2. Copy the files to the SD card:
+
+   ```text
+   sd:/regml-dsi.nds
+   sd:/reGML/data.win
+   sd:/reGML/regml-dsi.texpack
+   sd:/reGML/regml-dsi.fontpack
+   sd:/reGML/regml-dsi.sndpack
+   ```
+
+   Without the sound pack the game runs silent. The texture and font packs are strongly recommended.
+
+   Use the ROM and the PC tool from the same release: packs made by a different version may not work.
+
+## Playing
+
+Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
+
+* The game is drawn on the top screen.
+* Dialogue, menus and messages from the runner (packs found, skipped script errors, memory) appear on
+  the bottom screen.
+* Saves go to `sd:/reGML/saves/`.
+
+## Building
+
+### The DSi ROM
+
+You need [BlocksDS](https://blocksds.skylyrac.net/) and libpng and zlib built for the ARM9.
+
+```bash
+make -f Makefile.blocksds BLOCKSDS=/opt/blocksds/core PNG_PREFIX=/path/to/libpng-arm9
 ```
 
-Outputs: `build/wii/regml.dol`.
-Copy it to `sd:/apps/reGML/boot.dol` and launch it from the Homebrew Channel. Put `data.win` and external audio files in `sd:/reGML/`.
+The output is `regml-dsi.nds`. The build places the interpreter loop and other hot code in ITCM
+(`tools/dsi_itcm.py`). ITCM is almost full, so large additions to `GameSession::Impl::execute` can
+overflow it.
 
-For the debug HUD, put an empty `regml-debug.enabled` file beside `data.win`.
+### The PC tool (`pack-dsi`, desktop runner)
 
-Tested on Dolphin. Games with large asset footprints can still hit Wii RAM limits.
+You need CMake, libpng, zlib, libogg and libvorbis.
 
-## Tools
-
-```powershell
-.\build\Release\regml.exe inspect 'C:\path\to\data.win' --code --strings
-.\build\Release\regml.exe audit 'C:\path\to\data.win'
-.\build\Release\regml.exe disasm 'C:\path\to\data.win' 0 --linked
-
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
-## Tests
-
-Undertale regression checks:
-
-```powershell
-.\tools\test-undertale.ps1 -DataFile 'C:\path\to\data.win'
-
+```bash
+cmake --build build -j
 ```
 
-Audio decoding, mixing, and collision mask checks:
+The `regml` binary in `build/` packs games for the DSi (`regml pack-dsi`), runs games on the desktop
+(`regml run data.win`) and inspects them (`regml --help`).
 
-```powershell
-cmake -S . -B build/audio-test -DREGML_UNDERTALE_DATA='C:\path\to\data.win'
-cmake --build build/audio-test --config Release
-ctest --test-dir build/audio-test --output-on-failure -C Release
+## How it is made fast enough
 
-```
+The DSi has an ARM946E-S at 134 MHz, no floating-point unit, 16 MB of RAM and 32 KB of fast
+instruction memory (ITCM). Main changes over reGML:
 
-Audio tests do not check playback through a physical output device.
+* **Interpreter:** the most common bytecode instructions run in a separate ARM-mode loop in ITCM,
+  with a shared variable cache and built-in functions reached through a jump table.
+* **Native versions of heavy scripts:** a few of the game's most expensive scripts and draw events
+  (the dialogue writer, Hotland's lava haze, conveyors, edges and cogs, Waterfall's foreground) also
+  exist as C++ code. They are used only when the script's bytecode matches a known hash exactly;
+  otherwise the original bytecode runs. Each one is checked against the bytecode on the desktop:
+  rendered frames must hash identically.
+* **Graphics:** textures are resized on the PC to the size they are shown at on the DSi and uploaded
+  on demand. Off-screen tiles and sprites are culled early, and repeated quads are sent to the 3D
+  engine in batches.
+* **Collisions:** a spatial grid that is reused while nothing moves, precomputed mask rows and
+  columns, and cached collision routes.
+* **Memory:** decoded scripts are kept only while RAM allows, big staging buffers are freed, and
+  particle bursts are capped when memory is low.
+* **Robustness:** script errors are logged and skipped, and running out of RAM skips the frame
+  instead of stopping the game.
 
-## Contributing
+The full history of the port is in the git log (`DSi ...` commits).
 
-Include the game version, reproduction steps, and error output in bug reports.
-Keep runtime fixes general to GameMaker.
-Build and run the relevant tests before submitting changes.
+## Credits
 
-Do not commit game files, extracted assets, saves, or screenshots.
+* **[reGML](https://github.com/TimGoTheCreator/reGML)** by **TimGoTheCreator (Tymofiy Zakharchuk)**:
+  the GameMaker runner Rolly DS is built on, including its experimental DSi branch. Rolly DS is a fork
+  of reGML. Its original README is in [docs/reGML-README.md](docs/reGML-README.md).
+* **[Butterscotch](https://github.com/ButterscotchRunner/Butterscotch)** by the ButterscotchRunner
+  team: the open-source GameMaker runner that started this project. The first DSi experiments were
+  made on Butterscotch, and its design was a reference throughout. No Butterscotch code is included.
+* **[Cinnamon / Project Sunshine](https://project-sunshine-native.github.io/website/)** by
+  @casrielasriel and @grayforz24682: the 3DS, Wii and Wii U port whose approach to speed was studied
+  for this port, and the inspiration for the name. No Cinnamon code is included.
+* **[BlocksDS](https://blocksds.skylyrac.net/)** and **libnds**: the DSi SDK and toolchain.
+* **[Unlaunch](https://problemkaputt.de/unlaunch.htm)** by Martin Korth: runs the ROM in DSi mode.
+* **Undertale** is by **Toby Fox**. Rolly DS is not affiliated with or endorsed by Toby Fox, YoYo
+  Games or Nintendo, and it does not include any of their files.
+
+## License
+
+Rolly DS is distributed under the **Mozilla Public License 2.0**, the license of reGML. See
+[LICENSE](LICENSE). Libraries under `vendor/` keep their own licenses.
