@@ -910,6 +910,13 @@ Matrix4 multiply_matrix(const Matrix4 &first, const Matrix4 &second) {
     return result;
 }
 } // namespace
+#if REGML_SIM_TAG
+// Simulator profiling: a store to sim_tag_area[n] marks script n as running.
+extern "C" {
+volatile unsigned char sim_tag_area[65536];
+}
+static unsigned g_sim_tag = 65535;
+#endif
 struct GameSession::Impl {
     Package package;
     std::optional<GmrtProject> gmrt_project;
@@ -4055,13 +4062,24 @@ struct GameSession::Impl {
         }
         constexpr std::uint32_t floor_bytes = 768u * 1024u, thin_bytes = 1536u * 1024u,
                                 instance_bytes = 2560u;
+        // Each dust column costs frame time as well as RAM: at most 150 per burst (a burst ends
+        // after 30 frames without dust), however much RAM is free; more made the dust 30% slower.
+        if (dsi_dust_burst_frame == static_cast<std::size_t>(-1) || frame < dsi_dust_burst_frame ||
+            frame - dsi_dust_burst_frame > 30)
+            dsi_dust_burst_count = 0;
+        dsi_dust_burst_frame = frame;
+        if (dsi_dust_burst_count >= 150)
+            return true;
         if (dsi_dust_free < floor_bytes)
             return true;
         if (object == dsi_dust_objects[0] && dsi_dust_free < thin_bytes && (++dsi_dust_parity & 1u))
             return true;
         dsi_dust_free -= instance_bytes;
+        ++dsi_dust_burst_count;
         return false;
     }
+    std::size_t dsi_dust_burst_frame = static_cast<std::size_t>(-1);
+    unsigned dsi_dust_burst_count = 0;
 #define REGML_DSI_SKIP_DUST(object) if (dsi_skip_dust(object)) return std::int32_t{-4};
 #else
 #define REGML_DSI_SKIP_DUST(object)
@@ -4080,6 +4098,23 @@ struct GameSession::Impl {
         std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
         std::printf("Poca RAM: scripts liberados (frame %lu)\n", static_cast<unsigned long>(frame));
         return linked.program(package, code);
+    }
+    // A script error used to end the game with an error screen. On the DSi the event that failed
+    // stops there and the game goes on, like GameMaker's "Ignore": a missing variable in one
+    // object should not cost the player their progress. Running out of RAM keeps its own path.
+    unsigned dsi_script_errors = 0;
+    bool dsi_ignore_script_error(std::size_t code, const std::exception &error) {
+        const std::string_view what = error.what();
+        if (what.starts_with("out of memory"))
+            return false;
+        if (const auto *e = dynamic_cast<const Error *>(&error); e && e->kind() == ErrorKind::io)
+            return false;
+        if (++dsi_script_errors <= 20) {
+            const auto name = package.code_name(code);
+            std::printf("Error ignorado en %.*s: %.*s\n", static_cast<int>(name.size()), name.data(),
+                        static_cast<int>(std::min<std::size_t>(what.size(), 160)), what.data());
+        }
+        return true;
     }
     // Running out of RAM mid-frame used to end the game with an error screen.
     // On the DSi the caches are already dropped by then, so finish the frame
@@ -4999,8 +5034,27 @@ struct GameSession::Impl {
             std::vector<EventFrame> &frames;
             ~Guard() { frames.pop_back(); }
         } guard{event_stack};
+#if REGML_DSI
+        for (const auto entry : event_code->code) {
+            try {
+                if (native_event(entry, inst))
+                    continue;
+                execute(entry, inst, {}, other);
+            } catch (const std::bad_alloc &) {
+                throw;
+            } catch (const Error &error) {
+                if (!dsi_ignore_script_error(entry, error))
+                    throw;
+            } catch (const std::logic_error &error) {
+                if (!dsi_ignore_script_error(entry, error))
+                    throw;
+            }
+        }
+#else
         for (const auto entry : event_code->code)
-            execute(entry, inst, {}, other);
+            if (!native_event(entry, inst))
+                execute(entry, inst, {}, other);
+#endif
     }
     void dispatch_video_async_event(std::string_view event_type) {
         const int map_id = next_ds++;
@@ -5366,6 +5420,342 @@ struct GameSession::Impl {
             package.code_name(static_cast<std::size_t>(scripts[153])) != "gml_Script_SCR_NEWLINE")
             return;
         native_writer_code = draw;
+    }
+
+    // scr_true_lavawaver (Hotland's lava haze): 640 draw_sprite_part calls a frame, each one
+    // costing far more in the bytecode loop around it than in the drawing.
+    // Native forms of heavy scripts, each used only when the bytecode matches the one it copies.
+    int native_lava_code = -2, native_conveyor_code = -2; // -2: not checked yet, -1: not this game
+    int detect_native_script(std::string_view code_name, std::uint64_t expected, const char *label) {
+#if !REGML_DSI
+        if (std::getenv("REGML_NO_NATIVE") || std::getenv("REGML_NO_NATIVE_SCRIPTS"))
+            return -1;
+#endif
+        const auto &codes = package.code();
+        for (std::size_t i = 0; i < codes.size(); ++i) {
+            if (package.code_name(i) != code_name)
+                continue;
+            const auto hash =
+                native_fnv(package.read_bytes(codes[i].bytecode_offset, codes[i].bytecode_length));
+#if !REGML_DSI
+            if (std::getenv("REGML_NATIVE_HASHES"))
+                std::fprintf(stderr, "native hashes: %s=%016llx\n", label, static_cast<unsigned long long>(hash));
+#else
+            (void)label;
+#endif
+            return hash == expected ? static_cast<int>(i) : -1;
+        }
+        return -1;
+    }
+    void detect_native_scripts() {
+        native_lava_code = detect_native_script("gml_Script_scr_true_lavawaver", 0xe355a4c83c7f1cc8ULL, "lavawaver");
+        native_lavadraw_code = native_lava_code < 0 ? -1
+            : detect_native_script("gml_Object_obj_true_lavawaver_Draw_0", 0xfe0e72ab5e286131ULL, "lavadraw");
+        native_conveyor_code = detect_native_script("gml_Object_obj_conveyor_parent_Draw_0", 0x6d398a5837f4773cULL, "conveyor");
+        native_bottomedge_code = detect_native_script("gml_Object_obj_hotland_bottomedge_Draw_0", 0xffe2bb3308475b46ULL, "bottomedge");
+        native_rededge_code = detect_native_script("gml_Object_obj_hotland_rededge_Draw_0", 0x9d7046399833fb17ULL, "rededge");
+        native_waterfall_code = detect_native_script("gml_Object_obj_foreground_waterfall_Draw_0", 0xe548029b4590c4bcULL, "waterfall");
+        native_cogsmall_code = detect_native_script("gml_Object_obj_cogsmall_Draw_0", 0x326753d943628891ULL, "cogsmall");
+    }
+    int native_bottomedge_code = -1, native_rededge_code = -1, native_cogsmall_code = -1, native_waterfall_code = -1,
+        native_lavadraw_code = -1;
+    CallTarget native_fill_target{};
+    // siner += 1; scr_true_lavawaver(boff, coff); draw_set_alpha(sin(siner / 12) * 0.3 + 0.5);
+    // draw_set_color(0); ossafe_fill_rectangle(view_xview[0] - 10, view_yview[0] - 10,
+    //   view_xview[0] + 330, view_yview[0] + 250); draw_set_alpha(1)
+    [[gnu::noinline]] bool native_lavawaver_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto found_siner = vars.find("siner"), found_boff = vars.find("boff"), found_coff = vars.find("coff");
+        const auto xview = engine.find("view_xview[0]"), yview = engine.find("view_yview[0]");
+        if (engine.contains("siner") || engine.contains("boff") || engine.contains("coff") ||
+            found_siner == vars.end() || !native_builtin_number(found_siner->second) || found_boff == vars.end() ||
+            found_coff == vars.end() || xview == engine.end() || yview == engine.end() ||
+            !native_builtin_number(xview->second) || !native_builtin_number(yview->second))
+            return false;
+        Value siner = found_siner->second;
+        native_add_int(siner, 1);
+        vars["siner"] = siner;
+        const std::array<Value, 2> wave_args{vars.at("boff"), vars.at("coff")};
+        if (!native_lavawaver(self, wave_args))
+            execute(native_lava_code, self, wave_args, self);
+        draw_alpha = std::sin(value_number(siner) / 12.0) * 0.3 + 0.5;
+        builtin_prologue().alpha(draw_alpha);
+        draw_color = 0;
+        builtin_prologue().color(draw_color);
+        Value left = xview->second, top = yview->second, right = xview->second, bottom = yview->second;
+        native_add_int(left, -10);
+        native_add_int(top, -10);
+        native_add_int(right, 330);
+        native_add_int(bottom, 250);
+        const std::array<Value, 4> fill_args{left, top, right, bottom};
+        call_with_target(native_fill_target, "ossafe_fill_rectangle", fill_args, self, self);
+        draw_alpha = 1.0;
+        builtin_prologue().alpha(draw_alpha);
+        return true;
+    }
+    // add.i.v on a variable: an integer stays an integer, anything else becomes a double.
+    static void native_add_int(Value &value, std::int32_t step) {
+        if (const auto *whole = std::get_if<std::int32_t>(&value);
+            whole && *whole <= std::numeric_limits<std::int32_t>::max() - step && *whole >= std::numeric_limits<std::int32_t>::min() + 1)
+            value = std::int32_t{*whole + step};
+        else
+            value = value_number(value) + step;
+    }
+    // siner += 1; if (image_xscale >= 0) { for (i = 0; i < image_xscale; i++) draw_sprite(i == 0 ? 980
+    //   : i == image_xscale - 1 ? 983 : 979, siner / 2, x + i * 20, y); draw_set_color(0);
+    //   if (room == 171) draw_sprite_ext(978, 0, x, y + 19, 20 * image_xscale, 1, 0, c_white, 1) }
+    // else { draw_sprite(983, siner / 2, x - 20, y); for (i = 1; i < -image_xscale; i++)
+    //   draw_sprite(979, siner / 2, x - i * 20 - 20, y) }   (i and siner are instance variables)
+    [[gnu::noinline]] bool native_bottomedge_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        const auto found_siner = vars.find("siner");
+        const auto x = field("x"), y = field("y"), xscale = field("image_xscale");
+        if (found_siner == vars.end() || !native_builtin_number(found_siner->second) || !x || !y || !xscale ||
+            engine.contains("siner") || engine.contains("i"))
+            return false;
+        const auto room_found = engine.find("room");
+        if (room_found == engine.end())
+            return false;
+        Value siner = found_siner->second;
+        native_add_int(siner, 1);
+        const double frame = value_number(siner) / 2.0;
+        Canvas &target = builtin_prologue();
+        const auto sprite = [&](int id, double at_x) {
+            assets.draw_sprite(target, id, frame, at_x, *y, 1, 1, 0, 0xffffff, draw_alpha);
+        };
+        std::int32_t i = 0;
+        if (*xscale >= 0) {
+            for (i = 0; i < *xscale; ++i) {
+                if (i == 0)
+                    sprite(980, *x);
+                else if (i == *xscale - 1)
+                    sprite(983, *x + i * 20);
+                else
+                    sprite(979, *x + i * 20);
+            }
+            draw_color = 0;
+            target.color(draw_color);
+            if (value_number(room_found->second) == 171)
+                assets.draw_sprite(target, 978, 0, *x, *y + 19, 20 * *xscale, 1, 0, 0xffffff, 1);
+        } else {
+            sprite(983, *x - 20);
+            for (i = 1; i < -*xscale; ++i)
+                sprite(979, *x - i * 20 - 20);
+        }
+        vars["siner"] = std::move(siner);
+        vars["i"] = i;
+        return true;
+    }
+    // if (ck == 0) siner += 6; if (ck == 1) siner -= 6; draw_set_circle_precision(...);
+    // for (i = 0; i < cogno; i++) { draw_set_color(128); a = i / cogno * 360 + siner; k = 0.3, or 0.4
+    //   from image_xscale 2; draw_circle(x - k * xs + lengthdir_x(8, a) * xs,
+    //   y - k * ys + lengthdir_y(8, a) * ys, 2 * xs, 0) }
+    // draw_sprite_ext(xs < 2 ? sprite_index : 976, 0, x + offx, y + offy, xs (/ 2), ys (/ 2), 0, c_white, 1)
+    [[gnu::noinline]] bool native_cogsmall_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        for (const auto name : {"siner", "i", "ck", "cogno", "offx", "offy"})
+            if (engine.contains(name))
+                return false;
+        const auto found_siner = vars.find("siner");
+        const auto x = field("x"), y = field("y"), xs = field("image_xscale"), ys = field("image_yscale"),
+                   ck = field("ck"), cogno = field("cogno"), offx = field("offx"), offy = field("offy"),
+                   sprite = field("sprite_index");
+        if (found_siner == vars.end() || !native_builtin_number(found_siner->second) || !x || !y || !xs || !ys ||
+            !ck || !cogno || !offx || !offy || !sprite)
+            return false;
+        Value siner = found_siner->second;
+        if (*ck == 0)
+            native_add_int(siner, 6);
+        if (*ck == 1)
+            native_add_int(siner, -6);
+        const double sin_base = value_number(siner);
+        Canvas &target = builtin_prologue();
+        const double k = *xs >= 2 ? 0.4 : 0.3;
+        std::int32_t i = 0;
+        for (i = 0; i < *cogno; ++i) {
+            draw_color = 128;
+            target.color(draw_color);
+            const double angle = i / *cogno * 360 + sin_base;
+            const double rad = angle * 3.141592653589793 / 180;
+            const double cx = *x - k * *xs + 8 * std::cos(rad) * *xs;
+            const double cy = *y - k * *ys + -8.0 * std::sin(rad) * *ys;
+            assets.draw_circle(target, cx, cy, 2 * *xs, false);
+        }
+        if (*xs < 2)
+            assets.draw_sprite(target, static_cast<int>(*sprite), 0, *x + *offx, *y + *offy, *xs, *ys, 0, 0xffffff, 1);
+        else
+            assets.draw_sprite(target, 976, 0, *x + *offx, *y + *offy, *xs / 2.0, *ys / 2.0, 0, 0xffffff, 1);
+        vars["siner"] = std::move(siner);
+        vars["i"] = i;
+        return true;
+    }
+    // anim += 3; for (i = 0; i < 20; i++) draw_sprite_ext(sprite_index, 0, x, y - 210 + i * 30 + anim,
+    //   2, 2, 0, c_white, 0.2); if (anim > 180) anim -= 180; myview = 0;
+    // if (view_xview[0] > 0 && view_xview[0] < room_width - view_wview[0]) myview = view_xview[0];
+    // if (view_xview[0] >= room_width - view_wview[0]) myview = room_width - view_wview[0];
+    // x = xstart - myview * 0.5
+    [[gnu::noinline]] bool native_foreground_waterfall_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        for (const auto name : {"anim", "i", "myview", "xstart"})
+            if (engine.contains(name))
+                return false;
+        const auto found_anim = vars.find("anim");
+        const auto found_xstart = vars.find("xstart");
+        const auto x = field("x"), y = field("y"), sprite = field("sprite_index");
+        const auto xview = engine.find("view_xview[0]"), wview = engine.find("view_wview[0]"),
+                   room_width = engine.find("room_width");
+        if (found_anim == vars.end() || !native_builtin_number(found_anim->second) || found_xstart == vars.end() ||
+            !native_builtin_number(found_xstart->second) || !x || !y || !sprite || xview == engine.end() ||
+            wview == engine.end() || room_width == engine.end() || !native_builtin_number(xview->second) ||
+            !native_builtin_number(wview->second) || !native_builtin_number(room_width->second))
+            return false;
+        Value anim = found_anim->second;
+        native_add_int(anim, 3);
+        const double anim_now = value_number(anim);
+        Canvas &target = builtin_prologue();
+        std::int32_t i = 0;
+        for (i = 0; i < 20; ++i)
+            assets.draw_sprite(target, static_cast<int>(*sprite), 0, *x, *y + -210 + i * 30 + anim_now, 2, 2, 0,
+                               0xffffff, 0.2);
+        if (anim_now > 180)
+            native_add_int(anim, -180);
+        const double view_x = value_number(xview->second);
+        const double limit = value_number(room_width->second) - value_number(wview->second);
+        Value myview = std::int32_t{0};
+        if (view_x > 0 && view_x < limit)
+            myview = xview->second;
+        if (view_x >= limit)
+            myview = limit;
+        const double new_x = value_number(found_xstart->second) - value_number(myview) * 0.5;
+        vars["anim"] = std::move(anim);
+        vars["i"] = i;
+        vars["myview"] = std::move(myview);
+        native_writer_vars[23] = {};
+        native_self_set(self, 23, "x", new_x);
+        native_writer_vars[23] = {};
+        return true;
+    }
+    // siner += 1; for (i = 0; i < image_yscale; i++) draw_sprite_ext(i == 0 ? 982 : sprite_index,
+    //   image_index, x, y + i * 40, 1, 1, 0, c_white, abs(sin(siner / 16)))
+    [[gnu::noinline]] bool native_rededge_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        const auto found_siner = vars.find("siner");
+        const auto x = field("x"), y = field("y"), yscale = field("image_yscale"), frame = field("image_index"),
+                   sprite = field("sprite_index");
+        if (found_siner == vars.end() || !native_builtin_number(found_siner->second) || !x || !y || !yscale ||
+            !frame || !sprite || engine.contains("siner") || engine.contains("i"))
+            return false;
+        Value siner = found_siner->second;
+        native_add_int(siner, 1);
+        const double alpha = std::fabs(std::sin(value_number(siner) / 16.0));
+        Canvas &target = builtin_prologue();
+        std::int32_t i = 0;
+        for (i = 0; i < *yscale; ++i)
+            assets.draw_sprite(target, i == 0 ? 982 : static_cast<int>(*sprite), *frame, *x, *y + i * 40, 1, 1, 0,
+                               0xffffff, alpha);
+        vars["siner"] = std::move(siner);
+        vars["i"] = i;
+        return true;
+    }
+    // Called by event() for each event code, out of line: a check inside execute() made the
+    // compiler build the whole interpreter loop worse (about 6% slower everywhere).
+    [[gnu::noinline]] bool native_event(int code, const InstancePtr &self) {
+        if (native_lava_code == -2)
+            detect_native_scripts();
+        if (code < 0)
+            return false;
+        if (code == native_lavadraw_code)
+            return native_lavawaver_draw(self);
+        if (code == native_conveyor_code)
+            return native_conveyor_draw(self);
+        if (code == native_bottomedge_code)
+            return native_bottomedge_draw(self);
+        if (code == native_rededge_code)
+            return native_rededge_draw(self);
+        if (code == native_cogsmall_code)
+            return native_cogsmall_draw(self);
+        if (code == native_waterfall_code)
+            return native_foreground_waterfall_draw(self);
+        return false;
+    }
+    // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
+    //     draw_sprite_ext(sprite_index, image_index, x + j * 20, y + i * 20, 1, 1, 0, c_white, image_alpha)
+    [[gnu::noinline]] bool native_conveyor_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        const auto x = field("x"), y = field("y"), sprite = field("sprite_index"), frame = field("image_index"),
+                   xscale = field("image_xscale"), yscale = field("image_yscale"), alpha = field("image_alpha");
+        if (!x || !y || !sprite || !frame || !xscale || !yscale || !alpha)
+            return false;
+        Canvas &target = builtin_prologue();
+        const int id = static_cast<int>(*sprite);
+        for (int i = 0; i < *yscale; ++i)
+            for (int j = 0; j < *xscale; ++j)
+                assets.draw_sprite(target, id, *frame, *x + j * 20, *y + i * 20, 1, 1, 0, 0xffffffu, *alpha);
+        return true;
+    }
+    // a += 3; for (i = 0; i < 40; i += 2) { a += 1; xx = x + sin(a / argument0) * argument1;
+    //   repeat 4 { yy = y + i; repeat 8 { draw_sprite_part(sprite_index, image_index, 0, i,
+    //   sprite_width, 2, xx, yy); yy += 40 } xx += 100 } }
+    [[gnu::noinline]] bool native_lavawaver(const InstancePtr &self, std::span<const Value> arguments) {
+        if (arguments.size() < 2)
+            return false;
+        const auto period = native_builtin_number(arguments[0]), amplitude = native_builtin_number(arguments[1]);
+        if (!period || !amplitude || *period == 0 || engine.contains("a"))
+            return false;
+        auto &vars = self->vars;
+        const auto field = [&](std::string_view name) -> std::optional<double> {
+            const auto found = vars.find(name);
+            return found == vars.end() ? std::nullopt : native_builtin_number(found->second);
+        };
+        const auto found_a = vars.find("a");
+        Value a = found_a == vars.end() ? Value{std::int32_t{0}} : found_a->second;
+        const auto x = field("x"), y = field("y"), sprite = field("sprite_index"), frame = field("image_index"),
+                   xscale = field("image_xscale");
+        if (!native_builtin_number(a) || !x || !y || !sprite || !frame || !xscale)
+            return false;
+        const int id = static_cast<int>(*sprite);
+        const double width = assets.sprite_exists(id) ? static_cast<double>(assets.sprite(id).width) * *xscale : 0.0;
+        // add.i.v: an integer stays an integer, anything else becomes a double.
+        const auto add = [](Value &value, std::int32_t step) {
+            if (const auto *whole = std::get_if<std::int32_t>(&value);
+                whole && *whole <= std::numeric_limits<std::int32_t>::max() - step)
+                value = std::int32_t{*whole + step};
+            else
+                value = value_number(value) + step;
+        };
+        Canvas &target = builtin_prologue();
+        add(a, 3);
+        for (int i = 0; i < 40; i += 2) {
+            add(a, 1);
+            double xx = *x + std::sin(value_number(a) / *period) * *amplitude;
+            for (int g = 0; g < 4; ++g, xx += 100) {
+                double yy = *y + i;
+                for (int f = 0; f < 8; ++f, yy += 40)
+                    assets.draw_sprite_part(target, id, *frame, 0, i, width, 2, xx, yy, 1, 1, 0xffffff, draw_alpha);
+            }
+        }
+        vars["a"] = std::move(a);
+        return true;
     }
 
     // Same store choice as the bytecode for a plain instance variable of `self`.
@@ -6312,6 +6702,19 @@ struct GameSession::Impl {
                   StructPtr struct_self = {}) {
         if (code < 0)
             return std::monostate{};
+#if REGML_SIM_TAG
+        struct SimTag {
+            unsigned previous;
+            explicit SimTag(unsigned code) : previous(g_sim_tag) {
+                g_sim_tag = code & 0xFFFF;
+                sim_tag_area[g_sim_tag] = 0;
+            }
+            ~SimTag() {
+                g_sim_tag = previous;
+                sim_tag_area[previous] = 0;
+            }
+        } sim_tag{static_cast<unsigned>(code)};
+#endif
 #if REGML_DSI && REGML_BLOCKSDS
         // Near the end of the DTCM stack: run this call chain on the main RAM stack.
         if (dsi_fast_stack_low()) {
@@ -8583,7 +8986,7 @@ struct GameSession::Impl {
                                      draw_object_name};
         auto n = [&](std::size_t i) {
             if (i >= args.size())
-                throw Error(ErrorKind::vm, "missing built-in argument");
+                throw Error(ErrorKind::vm, std::string("missing built-in argument: ") + std::string(name) + " #" + std::to_string(i));
             const auto &argument = args[i];
             if (std::holds_alternative<std::int32_t>(argument) || std::holds_alternative<double>(argument) ||
                 std::holds_alternative<bool>(argument))
@@ -14347,6 +14750,19 @@ struct GameSession::Impl {
                 }
                 return ((channels[0] / count) << 16) | ((channels[1] / count) << 8) | (channels[2] / count);
             };
+            // The *_colour shapes draw in their own colour; the draw colour stays as it was.
+            struct ColourRestore {
+                const unsigned &colour;
+                decltype(&current_canvas()) canvas = nullptr;
+                ~ColourRestore() {
+                    if (canvas)
+                        canvas->color(colour);
+                }
+            } colour_restore{draw_color};
+            auto colour_once = [&](unsigned colour) {
+                colour_restore.canvas = &current_canvas();
+                colour_restore.canvas->color(colour);
+            };
             switch (jump) { case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; case 70: goto jump_70; case 71: goto jump_71; case 72: goto jump_72; case 73: goto jump_73; case 74: goto jump_74; case 75: goto jump_75; case 76: goto jump_76; case 77: goto jump_77; default: break; } // gen-jump
             jump_31: // gen-jump
             if (name == "draw_rectangle") {
@@ -14362,8 +14778,7 @@ struct GameSession::Impl {
             if (name == "draw_circle" || name == "draw_circle_color" || name == "draw_circle_colour") {
                 const bool colored = name != "draw_circle";
                 if (colored) {
-                    draw_color = average_color_arguments(3, 2);
-                    current_canvas().color(draw_color);
+                    colour_once(average_color_arguments(3, 2));
                 }
                 assets.draw_circle(current_canvas(), n(0), n(1), n(2), n(colored ? 5 : 3) != 0);
                 return std::monostate{};
@@ -14377,8 +14792,7 @@ struct GameSession::Impl {
                 const bool colored = name == "draw_line_color" || name == "draw_line_width_color" ||
                                      name == "draw_line_colour" || name == "draw_line_width_colour";
                 if (colored) {
-                    draw_color = average_color_arguments(thick ? 5 : 4, 2);
-                    current_canvas().color(draw_color);
+                    colour_once(average_color_arguments(thick ? 5 : 4, 2));
                 }
                 assets.draw_line(current_canvas(), n(0), n(1), n(2), n(3), thick ? n(4) : 1);
                 return std::monostate{};
@@ -14388,8 +14802,7 @@ struct GameSession::Impl {
                 const bool colored = name != "draw_triangle";
                 const unsigned outline_index = colored ? 9U : 6U;
                 if (colored) {
-                    draw_color = average_color_arguments(6, 3);
-                    current_canvas().color(draw_color);
+                    colour_once(average_color_arguments(6, 3));
                 }
                 assets.draw_triangle(current_canvas(), n(0), n(1), n(2), n(3), n(4), n(5),
                                      n(outline_index) != 0);
@@ -14399,8 +14812,7 @@ struct GameSession::Impl {
             if (name == "draw_ellipse" || name == "draw_ellipse_color" || name == "draw_ellipse_colour") {
                 const bool colored = name != "draw_ellipse";
                 if (colored) {
-                    draw_color = average_color_arguments(4, 2);
-                    current_canvas().color(draw_color);
+                    colour_once(average_color_arguments(4, 2));
                 }
                 assets.draw_ellipse(current_canvas(), n(0), n(1), n(2), n(3), n(colored ? 6 : 4) != 0);
                 return std::monostate{};
@@ -14416,8 +14828,7 @@ struct GameSession::Impl {
                                       name == "draw_roundrect_colour_ext";
                 const bool outline = n(extended ? (colored ? 8 : 6) : (colored ? 6 : 4)) != 0;
                 if (colored) {
-                    draw_color = average_color_arguments(extended ? 6 : 4, 2);
-                    current_canvas().color(draw_color);
+                    colour_once(average_color_arguments(extended ? 6 : 4, 2));
                 }
                 const double width = std::fabs(n(2) - n(0)), height = std::fabs(n(3) - n(1));
                 const double radius_x = extended ? n(4) : std::min(10.0, width / 4);
@@ -14428,8 +14839,7 @@ struct GameSession::Impl {
             }
             jump_38: // gen-jump
             if (name == "draw_rectangle_color" || name == "draw_rectangle_colour") {
-                draw_color = average_color_arguments(4, 4);
-                current_canvas().color(draw_color);
+                colour_once(average_color_arguments(4, 4));
                 assets.rectangle(current_canvas(), n(0), n(1), n(2), n(3), n(8) != 0);
                 return std::monostate{};
             }
@@ -14528,10 +14938,9 @@ struct GameSession::Impl {
             }
             jump_43: // gen-jump
             if (name == "draw_point" || name == "draw_point_color" || name == "draw_point_colour") {
-                if (name != "draw_point") {
-                    draw_color = average_color_arguments(2, 2);
-                    current_canvas().color(draw_color);
-                }
+                // draw_point_colour(x, y, col) draws in col without changing the draw colour.
+                if (name != "draw_point")
+                    colour_once(static_cast<unsigned>(n(2)));
                 assets.draw_line(current_canvas(), n(0), n(1), n(0), n(1));
                 return std::monostate{};
             }
@@ -14885,7 +15294,7 @@ struct GameSession::Impl {
             }
             jump_75: // gen-jump
             if (name == "draw_sprite_part") {
-                assets.draw_sprite_part(current_canvas(), static_cast<int>(n(0)),
+                    assets.draw_sprite_part(current_canvas(), static_cast<int>(n(0)),
                                         n(1) < 0 ? value_number(self->vars.at("image_index")) : n(1), n(2),
                                         n(3), n(4), n(5), n(6), n(7), 1, 1, 0xffffff, draw_alpha);
                 return std::monostate{};

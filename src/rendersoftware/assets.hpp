@@ -25,6 +25,7 @@ class GameAssets {
         std::span<const std::uint32_t> frames;
         bool precise = false;
         bool dynamic = false, valid = true;
+        bool blank = false; // DSi: a screen copy, one transparent texel stretched
         std::size_t mask_offset = 0, mask_count = 0;
     };
     struct SpriteFrameInfo {
@@ -305,6 +306,7 @@ class GameAssets {
     std::vector<std::unique_ptr<Region>> dynamic_font_atlases_;
     std::size_t dynamic_sprite_count_ = 0;
     std::size_t dynamic_sprite_bytes_ = 0;
+    std::vector<int> free_blank_sprites_; // deleted blank sprites, reused by the next screen copy
     std::vector<std::size_t> backgrounds_;
     struct DsiTexpackPage {
         std::uint32_t orig_w = 0, orig_h = 0, scaled_w = 0, scaled_h = 0;

@@ -1099,6 +1099,19 @@ bool GameAssets::delete_sprite(int id) {
     if (!target.dynamic || !target.valid)
         return false;
     target.valid = false;
+#if REGML_DSI
+    if (target.blank) {
+        free_blank_sprites_.push_back(id);
+        return true;
+    }
+    // Its pixels are not drawn again: give the RAM back.
+    for (const auto region_index : target.frames)
+        if (region_index < regions_.size()) {
+            const int page = regions_[region_index].region.page;
+            if (page >= 0 && static_cast<std::size_t>(page) < pages_.size() && pages_[static_cast<std::size_t>(page)].generated)
+                std::vector<std::uint32_t>().swap(pages_[static_cast<std::size_t>(page)].pixels);
+        }
+#endif
     return true;
 }
 bool GameAssets::set_sprite_offset(int id, int x, int y) {
@@ -1164,15 +1177,76 @@ int GameAssets::create_sprite_from_surface(const Canvas &surface,
     if (pixel_count > std::numeric_limits<std::size_t>::max() ||
         byte_count > max_dynamic_sprite_bytes_ - dynamic_sprite_bytes_)
         return -1;
+#if REGML_DSI
+    // The DSi cannot read its screen back, so a copy of it comes out fully transparent. Keep that
+    // as one transparent texel stretched to the size asked for, not width x height zeros
+    // (a full-screen copy, 1.2 MB, ran it out of memory in Flowey's last fight).
+    if (surface.gpu_target()) {
+        // Copied and deleted every frame (Alphys's lab camera): reuse a deleted one.
+        if (!free_blank_sprites_.empty()) {
+            const int id = free_blank_sprites_.back();
+            free_blank_sprites_.pop_back();
+            auto &sprite = sprites_[static_cast<std::size_t>(id)];
+            sprite.width = width;
+            sprite.height = height;
+            sprite.ox = origin_x;
+            sprite.oy = origin_y;
+            sprite.left = sprite.right = sprite.top = sprite.bottom = 0;
+            sprite.auto_left = sprite.auto_right = sprite.auto_top = sprite.auto_bottom = 0;
+            sprite.bbox_mode = 0;
+            sprite.valid = true;
+            auto &region = regions_[sprite.frames[0]].region;
+            region.tw = width;
+            region.th = height;
+            return id;
+        }
+        const int id = static_cast<int>(sprites_.size());
+        const int page_id = static_cast<int>(pages_.size());
+        const auto region_id = static_cast<std::uint32_t>(regions_.size());
+        const auto pointer = static_cast<std::uint32_t>(package_.size() + dynamic_sprite_count_ + 1);
+        Page page;
+        page.width = page.height = 1;
+        page.last_used = ++page_cache_clock_;
+        page.format = TextureFormat::qoi;
+        page.pixels.assign(1, 0);
+        page.generated = true;
+        pages_.push_back(std::move(page));
+        Region region;
+        region.w = region.h = 1;
+        region.tw = width;
+        region.th = height;
+        region.page = page_id;
+        region.alpha_mode = -1;
+        regions_.push_back({pointer, region});
+        const auto frame_start = sprite_frame_regions_.size();
+        sprite_frame_regions_.push_back(region_id);
+        Sprite sprite;
+        sprite.width = width;
+        sprite.height = height;
+        sprite.ox = origin_x;
+        sprite.oy = origin_y;
+        sprite.dynamic = true;
+        sprite.blank = true;
+        sprite.frames = std::span<const std::uint32_t>(sprite_frame_regions_).subspan(frame_start, 1);
+        sprites_.push_back(std::move(sprite));
+        ++dynamic_sprite_count_;
+        dynamic_sprite_bytes_ += sizeof(std::uint32_t);
+        return id;
+    }
+#endif
 
     std::vector<std::uint32_t> pixels(static_cast<std::size_t>(pixel_count));
     std::vector<std::uint32_t> scratch;
     std::span<const std::uint32_t> source = surface.pixels();
+#if !REGML_DSI
+    // The DSi cannot read its screen back: a full-screen buffer (1.2 MB at 640x480) for nothing
+    // ran it out of memory (Alphys's lab camera does this every frame).
     if (surface.gpu_target()) {
         scratch.resize(static_cast<std::size_t>(surface.width()) * surface.height());
         if (surface.gpu_readback(scratch))
             source = scratch;
     }
+#endif
     if (x == 0 && y == 0 && width == surface.width() && height == surface.height() &&
         source.size() == pixels.size()) {
         std::copy(source.begin(), source.end(), pixels.begin());
