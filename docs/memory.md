@@ -1,4 +1,4 @@
-# Memory on the DSi (v39)
+# Memory on the DSi (v39, v40)
 
 ## Leak check (December 2026)
 
@@ -37,8 +37,36 @@ Simulator test with RAM taken away on purpose (spaghetti room): v38 stopped with
 with 700 KB less; v39 keeps playing with 3 cache flushes in 3,000 frames. Frame times are the same
 as v38.
 
-## Possible next step
+## What v40 adds: the game's text stays on the SD card
 
-Keep the game's text on the SD card and load each string the first time it is used (up to ~2 MB
-saved early in the game). Not done yet: every string is handed out as a pointer into that buffer,
-so it needs care.
+Undertale's `textdata_en` and `textdata_ja` scripts put every line of the game into two ds_maps
+(16,455 `ds_map_add(map, key, text)` calls each, 724 KB of bytecode apiece). Those maps cost
+~1.3 MB, and since every text was referenced, all 2.3 MB of STRG text had to stay in RAM.
+
+- **Text read on demand** (`src/package.cpp`, DSi builds): STRG text is no longer loaded at
+  start. A string is read from data.win the first time it is used, with the ~4 KB of strings
+  around it, into 32 KB slabs (few large blocks rather than many small ones, so the heap does not
+  fragment). Text once read stays, because the VM hands out views into it.
+- **Native `textdata_en` / `textdata_ja`** (`src/game.cpp`, used only when the script's bytecode
+  hash matches): the ds_map is created as before, but holds a sorted table of 12 bytes a pair
+  (key hash, key and text string IDs). `ds_map_find_value` / `ds_map_exists` look keys up there
+  and read the text when it is first needed. Any other operation on the map (add, delete,
+  iterate, size changes, json) first turns the table into ordinary entries, so behaviour cannot
+  change. On host builds, `REGML_CHECK_TEXT_TABLE=1` runs the real script too and compares every
+  key: 16,455 keys per language, 0 differences.
+
+Results (simulator, Undertale):
+
+| | v39 | v40 |
+|---|---|---|
+| Free when the first room starts | 3020 KB | 4689 KB |
+| Free at frame 300 of a playthrough | 1685 KB | 4280 KB |
+| Free during a 17,000-frame playthrough | 1.2-1.9 MB | 2.6-3.4 MB |
+| Text held in RAM | 2.3 MB | ~0.65 MB |
+| Snowdin spaghetti room survives RAM taken away | ~1 MB | 2.9 MB (all tried) |
+
+Host checks: identical frame hashes in 7 rooms and in a 9,000-frame playthrough compared frame by
+frame; 8/8 tests and the 6 reference hashes. Average frame time unchanged (17.1 ms over 17,000
+frames). With more RAM free, a monster's death dust is drawn in full again (up to the 150-column
+cap), so those battle frames cost more than in v39, where the dust was mostly skipped for lack of
+RAM. The texture RAM cache now also has room to work, which saves SD reads on hardware.

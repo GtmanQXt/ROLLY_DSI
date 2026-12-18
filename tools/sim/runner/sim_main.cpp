@@ -79,6 +79,11 @@ void simtop_reset();
 void simtop_dump(unsigned frame);
 #endif
 namespace regml { std::uint32_t dsi_free_heap_bytes(); void dsi_memory_guard_install(); }
+#if REGML_LAZY_STRINGS
+#define SIM_STRING_BYTES regml::g_lazy_string_bytes
+#else
+#define SIM_STRING_BYTES 0
+#endif
 #ifdef SIMGL
 #include "platform/dsi/gpu.hpp"
 namespace regml { std::uint32_t dsi_free_heap_bytes(); }
@@ -236,9 +241,15 @@ static int sim_main_body(int argc, char **argv) {
         session.canvas().gpu_target(true);
         if (argc > 6) { // eat N KB of heap, as a hardware build with less free RAM
             const std::size_t kb = std::strtoul(argv[6], nullptr, 10);
-            static volatile char *eaten = static_cast<char *>(std::malloc(kb * 1024));
-            if (eaten) { for (std::size_t i = 0; i < kb * 1024; i += 256) eaten[i] = 1; }
-            std::printf("eaten %u KB: %s\n", (unsigned)kb, eaten ? "ok" : "FAIL");
+            // in 64 KB pieces, so a fragmented heap does not make the test fail by itself
+            std::size_t got = 0;
+            while (got + 64 <= kb) {
+                volatile char *piece = static_cast<char *>(std::malloc(64 * 1024));
+                if (!piece) break;
+                for (std::size_t i = 0; i < 64 * 1024; i += 256) piece[i] = 1;
+                got += 64;
+            }
+            std::printf("eaten %u KB: %s (%u KB) s=%uK\n", (unsigned)kb, got + 64 > kb ? "ok" : "FAIL", (unsigned)got, (unsigned)(SIM_STRING_BYTES / 1024));
         }
         regml::dsi_memory_guard_install();
 #ifdef SIMSND
@@ -305,9 +316,9 @@ static int sim_main_body(int argc, char **argv) {
                                 0u, nv, last_us ? (now_us - last_us) / 300000.0 : 0.0);
                     last_us = now_us;
                 }
-                std::printf("F%u u=%u r=%u h=%u free=%uK x=%u\n", (unsigned)session.frames(), (unsigned)regml::g_dsi_stat_uploads,
+                std::printf("F%u u=%u r=%u h=%u free=%uK x=%u s=%uK\n", (unsigned)session.frames(), (unsigned)regml::g_dsi_stat_uploads,
                             (unsigned)regml::g_dsi_stat_disk_reads, (unsigned)regml::g_dsi_stat_ram_hits, (unsigned)(regml::dsi_free_heap_bytes() / 1024),
-                            (unsigned)regml::g_dsi_stat_upload_fails);
+                            (unsigned)regml::g_dsi_stat_upload_fails, (unsigned)(SIM_STRING_BYTES / 1024));
                 regml::g_dsi_stat_uploads = regml::g_dsi_stat_disk_reads = regml::g_dsi_stat_ram_hits = regml::g_dsi_stat_upload_fails = 0;
             }
 #endif

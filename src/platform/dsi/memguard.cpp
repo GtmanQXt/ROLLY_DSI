@@ -53,9 +53,12 @@ void dsi_memory_guard_flushed() noexcept {
     std::printf("Poca RAM: caches liberadas (%u)\n", g_trips);
 }
 
-// Once a frame. Free while the reserve is held; without it, every 32nd frame looks whether there
+// Once a frame (also counts frames for g_dsi_frame_epoch). Free while the reserve is held; without it, every 32nd frame looks whether there
 // is room to take it again (mallinfo walks the heap, so not every frame).
+std::uint32_t g_dsi_frame_epoch = 0;
+
 void dsi_memory_guard_poll() noexcept {
+    ++g_dsi_frame_epoch;
     if (g_reserve || (++g_poll & 31u) != 0)
         return;
     if (dsi_free_heap_bytes() >= kReserveBytes + kRearmSpareBytes)

@@ -341,6 +341,24 @@ void Package::parse_strings(const Chunk &c, LoadLimits limits) {
             record.length = static_cast<std::uint32_t>(length);
             compact_size += length + 1;
         }
+#if REGML_LAZY_STRINGS
+        {
+            auto lazy = std::make_shared<LazyStrings>();
+            lazy->text.assign(count, nullptr);
+            constexpr std::size_t kPageBytes = 4096;
+            std::size_t page_start = 0;
+            for (std::size_t pos = 0; pos < string_lookup_.size(); ++pos) {
+                const auto at = static_cast<std::size_t>(strings_[string_lookup_[pos]].record_offset);
+                if (pos == 0 || at - page_start >= kPageBytes) {
+                    lazy->page_first.push_back(static_cast<std::uint32_t>(pos));
+                    page_start = at;
+                }
+            }
+            lazy_strings_ = std::move(lazy);
+            std::vector<std::uint8_t>{}.swap(window);
+            return;
+        }
+#endif
         string_data_.resize(compact_size);
         string_data_offsets_.resize(count);
         std::size_t write_pos = 0;
@@ -558,7 +576,93 @@ std::string_view Package::string_at(std::size_t index) const {
     const auto &record = strings_[index];
     if (!bytes_.empty())
         return {reinterpret_cast<const char *>(bytes_.data() + record.record_offset + 4), record.length};
+#if REGML_LAZY_STRINGS
+    if (lazy_strings_) {
+        const char *text = lazy_strings_->text[index];
+        if (!text)
+            text = load_string_page(index);
+        return {text, record.length};
+    }
+#endif
     return {string_data_.data() + string_data_offsets_[index], record.length};
+}
+#if REGML_LAZY_STRINGS
+std::size_t g_lazy_string_bytes = 0;
+const char *Package::load_string_page(std::size_t index) const {
+    auto &lazy = *lazy_strings_;
+    const auto offset = strings_[index].record_offset;
+    // position of the string in file order, then the page that holds it
+    const auto pos = static_cast<std::size_t>(
+        std::lower_bound(string_lookup_.begin(), string_lookup_.end(), offset,
+                         [&](std::uint32_t i, std::uint32_t key) { return strings_[i].record_offset < key; }) -
+        string_lookup_.begin());
+    const auto page = static_cast<std::size_t>(
+        std::upper_bound(lazy.page_first.begin(), lazy.page_first.end(), static_cast<std::uint32_t>(pos)) -
+        lazy.page_first.begin() - 1);
+    const std::size_t first = lazy.page_first[page];
+    const std::size_t last =
+        (page + 1 < lazy.page_first.size() ? lazy.page_first[page + 1] : string_lookup_.size()) - 1;
+    // Strings that share a record (same offset) are in the run too; the span covers the furthest end.
+    const auto start = static_cast<std::size_t>(strings_[string_lookup_[first]].record_offset);
+    std::size_t end = start;
+    for (std::size_t p = first; p <= last; ++p) {
+        const auto &r = strings_[string_lookup_[p]];
+        end = std::max(end, static_cast<std::size_t>(r.record_offset) + 4u + static_cast<std::size_t>(r.length) + 1u);
+    }
+    constexpr std::size_t kSlabBytes = 32 * 1024;
+    const std::size_t bytes = end - start;
+    char *block = nullptr;
+    lazy.blocks.reserve(lazy.blocks.size() + 1);
+    if (bytes > kSlabBytes / 2) {
+        lazy.blocks.emplace_back(new char[bytes]);
+        block = lazy.blocks.back().get();
+        lazy.slab_bytes += bytes;
+    } else {
+        if (bytes > lazy.slab_left) {
+            lazy.blocks.emplace_back(new char[kSlabBytes]);
+            lazy.slab = lazy.blocks.back().get();
+            lazy.slab_left = kSlabBytes;
+            lazy.slab_bytes += kSlabBytes;
+        }
+        block = lazy.slab;
+        lazy.slab += bytes;
+        lazy.slab_left -= bytes;
+    }
+    read_into(start, std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(block), bytes));
+    for (std::size_t p = first; p <= last; ++p) {
+        const auto i = string_lookup_[p];
+        const auto &r = strings_[i];
+        const char *text = block + (r.record_offset - start) + 4;
+        if (text[r.length] != '\0')
+            throw Error(ErrorKind::malformed, "STRG string changed on disk", r.record_offset);
+        lazy.text[i] = text;
+    }
+    lazy.loaded_bytes += bytes;
+    g_lazy_string_bytes = lazy.slab_bytes;
+    ++lazy.loaded_pages;
+    return lazy.text[index];
+}
+#endif
+void Package::read_string(std::size_t index, std::string &out) const {
+    if (index >= strings_.size())
+        throw Error(ErrorKind::usage, "string index is out of range");
+#if REGML_LAZY_STRINGS
+    if (lazy_strings_ && bytes_.empty() && !lazy_strings_->text[index]) {
+        const auto &record = strings_[index];
+        out.resize(record.length);
+        read_into(static_cast<std::size_t>(record.record_offset) + 4,
+                  std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(out.data()), out.size()));
+        return;
+    }
+#endif
+    out.assign(string_at(index));
+}
+std::size_t Package::string_text_bytes() const noexcept {
+#if REGML_LAZY_STRINGS
+    if (lazy_strings_)
+        return lazy_strings_->loaded_bytes;
+#endif
+    return string_data_.size();
 }
 std::string_view Package::string_pointer(std::uint32_t pointer) const {
     if (pointer == 0)

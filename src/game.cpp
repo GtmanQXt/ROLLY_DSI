@@ -2454,7 +2454,22 @@ struct GameSession::Impl {
             return (*this)(stored, query);
         }
     };
+    // Undertale's textdata_en/textdata_ja fill a ds_map with ~16,000 (key, text) pairs each, all of
+    // them STRG constants. Kept as a ds_map that costs ~1.3 MB plus every text in RAM; kept as this
+    // table it costs 12 bytes a pair and each text is read from the SD card when it is looked up.
+    struct LazyTextEntry {
+        std::uint32_t hash;   // DynamicMapHash of the string key
+        std::uint16_t key, value, order;
+        std::uint16_t shadowed; // a later ds_map_add of a key already added (ds_map_add keeps the first)
+    };
+    struct LazyTextTable {
+        std::vector<LazyTextEntry> entries; // sorted by (hash, order)
+        std::size_t live = 0;
+    };
     struct DynamicMap {
+        // While set, the map's pairs are these (and entries is empty); anything but a lookup turns
+        // them into ordinary entries first (materialize_text_table).
+        std::shared_ptr<const LazyTextTable> lazy;
         struct Entry {
             bool alive = false;
             bool string_key = false;
@@ -2480,8 +2495,9 @@ struct GameSession::Impl {
         std::vector<std::int32_t> buckets;
         std::size_t live_count = 0;
 
-        [[nodiscard]] std::size_t size() const noexcept { return live_count; }
+        [[nodiscard]] std::size_t size() const noexcept { return live_count + (lazy ? lazy->live : 0); }
         void clear() noexcept {
+            lazy.reset();
             entries.clear();
             buckets.clear();
             live_count = 0;
@@ -5791,6 +5807,162 @@ struct GameSession::Impl {
         vars["i"] = i;
         return true;
     }
+    // ---- textdata_en / textdata_ja as a table (see LazyTextTable) ----
+    std::array<int, 2> text_table_codes{-2, -2};
+    std::array<std::shared_ptr<const LazyTextTable>, 2> text_tables;
+    std::array<bool, 2> text_table_failed{};
+    DynamicMap &writable_map(int id) {
+        auto &map = maps.at(id);
+        if (map.lazy)
+            materialize_text_table(map);
+        return map;
+    }
+    [[gnu::noinline]] void materialize_text_table(DynamicMap &map) {
+        const auto table = std::move(map.lazy);
+        std::vector<const LazyTextEntry *> in_order(table->entries.size());
+        for (const auto &e : table->entries)
+            in_order[e.order] = &e;
+        for (const auto *e : in_order) {
+            const PackageString key{package.string_at(e->key)};
+            const Value raw_key = key;
+            map.set({true, key.value}, Value{PackageString{package.string_at(e->value)}}, true, &raw_key);
+        }
+    }
+    [[gnu::noinline]] std::optional<Value> lazy_text_find(const LazyTextTable &table, std::string_view key) {
+        const auto hash = static_cast<std::uint32_t>(DynamicMapHash{}(DynamicMapKeyView{true, key}));
+        auto it = std::lower_bound(table.entries.begin(), table.entries.end(), hash,
+                                   [](const LazyTextEntry &e, std::uint32_t h) { return e.hash < h; });
+        for (; it != table.entries.end() && it->hash == hash; ++it)
+            if (!it->shadowed && package.string_at(it->key) == key)
+                return Value{PackageString{package.string_at(it->value)}};
+        return std::nullopt;
+    }
+    // The script is ds_map_create() into a global, then N times ds_map_add(global, "key", "text")
+    // with string constants; used only when the bytecode is the one this was written against.
+    [[gnu::noinline]] std::shared_ptr<const LazyTextTable> build_text_table(int code, std::uint64_t expected) {
+        const auto &entry = package.code()[static_cast<std::size_t>(code)];
+        constexpr std::size_t kBlock = 44, kHead = 16;
+        if (entry.bytecode_length < kHead || (entry.bytecode_length - kHead) % kBlock != 0 ||
+            package.strings().size() > 65535)
+            return nullptr;
+        const std::size_t count = (entry.bytecode_length - kHead) / kBlock;
+        if (count == 0 || count > 65535)
+            return nullptr;
+        auto table = std::make_shared<LazyTextTable>();
+        table->entries.reserve(count);
+        std::uint64_t hash = 1469598103934665603ULL;
+        std::vector<std::uint8_t> buffer(kBlock * 90);
+        const auto word = [&](std::size_t at) {
+            return static_cast<std::uint32_t>(buffer[at]) | static_cast<std::uint32_t>(buffer[at + 1]) << 8 |
+                   static_cast<std::uint32_t>(buffer[at + 2]) << 16 | static_cast<std::uint32_t>(buffer[at + 3]) << 24;
+        };
+        bool shape = true;
+        for (std::size_t done = 0; done < entry.bytecode_length;) {
+            const std::size_t part = done == 0 ? kHead : std::min(buffer.size(), entry.bytecode_length - done);
+            package.read_into(entry.bytecode_offset + done, std::span<std::uint8_t>(buffer.data(), part));
+            for (std::size_t i = 0; i < part; ++i)
+                hash = (hash ^ buffer[i]) * 1099511628211ULL;
+            if (done == 0) {
+                shape = word(0) == 0xd9020000u && word(8) == 0x4555fffbu;
+            } else {
+                for (std::size_t b = 0; shape && b < part; b += kBlock) {
+                    shape = word(b) == 0xc0060000u && word(b + 8) == 0x07560000u && word(b + 12) == 0xc0060000u &&
+                            word(b + 20) == 0x07560000u && word(b + 24) == 0xc205fffbu &&
+                            word(b + 32) == 0xd9020003u && word(b + 40) == 0x9e050000u;
+                    // arguments are pushed last first: the text, then the key, then the map
+                    const auto value = word(b + 4), key = word(b + 16);
+                    shape = shape && key < package.strings().size() && value < package.strings().size();
+                    if (shape)
+                        table->entries.push_back({0, static_cast<std::uint16_t>(key), static_cast<std::uint16_t>(value),
+                                                  static_cast<std::uint16_t>(table->entries.size()), 0});
+                }
+            }
+            done += part;
+        }
+        if (!shape || hash != expected || table->entries.size() != count)
+            return nullptr;
+        std::string text;
+        for (auto &e : table->entries) {
+            package.read_string(e.key, text);
+            e.hash = static_cast<std::uint32_t>(DynamicMapHash{}(DynamicMapKeyView{true, text}));
+        }
+        std::sort(table->entries.begin(), table->entries.end(), [](const LazyTextEntry &a, const LazyTextEntry &b) {
+            return a.hash != b.hash ? a.hash < b.hash : a.order < b.order;
+        });
+        // the same key twice: the later ds_map_add did nothing
+        std::string other;
+        for (std::size_t i = 0; i < table->entries.size(); ++i) {
+            auto &e = table->entries[i];
+            for (std::size_t j = i; j-- > 0 && table->entries[j].hash == e.hash;) {
+                if (table->entries[j].shadowed)
+                    continue;
+                package.read_string(e.key, text);
+                package.read_string(table->entries[j].key, other);
+                if (text == other) {
+                    e.shadowed = 1;
+                    break;
+                }
+            }
+            if (!e.shadowed)
+                ++table->live;
+        }
+        table->entries.shrink_to_fit();
+        return table;
+    }
+    [[gnu::noinline]] std::optional<Value> native_text_table_script(int code) {
+        if (text_table_codes[0] == -2) {
+            const auto en = code_ids.find("gml_Script_textdata_en");
+            const auto ja = code_ids.find("gml_Script_textdata_ja");
+            text_table_codes = {en == code_ids.end() ? -1 : en->second, ja == code_ids.end() ? -1 : ja->second};
+#if !REGML_DSI
+            if (std::getenv("REGML_NO_NATIVE") || std::getenv("REGML_NO_NATIVE_SCRIPTS"))
+                text_table_codes = {-1, -1};
+#endif
+        }
+        const int slot = code == text_table_codes[0] ? 0 : code == text_table_codes[1] ? 1 : -1;
+        if (slot < 0 || code < 0 || text_table_failed[static_cast<std::size_t>(slot)])
+            return std::nullopt;
+        auto &table = text_tables[static_cast<std::size_t>(slot)];
+        if (!table) {
+            constexpr std::array<std::uint64_t, 2> expected{0x0a2d8c97e60090ceULL, 0x4f47168b23551ef8ULL};
+            table = build_text_table(code, expected[static_cast<std::size_t>(slot)]);
+            if (!table) {
+                text_table_failed[static_cast<std::size_t>(slot)] = true;
+                return std::nullopt;
+            }
+        }
+        const int id = next_ds++;
+        maps.try_emplace(id).first->second.lazy = table;
+        globals[slot == 0 ? "text_data_en" : "text_data_ja"] = std::int32_t{id};
+#if !REGML_DSI
+        if (std::getenv("REGML_CHECK_TEXT_TABLE"))
+            check_text_table(code, id);
+#endif
+        return Value{std::monostate{}};
+    }
+#if !REGML_DSI
+    // Self-test: run the real script into another map and compare every key's value.
+    void check_text_table(int code, int lazy_id) {
+        const std::string global = code == text_table_codes[0] ? "text_data_en" : "text_data_ja";
+        const Value result = execute(code, {}, {});
+        const int real_id = static_cast<int>(value_number(globals[global]));
+        const auto &real = maps.at(real_id);
+        const auto &lazy = maps.at(lazy_id);
+        std::size_t checked = 0, bad = 0;
+        for (const auto &e : real.entries) {
+            if (!e.alive)
+                continue;
+            ++checked;
+            const auto got = lazy_text_find(*lazy.lazy, e.key_view());
+            const Value want = e.second.to_value();
+            if (!got || got->index() != want.index() || value_text(*got) != value_text(want))
+                ++bad;
+        }
+        std::fprintf(stderr, "text table %s: %zu keys, size %zu/%zu, %zu differ, script returned type %zu\n",
+                     global.c_str(), checked, lazy.size(), real.size(), bad, result.index());
+        globals[global] = std::int32_t{lazy_id};
+    }
+#endif
     // Called by event() for each event code, out of line: a check inside execute() made the
     // compiler build the whole interpreter loop worse (about 6% slower everywhere).
     [[gnu::noinline]] bool native_event(int code, const InstancePtr &self) {
@@ -9768,6 +9940,9 @@ struct GameSession::Impl {
                 const auto id = static_cast<std::size_t>(n(0));
                 if (id >= scripts.size())
                     throw Error(ErrorKind::vm, "script ID out of range");
+                if (args.size() == 1)
+                    if (auto native = native_text_table_script(scripts[id]))
+                        return std::move(*native);
                 return execute(scripts[id], self, args.subspan(1), other, struct_self);
             }
             jump_14: // gen-jump
@@ -11015,7 +11190,7 @@ struct GameSession::Impl {
             jump_8: // gen-jump
             if (name == "ds_map_set" || name == "ds_map_replace" || name == "ds_map_add" ||
                 name == "ds_map_set_post") {
-                auto &map = maps.at(static_cast<int>(n(0)));
+                auto &map = writable_map(static_cast<int>(n(0)));
                 const bool string_key = value_is_string(args[1]);
                 std::string key_storage;
                 const auto key_value = text_view(1, key_storage);
@@ -11033,7 +11208,7 @@ struct GameSession::Impl {
                 nested->row_lengths[0] = static_cast<std::int32_t>(list.size());
                 for (std::size_t index = 0; index < list.size(); ++index)
                     nested->elements[static_cast<std::int32_t>(index)] = list[index];
-                auto &map = maps.at(number(args[0]));
+                auto &map = writable_map(number(args[0]));
                 std::string key_storage;
                 const auto key = text_view(1, key_storage);
                 map.set({true, key}, nested, name == "ds_map_add_list", &args[1]);
@@ -11044,6 +11219,9 @@ struct GameSession::Impl {
                 const auto &map = maps.at(static_cast<int>(n(0)));
                 std::string key_storage;
                 const DynamicMapKeyView key{value_is_string(args[1]), text_view(1, key_storage)};
+                if (map.lazy && key.string_key)
+                    if (auto text = lazy_text_find(*map.lazy, key.value))
+                        return name == "ds_map_exists" ? Value{true} : std::move(*text);
                 const auto *it = map.find_entry(key);
                 if (name == "ds_map_exists")
                     return it != nullptr;
@@ -11061,7 +11239,7 @@ struct GameSession::Impl {
             }
             jump_13: // gen-jump
             if (name == "ds_map_delete") {
-                auto &map = maps.at(static_cast<int>(n(0)));
+                auto &map = writable_map(static_cast<int>(n(0)));
                 std::string key_storage;
                 return map.erase({value_is_string(args[1]), text_view(1, key_storage)}) != 0;
             }
@@ -11070,7 +11248,7 @@ struct GameSession::Impl {
                 return static_cast<std::int32_t>(maps.at(static_cast<int>(n(0))).size());
             jump_15: // gen-jump
             if (name == "ds_map_keys_to_array") {
-                const auto &map = maps.at(static_cast<int>(n(0)));
+                const auto &map = writable_map(static_cast<int>(n(0)));
                 std::vector<std::string> keys;
                 keys.reserve(map.size());
                 for (const auto &entry : map.entries) {
@@ -11097,7 +11275,7 @@ struct GameSession::Impl {
             if (name == "ds_map_find_first" || name == "ds_map_find_next") {
                 if (name == "ds_map_find_next" && args.size() < 2)
                     throw Error(ErrorKind::vm, "ds_map_find_next requires a map ID and key");
-                const auto &map = maps.at(static_cast<int>(n(0)));
+                const auto &map = writable_map(static_cast<int>(n(0)));
                 std::vector<std::string> keys;
                 keys.reserve(map.size());
                 for (const auto &entry : map.entries) {
@@ -11123,7 +11301,7 @@ struct GameSession::Impl {
             }
             jump_17: // gen-jump
             if (name == "json_encode") {
-                const auto &map = maps.at(static_cast<int>(n(0)));
+                const auto &map = writable_map(static_cast<int>(n(0)));
                 JsonObject object;
                 object.reserve(map.size());
                 for (const auto &entry : map.entries) {

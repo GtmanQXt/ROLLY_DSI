@@ -9,7 +9,18 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+// The DSi keeps the STRG text on the SD card and reads it a page at a time when first used.
+#ifndef REGML_LAZY_STRINGS
+#if REGML_DSI
+#define REGML_LAZY_STRINGS 1
+#else
+#define REGML_LAZY_STRINGS 0
+#endif
+#endif
 namespace regml {
+#if REGML_LAZY_STRINGS
+extern std::size_t g_lazy_string_bytes; // RAM the text read so far takes (slabs included)
+#endif
 struct LoadLimits {
     std::size_t max_file_bytes = 1024ULL * 1024 * 1024;
     std::size_t max_chunks = 4096;
@@ -59,6 +70,10 @@ class Package {
     [[nodiscard]] const std::vector<CodeEntry> &code() const noexcept { return code_; }
     [[nodiscard]] std::string_view string_at(std::size_t index) const;
     [[nodiscard]] std::string_view string_pointer(std::uint32_t pointer) const;
+    // Copies one string without keeping its text page in RAM (reads the file when it is not there).
+    void read_string(std::size_t index, std::string &out) const;
+    // Bytes of STRG text held in RAM (all of it, unless the text is read on demand).
+    [[nodiscard]] std::size_t string_text_bytes() const noexcept;
     [[nodiscard]] std::span<const std::string_view> asset_tags(std::uint32_t asset_handle) const noexcept;
     [[nodiscard]] bool texture_group_exists(std::string_view name) const;
     [[nodiscard]] std::span<const std::uint32_t> texture_group_pages(std::string_view name) const;
@@ -88,6 +103,22 @@ class Package {
     // STRG record indices are enough for the sorted pointer lookup; storing
     // another pointer for each one would cost 4 bytes per string
     std::vector<std::uint32_t> string_lookup_;
+#if REGML_LAZY_STRINGS
+    // Text read on demand: a page is a run of strings, in file order, spanning about 4 KB. A page
+    // once read stays (the VM hands out views into it), so this grows with the text the game used.
+    struct LazyStrings {
+        std::vector<const char *> text;         // per string; nullptr until its page is read
+        std::vector<std::uint32_t> page_first;  // per page: first position in string_lookup_
+        // Pages are packed into 32 KB slabs: a page read mid-game then pins one big block instead
+        // of many 4 KB ones scattered through the heap (which left no room for a room's arrays).
+        std::vector<std::unique_ptr<char[]>> blocks;
+        char *slab = nullptr;
+        std::size_t slab_left = 0;
+        std::size_t loaded_bytes = 0, loaded_pages = 0, slab_bytes = 0;
+    };
+    std::shared_ptr<LazyStrings> lazy_strings_;
+    const char *load_string_page(std::size_t index) const;
+#endif
     std::vector<CodeEntry> code_;
     std::unordered_map<std::uint32_t, std::vector<std::string_view>> asset_tags_;
     std::unordered_map<std::string, std::vector<std::uint32_t>> texture_groups_;

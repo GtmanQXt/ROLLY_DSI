@@ -34,6 +34,7 @@ extern "C" std::uint32_t SYS_GetArena2Size(void);
 namespace regml {
 #if REGML_DSI && REGML_BLOCKSDS
 std::uint32_t dsi_free_heap_bytes();
+extern std::uint32_t g_dsi_frame_epoch; // memguard.cpp: one step per game frame
 #endif
 namespace {
 #if REGML_DSI
@@ -148,7 +149,13 @@ void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vecto
         // Nothing left to evict and no room at the last look: keep nothing, ask later.
         if (!stale && s_dsi_ram_lru.empty() && free_bytes < kDsiHeapReserveBytes + bytes)
             return;
-        if (stale || free_bytes < kDsiHeapReserveBytes + bytes + 256u * 1024u) {
+        // At most one walk a frame: with free RAM just above the reserve every put used to ask
+        // (10% of a battle frame); between walks the estimate is the last answer less the puts
+        // since, plus what was evicted since.
+        static std::uint32_t asked_epoch = ~0u;
+        if ((stale || free_bytes < kDsiHeapReserveBytes + bytes + 256u * 1024u) &&
+            asked_epoch != g_dsi_frame_epoch) {
+            asked_epoch = g_dsi_frame_epoch;
             free_bytes = known_free = dsi_free_heap_bytes();
             taken_since = 0;
             puts_since = 0;
@@ -158,8 +165,11 @@ void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vecto
             if (s_dsi_ram_lru.empty())
                 return;
             const auto victim = s_dsi_ram_regions.find(s_dsi_ram_lru.back());
-            if (victim != s_dsi_ram_regions.end())
-                free_bytes += victim->second.texels.size() * sizeof(std::uint16_t);
+            if (victim != s_dsi_ram_regions.end()) {
+                const std::size_t freed = victim->second.texels.size() * sizeof(std::uint16_t);
+                free_bytes += freed;
+                taken_since = taken_since > freed ? taken_since - freed : 0;
+            }
             dsi_texpack_ram_cache_evict_oldest();
         }
 #endif
