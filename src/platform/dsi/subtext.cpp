@@ -871,7 +871,24 @@ double battle_y(double y) noexcept {
 struct Box {
     double left, top, right, bottom;
 };
+// dsi_battle_covers and dsi_battle_blit ask for the same box one after the other: the last
+// answer is kept (until the window moves) so the soft-float sums run once.
+struct BoxMemo {
+    double in[5];
+    Box out;
+    bool valid = false;
+} g_box_memo;
+Box battle_box_compute(double x, double y, double ww, double wh, double angle) noexcept;
 Box battle_box(double x, double y, double ww, double wh, double angle) noexcept {
+    const double in[5] = {x, y, ww, wh, angle};
+    if (g_box_memo.valid && std::memcmp(in, g_box_memo.in, sizeof in) == 0)
+        return g_box_memo.out;
+    std::memcpy(g_box_memo.in, in, sizeof in);
+    g_box_memo.out = battle_box_compute(x, y, ww, wh, angle);
+    g_box_memo.valid = true;
+    return g_box_memo.out;
+}
+Box battle_box_compute(double x, double y, double ww, double wh, double angle) noexcept {
     if (angle == 0)
         return {battle_x(std::min(x, x + ww)), battle_y(std::min(y, y + wh)), battle_x(std::max(x, x + ww)),
                 battle_y(std::max(y, y + wh))};
@@ -917,6 +934,7 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
         return;
     if (!std::isfinite(left + top + right + bottom))
         left = right = 320, top = bottom = 320;
+    g_box_memo.valid = false;
     g_battle.cx = std::round((left + right) / 2);
     g_battle.cy = std::round((top + bottom) / 2);
     // Below the text box (enemy speech) when one is up, as long as the box still fits.
@@ -945,6 +963,41 @@ bool dsi_battle_covers(double x, double y, double world_w, double world_h, doubl
         return false;
     const auto b = battle_box(x, y, world_w, world_h, angle);
     return b.right > 0 && b.bottom > 0 && b.left < kWidth && b.top < 192;
+}
+
+// Narrows [k0, k1) to the k where 0 <= a + k * d < limit; false when nothing is left.
+// 16.16 texel coordinates of an on-screen sprite stay far below 2^30, so 32-bit division does.
+static inline bool battle_span(std::int32_t a32, std::int32_t d32, std::uint32_t limit, int &k0, int &k1) noexcept {
+    constexpr std::int32_t kBig = 1 << 30;
+    if (a32 > kBig || a32 < -kBig || d32 > kBig || d32 < -kBig || limit > static_cast<std::uint32_t>(kBig)) {
+        // Too large for the 32-bit steps below: test each pixel's coordinate as the loop would.
+        const std::int64_t a = a32, d = d32;
+        while (k0 < k1 && static_cast<std::uint32_t>(a + d * k0) >= limit)
+            ++k0;
+        while (k1 > k0 && static_cast<std::uint32_t>(a + d * (k1 - 1)) >= limit)
+            --k1;
+        return k0 < k1;
+    }
+    const std::int32_t a = a32, d = d32;
+    const auto lim = static_cast<std::int32_t>(limit);
+    if (d == 0)
+        return a >= 0 && a < lim && k0 < k1;
+    int lo, hi; // valid k: lo <= k < hi
+    if (d > 0) {
+        if (a >= lim)
+            return false;
+        lo = a >= 0 ? 0 : (-a + d - 1) / d;
+        hi = (lim - 1 - a) / d + 1;
+    } else {
+        if (a < 0)
+            return false;
+        const std::int32_t e = -d;
+        lo = a <= lim - 1 ? 0 : (a - (lim - 1) + e - 1) / e;
+        hi = a / e + 1;
+    }
+    k0 = std::max(k0, lo);
+    k1 = std::min(k1, hi);
+    return k0 < k1;
 }
 
 // ARM code: the per-pixel loops run several times faster than in Thumb.
@@ -983,13 +1036,36 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
         std::int32_t v = static_cast<std::int32_t>(std::floor(py * kv));
         const auto du = static_cast<std::int32_t>(inv * ku), dv = static_cast<std::int32_t>(inv * kv);
         const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
+        // The pixel columns whose texel column is inside the texture, found once (u only grows).
+        int first = left, last = right;
+        if (du > 0) {
+            if (static_cast<std::int64_t>(u0) >= static_cast<std::int64_t>(limit_u))
+                return;
+            if (u0 < 0)
+                first = left + static_cast<int>((-static_cast<std::int64_t>(u0) + du - 1) / du);
+            last = static_cast<int>(
+                std::min<std::int64_t>(right, left + (static_cast<std::int64_t>(limit_u) - 1 - u0) / du + 1));
+            if (first >= last)
+                return;
+        }
+        const std::int32_t u_first = u0 + (first - left) * du;
         for (int dy = top; dy < bottom; ++dy, v += dv) {
             if (static_cast<std::uint32_t>(v) >= limit_v)
                 continue;
             const unsigned short *row = texels + (v >> 16) * stride;
             std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
-            std::int32_t u = u0;
-            for (int dx = left; dx < right; ++dx, u += du) {
+            std::int32_t u = u_first;
+            if (du > 0) {
+                std::uint8_t *o = out + first;
+                std::uint8_t *const end = out + last;
+                for (; o < end; ++o, u += du) {
+                    const unsigned t = row[u >> 16];
+                    if (t & 0x8000)
+                        *o = to_index(t);
+                }
+                continue;
+            }
+            for (int dx = first; dx < last; ++dx, u += du) {
                 if (static_cast<std::uint32_t>(u) >= limit_u)
                     continue;
                 const unsigned t = row[u >> 16];
@@ -1021,12 +1097,16 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
     const auto run = [&]<bool Dither, bool Tinted>() {
         std::uint8_t *const buf = g_battle.buf.data();
         std::int32_t ru = row_u, rv = row_v;
+        const int span = right - left;
         for (int dy = top; dy < bottom; ++dy, ru += du_dy, rv += dv_dy) {
-            std::int32_t u = ru, v = rv;
+            // The run of this row's pixels whose texel is inside the texture (u and v are linear
+            // in the column), so the loop below needs no bounds test.
+            int k0 = 0, k1 = span;
+            if (!battle_span(ru, du_dx, limit_u, k0, k1) || !battle_span(rv, dv_dx, limit_v, k0, k1))
+                continue;
+            std::int32_t u = ru + k0 * du_dx, v = rv + k0 * dv_dx;
             std::uint8_t *out = buf + dy * kWidth;
-            for (int dx = left; dx < right; ++dx, u += du_dx, v += dv_dx) {
-                if (static_cast<std::uint32_t>(u) >= limit_u || static_cast<std::uint32_t>(v) >= limit_v)
-                    continue;
+            for (int dx = left + k0; dx < left + k1; ++dx, u += du_dx, v += dv_dx) {
                 if (Dither && ((dx ^ dy) & 1))
                     continue;
                 const unsigned t = texels[(v >> 16) * stride + (u >> 16)];
@@ -1351,6 +1431,41 @@ void dsi_subtext_release_console() noexcept {
 }
 
 } // namespace regml
+
+// sin and cos, remembered (the link wraps them: -Wl,--wrap=sin,--wrap=cos). picolibc's take
+// about 17 us each on the DSi, and the same angles come back many times a frame: a sprite's
+// collision box and its drawing turn it by the same image_angle, bullets of one attack share
+// one. The value is the library's own, so nothing changes but the time.
+extern "C" double __real_sin(double);
+extern "C" double __real_cos(double);
+namespace {
+struct TrigMemo {
+    static constexpr unsigned kSlots = 128;
+    std::uint64_t key[kSlots]{};
+    double value[kSlots]{};
+    constexpr explicit TrigMemo(double at_zero) {
+        for (unsigned k = 0; k < kSlots; ++k) {
+            key[k] = 0; // +0.0, whose value is set below
+            value[k] = at_zero;
+        }
+    }
+    template <double (*F)(double)> double get(double x) {
+        std::uint64_t bits;
+        std::memcpy(&bits, &x, sizeof bits);
+        const auto mixed = static_cast<std::uint32_t>(bits) ^ static_cast<std::uint32_t>(bits >> 32);
+        const unsigned slot = (mixed * 2654435761u) >> 25;
+        if (key[slot] == bits)
+            return value[slot];
+        const double result = F(x);
+        key[slot] = bits;
+        value[slot] = result;
+        return result;
+    }
+};
+constinit TrigMemo g_sin_memo{0.0}, g_cos_memo{1.0};
+} // namespace
+extern "C" double __wrap_sin(double x) { return g_sin_memo.get<__real_sin>(x); }
+extern "C" double __wrap_cos(double x) { return g_cos_memo.get<__real_cos>(x); }
 #else
 namespace regml {
 void dsi_subtext_init(const std::filesystem::path &) {}

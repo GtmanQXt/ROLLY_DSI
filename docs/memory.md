@@ -253,3 +253,36 @@ Glyde 135 46 → 40. Ningún crash en los 18 grupos medidos. Nativo y bytecode
   el corazón (collision_rectangle con 744) se hace directo, igual que el built-in.
 - Pendiente: el arranque del combate (~350 ms un frame), ultimatrail (arreglos), Mettaton
   EX (motor), y todo lo que sigue por encima de 28 ms.
+
+## v55: combates en general
+
+Simulador DSi, mismos combates (2500 frames, promedio en ms, v54 → v55):
+Asriel 255 94 → 87, Asgore 101 94 → 83, Asgore 100 69 → 61, Asriel final 256 53 → 46,
+Toriel/Asgore falsos 90 74 → 42, Mettaton EX 81 60 → 51, pájaro 83 48 → 41, Sans 95 36 → 34,
+Glyde 135 40 → 35, 133 47 → 42, 68 39 → 36, 128 35 → 31, 79 35 → 32, 60 30 → 28,
+22 25 → 24, 51 26 → 24, 93 28 → 27, 41 24 → 23. Ningún crash en los 18 grupos.
+
+- scr_gettext nativo: el bytecode recorría el texto letra por letra (string_copy por
+  letra) buscando `\[C]`, `\[G]`, `\[1]`..; ahora se busca de una vez. Lo usan todos los
+  combates (los números de la interfaz) y los diálogos. Comprobado contra el bytecode en
+  3200 llamadas (REGML_CHECK_GETTEXT, quitado): 0 diferencias.
+- ossafe_fill_rectangle nativo cuando lo llama el bytecode (Mettaton lo llama decenas de
+  veces por frame).
+- Nativos de una línea que corren cientos de balas: obj_mettlightning_pl Step
+  (image_angle = direction), obj_asgorebulparent End Step (destruirse con turntimer < 0),
+  obj_ultimabullet Draw (draw_sprite_ext con sus variables), obj_strangetangle Draw.
+- Los nativos de scripts van en una función aparte: execute() está en el ITCM, que quedó
+  sin sitio (48 bytes de más).
+- Sprites abajo sin giro: las columnas dentro de la textura se calculan una vez (sin
+  comprobar cada píxel). Con giro: para cada fila, el tramo de píxeles cuya textura cae
+  dentro (dos divisiones por fila en vez de dos comparaciones por píxel). Pantalla de abajo
+  igual byte a byte en el simulador (1289 capturas).
+- sin y cos recordados (128 entradas cada uno, -Wl,--wrap=sin,--wrap=cos): el valor es el
+  de picolibc (unos 17 us por llamada en la DSi), y el mismo ángulo se repite (la caja de
+  colisión y el dibujo del mismo sprite, balas iguales).
+- Caché de variables del VM con 2 vías: con una, las direcciones de memoria decidían qué
+  variables se pisaban y Asriel variaba ±5 ms entre compilaciones iguales.
+- Probado y descartado: mantener la rejilla espacial entre frames en vez de rehacerla
+  (cada bala movida la actualizaba: 101 subió de 83 a 100 ms).
+- Pendiente: el motor por instancia (Asgore y Asriel tienen ~300 balas), dibujar muchos
+  sprites, el arranque del combate (~300 ms un frame).

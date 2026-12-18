@@ -37,7 +37,7 @@ CXXFLAGS := $(ARCH) $(OPT) -std=gnu++20 -ffunction-sections -fdata-sections -Wno
 DTCM_DATA_SIZE := 0x800
 LDFLAGS  := $(ARCH) -specs=$(SPECS) $(EXTRA_LDFLAGS) -L$(PNG_PREFIX)/lib -L$(BLOCKSDS)/libs/libnds/lib \
             -Wl,-Map,$(BUILD)/$(NAME).map -Wl,--start-group -lpng -lz -lnds9 -lstdc++ -lc -lm -Wl,--end-group \
-            --oslib=nds9 -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE)
+            --oslib=nds9 -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE) -Wl,--wrap=sin,--wrap=cos
 
 .PHONY: all clean
 all: $(NAME).nds

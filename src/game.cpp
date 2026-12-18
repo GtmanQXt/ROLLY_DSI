@@ -2765,10 +2765,32 @@ struct GameSession::Impl {
     std::array<std::vector<std::uint32_t>, 16> argument_symbols;
     std::vector<std::uint32_t> entry_instructions; // per code: entry instruction index + 1, 0 unknown
     std::size_t argument_symbols_for = std::numeric_limits<std::size_t>::max();
-    VmScratch::VariableCacheEntry &variable_cache_slot(std::size_t id, const VariableStore *store) noexcept {
+    // Two ways per set (slots k and k ^ 1): with one, the instances' store addresses decided
+    // which symbols kept evicting each other, and a frame's cost moved by milliseconds between
+    // builds. A lookup gives the entry for (id, store) if either way has it, else way 0.
+    static std::size_t variable_cache_index(std::size_t id, const VariableStore *store) noexcept {
         const auto key = static_cast<std::uint32_t>(id) * 0x9E3779B1u ^
                          static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(store) >> 3) * 0x85EBCA6Bu;
-        return shared_variable_cache[key >> 22];
+        return key >> 22;
+    }
+    VmScratch::VariableCacheEntry &variable_cache_slot(std::size_t id, const VariableStore *store) noexcept {
+        const auto k = variable_cache_index(id, store);
+        auto &other_way = shared_variable_cache[k ^ 1];
+        if (other_way.symbol == id && other_way.store == store)
+            return other_way;
+        return shared_variable_cache[k];
+    }
+    // The entry to fill for (id, store): its own if cached, else way 0, whose old entry moves to
+    // way 1 (the older of the two is dropped).
+    [[gnu::noinline]] VmScratch::VariableCacheEntry &variable_cache_fill(std::size_t id,
+                                                                         const VariableStore *store) noexcept {
+        const auto k = variable_cache_index(id, store);
+        auto &first = shared_variable_cache[k], &second = shared_variable_cache[k ^ 1];
+        if (second.symbol == id && second.store == store)
+            return second;
+        if (!(first.symbol == id && first.store == store))
+            second = first;
+        return first;
     }
     std::deque<VmScratch> vm_scratch;
     VmScratch &scratch_at(std::size_t idx) {
@@ -5179,6 +5201,26 @@ struct GameSession::Impl {
     }
     // Whether event(i, 3, subtype) would run anything: most instances have no step event of a
     // kind, and the call (pointer copies, checks) cost more than the test.
+    // Per object: bit k set when it has draw event subtype pre, begin, end, post, gui_begin, gui,
+    // gui_end (k = 0..6); 0x80 once worked out.
+    std::vector<std::uint8_t> object_draw_masks;
+    unsigned frame_draw_mask = 0xffu;
+    unsigned object_draw_mask(int object) {
+        if (object < 0 || static_cast<std::size_t>(object) >= objects.size())
+            return 0;
+        if (object_draw_masks.size() != objects.size())
+            object_draw_masks.assign(objects.size(), 0);
+        auto &mask = object_draw_masks[static_cast<std::size_t>(object)];
+        if (!(mask & 0x80u)) {
+            const int subtypes[] = {event_draw_pre, event_draw_begin, event_draw_end, event_draw_post,
+                                    event_draw_gui_begin, event_draw_gui, event_draw_gui_end};
+            mask = 0x80u;
+            for (int k = 0; k < 7; ++k)
+                if (find_event_owner(objects[static_cast<std::size_t>(object)], {event_draw, subtypes[k]}) >= 0)
+                    mask |= static_cast<std::uint8_t>(1u << k);
+        }
+        return mask & 0x7fu;
+    }
     bool has_step_event(const Instance &i, int subtype) const noexcept {
         return i.object >= 0 && static_cast<std::size_t>(i.object) < objects.size() &&
                objects[static_cast<std::size_t>(i.object)].step_owners[static_cast<std::size_t>(subtype)] >= 0;
@@ -5687,12 +5729,22 @@ struct GameSession::Impl {
             if (native_snowfloor_player != 1576)
                 native_snowfloor_code = -1;
         }
-        native_ossafe_fill_ok =
-            detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill") >= 0;
+        native_ossafe_code =
+            detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill");
+        native_ossafe_fill_ok = native_ossafe_code >= 0;
         native_sinefire_code =
             detect_native_script("gml_Object_obj_sinefire_asghelix_Step_0", 0x59dc0c5eaeaacbc4ULL, "sinefire");
         native_orangeparticle_code =
             detect_native_script("gml_Object_obj_orangeparticle_Step_0", 0x04974d277ff948d6ULL, "orangeparticle");
+        native_angle_copy_code =
+            detect_native_script("gml_Object_obj_mettlightning_pl_Step_0", 0x8bca1c5af7b6e006ULL, "anglecopy");
+        native_turntimer_code =
+            detect_native_script("gml_Object_obj_asgorebulparent_Step_2", 0xbbce42c84050444dULL, "turntimer");
+        native_ultimadraw_code =
+            detect_native_script("gml_Object_obj_ultimabullet_Draw_0", 0xd8a0dd806a21baceULL, "ultimadraw");
+        native_gettext_code = detect_native_script("gml_Script_scr_gettext", 0xaa63953bbb489feeULL, "gettext");
+        native_strangetangle_code =
+            detect_native_script("gml_Object_obj_strangetangle_Draw_0", 0xaebf48d649d55b51ULL, "strangetangle");
         native_border_code =
             detect_native_script("gml_Script_draw_self_border_true", 0x31258553f02ec25bULL, "border");
         native_cfire_code = detect_native_script("gml_Object_obj_cfire_Step_0", 0xea7215c015887a7dULL, "cfire");
@@ -5702,6 +5754,32 @@ struct GameSession::Impl {
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
     }
     bool native_ossafe_fill_ok = false;
+    int native_ossafe_code = -1;
+    // Scripts run natively (kept out of execute(), which lives in the DSi's full ITCM).
+    [[gnu::noinline]] bool native_script(int code, const InstancePtr &self, std::span<const Value> arguments,
+                                         Value &result) {
+        if (code == native_border_code)
+            return self && native_border_draw(self, arguments);
+        if (code == native_ossafe_code)
+            return native_ossafe_script(arguments);
+        if (auto text = native_gettext(self, arguments)) {
+            result = std::move(*text);
+            return true;
+        }
+        return false;
+    }
+    // The script itself, called from bytecode (Mettaton's body draws dozens a frame).
+    [[gnu::noinline]] bool native_ossafe_script(std::span<const Value> arguments) {
+        if (arguments.size() < 4 || !native_plain(arguments[0]) || !native_plain(arguments[1]) ||
+            !native_plain(arguments[2]) || !native_plain(arguments[3]))
+            return false;
+        const auto os = engine.find("os_type");
+        if (os == engine.end() || !native_plain(os->second) || value_number(os->second) != 0)
+            return false;
+        native_ossafe_fill(builtin_prologue(), value_number(arguments[0]), value_number(arguments[1]),
+                           value_number(arguments[2]), value_number(arguments[3]));
+        return true;
+    }
     int native_minihelix_code = -1;
     int native_snowfloor_code = -1, native_snowfloor_player = -1;
     // obj_snowfloor's Draw (Snowdin's snow patches: 25 dots each, a whole floor of them):
@@ -6216,6 +6294,73 @@ struct GameSession::Impl {
     //   if (w + offx > 0 && h + offy > 0) if (l < w && t < h)
     //     draw_sprite_part(sprite_index, image_index, l, t, w - l + offx, h - t + offy, x + l - offx, y + t - offy)
     // The bytecode took about 0.4 ms a call on the DSi (Sans's bones: a third of the frame).
+    // gml_Script_scr_gettext(id, args...): the text for id from global.text_data_en (or _ja),
+    // with each "\[C]", "\[G]", "\[1]".."\[9]" replaced. The bytecode walks the text one
+    // character at a time (string_copy per character); in battles that was 2 ms a frame.
+    // Pure (only locals), so anything unusual goes back to the bytecode.
+    int native_gettext_code = -1;
+    CallTarget native_map_find_target{}, native_string_target{};
+    [[gnu::noinline]] std::optional<Value> native_gettext(const InstancePtr &self, std::span<const Value> arguments) {
+        if (arguments.empty())
+            return std::nullopt;
+        const auto en = globals.find("text_data_en"), lang = globals.find("language");
+        if (en == globals.end() || lang == globals.end() || !value_is_string(lang->second))
+            return std::nullopt;
+        const std::array<Value, 2> find_en{en->second, arguments[0]};
+        Value text = call_with_target(native_map_find_target, "ds_map_find_value", find_en, self, InstancePtr{});
+        if (std::holds_alternative<std::monostate>(text))
+            text = PackageString{""};
+        if (value_string_view(lang->second) == "ja") {
+            const auto ja = globals.find("text_data_ja");
+            if (ja == globals.end())
+                return std::nullopt;
+            const std::array<Value, 2> find_ja{ja->second, arguments[0]};
+            Value local = call_with_target(native_map_find_target, "ds_map_find_value", find_ja, self, InstancePtr{});
+            if (!std::holds_alternative<std::monostate>(local))
+                text = std::move(local);
+        }
+        if (!value_is_string(text))
+            return std::nullopt;
+        const std::string_view source = value_string_view(text);
+        if (source.find("\\[") == std::string_view::npos)
+            return text;
+        std::string out(source);
+        bool changed = false;
+        for (std::size_t p = 0; p + 3 < out.size(); ++p) {
+            if (out[p] != '\\' || out[p + 1] != '[' || out[p + 3] != ']')
+                continue;
+            const char sel = out[p + 2];
+            Value replace = PackageString{""};
+            if (sel == 'C') {
+                const auto name = globals.find("charname");
+                if (name == globals.end())
+                    return std::nullopt;
+                replace = name->second;
+            } else if (sel == 'G') {
+                const auto gold = globals.find("gold");
+                if (gold == globals.end())
+                    return std::nullopt;
+                const std::array<Value, 1> gold_arg{gold->second};
+                replace = call_with_target(native_string_target, "string", gold_arg, self, InstancePtr{});
+            } else if (sel == 'I') {
+                return std::nullopt;
+            } else if (sel >= '1' && sel <= '9') {
+                const auto k = static_cast<std::size_t>(sel - '0');
+                if (arguments.size() > k)
+                    replace = arguments[k];
+            }
+            if (!value_is_string(replace))
+                return std::nullopt;
+            const std::string_view r = value_string_view(replace);
+            out.replace(p, 4, r);
+            changed = true;
+            p += r.size();
+            --p; // the loop's ++p: the next look is right after the replacement
+        }
+        if (!changed)
+            return text;
+        return GmlString{std::move(out)};
+    }
     int native_border_code = -1;
     std::size_t native_border_engine_frame = ~std::size_t{0}, native_border_engine_size = 0;
     bool native_border_engine_clear = false;
@@ -6308,6 +6453,102 @@ struct GameSession::Impl {
                                             x + l - offx, y + t - offy};
             call_with_target(native_sprite_part_target, "draw_sprite_part", args, self, InstancePtr{});
         }
+        return true;
+    }
+    // One-line events that hundreds of bullets run each frame, where starting the bytecode cost
+    // more than the line:
+    //   obj_mettlightning_pl Step:   image_angle = direction
+    //   obj_asgorebulparent End Step: if (global.turntimer < 0) instance_destroy()
+    //   obj_ultimabullet Draw:       draw_sprite_ext(sprite_index, image_index, x, y, image_xscale,
+    //                                  image_yscale, direction, image_blend, image_alpha)
+    int native_angle_copy_code = -1, native_turntimer_code = -1, native_ultimadraw_code = -1;
+    CallTarget native_sprite_ext_target{};
+    [[gnu::noinline]] bool native_angle_copy(const InstancePtr &self) {
+        auto &cv = self->ensure_cached_vars();
+        *cv.image_angle = *cv.direction;
+        note_instance_geometry_write(&self->vars, "image_angle");
+        return true;
+    }
+    [[gnu::noinline]] bool native_turntimer_end_step(const InstancePtr &self) {
+        const auto timer = globals.find("turntimer");
+        if (timer == globals.end() || !native_plain(timer->second))
+            return false;
+        if (native_compare(timer->second, Value{std::int32_t{0}}, 1))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        return true;
+    }
+    [[gnu::noinline]] bool native_ultimabullet_draw(const InstancePtr &self) {
+        auto &cv = self->ensure_cached_vars();
+        const std::array<Value, 9> args{*cv.sprite_index, *cv.image_index, *cv.x, *cv.y, *cv.image_xscale,
+                                        *cv.image_yscale, *cv.direction, *cv.image_blend, *cv.image_alpha};
+        call_with_target(native_sprite_ext_target, "draw_sprite_ext", args, self, InstancePtr{});
+        return true;
+    }
+    // obj_strangetangle (the glitching rectangles in the fake Toriel/Asgore fights) Draw:
+    //   if (active == 1) { draw_set_alpha(image_alpha); oo = 0
+    //     for (i = 0; i < 30; i++) { if (oo == 0) draw_set_color(c_white)
+    //       ossafe_fill_rectangle(x1[i], y1[i], x1[i] + 16, y1[i] + 16); oo = (oo == 0) }
+    //     draw_set_alpha(1) }
+    //   siner += 1; w += sin(siner / 5) * 2; h += sin(siner / 5) * 2
+    int native_strangetangle_code = -1;
+    CallTarget native_alpha_target{}, native_color_target{};
+    [[gnu::noinline]] bool native_strangetangle_draw(const InstancePtr &self) {
+        static constexpr std::string_view kNames[] = {"active", "oo", "i", "x1", "y1", "siner", "w", "h"};
+        for (const auto name : kNames)
+            if (engine.contains(name))
+                return false;
+        auto &vars = self->vars;
+        const auto active = vars.find("active"), siner_it = vars.find("siner"), w_it = vars.find("w"),
+                   h_it = vars.find("h");
+        if (active == vars.end() || siner_it == vars.end() || w_it == vars.end() || h_it == vars.end() ||
+            !native_plain(active->second) || !native_plain(siner_it->second) || !native_plain(w_it->second) ||
+            !native_plain(h_it->second))
+            return false;
+        const auto os = engine.find("os_type");
+        if (os == engine.end() || !native_plain(os->second) || value_number(os->second) != 0)
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (value_number(active->second) == 1) {
+            std::array<double, 30> xs{}, ys{};
+            for (int axis = 0; axis < 2; ++axis) {
+                const auto found = vars.find(axis == 0 ? "x1" : "y1");
+                if (found == vars.end())
+                    return false;
+                const auto *array = std::get_if<ArrayPtr>(&found->second);
+                if (!array || !*array)
+                    return false;
+                const auto length = (*array)->row_lengths.find(0);
+                if (length == (*array)->row_lengths.end() || length->second < 30 || (*array)->row_lengths.size() != 1)
+                    return false;
+                for (int k = 0; k < 30; ++k) {
+                    const auto *element = (*array)->elements.find(k);
+                    if (!element || !native_plain(*element))
+                        return false;
+                    (axis == 0 ? xs : ys)[static_cast<std::size_t>(k)] = value_number(*element);
+                }
+            }
+            const std::array<Value, 1> alpha{*cv.image_alpha};
+            call_with_target(native_alpha_target, "draw_set_alpha", alpha, self, InstancePtr{});
+            const std::array<Value, 1> white{std::int32_t{16777215}};
+            bool oo = false;
+            for (std::size_t k = 0; k < 30; ++k) {
+                if (!oo)
+                    call_with_target(native_color_target, "draw_set_color", white, self, InstancePtr{});
+                native_ossafe_fill(builtin_prologue(), xs[k], ys[k], xs[k] + 16, ys[k] + 16);
+                oo = !oo;
+            }
+            vars["oo"] = std::int32_t{0};
+            vars["i"] = std::int32_t{30};
+            const std::array<Value, 1> one{std::int32_t{1}};
+            call_with_target(native_alpha_target, "draw_set_alpha", one, self, InstancePtr{});
+        }
+        Value siner = vars.at("siner");
+        native_add_int(siner, 1);
+        const double wave = std::sin(value_number(siner) / 5.0) * 2;
+        const double w = value_number(vars.at("w")) + wave, h = value_number(vars.at("h")) + wave;
+        vars["siner"] = std::move(siner);
+        vars["w"] = w;
+        vars["h"] = h;
         return true;
     }
     int native_antiwaver_code = -1;
@@ -6856,6 +7097,14 @@ struct GameSession::Impl {
             return native_cfire_step(self);
         if (code == native_butterfly_code)
             return native_butterfly_step(self);
+        if (code == native_angle_copy_code)
+            return native_angle_copy(self);
+        if (code == native_turntimer_code)
+            return native_turntimer_end_step(self);
+        if (code == native_ultimadraw_code)
+            return native_ultimabullet_draw(self);
+        if (code == native_strangetangle_code)
+            return native_strangetangle_draw(self);
         return false;
     }
     // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
@@ -7939,8 +8188,12 @@ struct GameSession::Impl {
             if (code == native_writer_code && self && !struct_self && native_writer_draw(self, other))
                 return std::monostate{};
         }
-        if (code == native_border_code && self && !struct_self && native_border_draw(self, arguments))
-            return std::monostate{};
+        if ((code == native_border_code || code == native_ossafe_code || code == native_gettext_code) &&
+            !struct_self) {
+            Value result;
+            if (native_script(code, self, arguments, result))
+                return result;
+        }
 #if REGML_WII
         if (frame == 0 && depth < 4)
             report_wii_memory(package.code_name(static_cast<std::size_t>(code)));
@@ -8395,7 +8648,7 @@ struct GameSession::Impl {
                     Value *argument = &locals.try_emplace(std::string_view(names[0]), arguments[i]).first->second;
                     locals.try_emplace(std::string_view(names[1]), arguments[i]);
                     for (const auto symbol : argument_symbols[i])
-                        variable_cache_slot(symbol, &locals) = {&locals, argument, symbol, locals.serial(),
+                        variable_cache_fill(symbol, &locals) = {&locals, argument, symbol, locals.serial(),
                                                                 static_cast<std::uint32_t>(engine.size())};
                 } else {
                     locals["argument" + std::to_string(i)] = arguments[i];
@@ -8498,7 +8751,7 @@ struct GameSession::Impl {
         // locals store, remembered by the cache.
         auto new_local = [&](std::size_t id) REGML_NOINLINE_LAMBDA -> Value * {
             Value *destination = &locals.try_emplace(linked.variables[id].name).first->second;
-            variable_cache_slot(id, &locals) = {&locals, destination, static_cast<std::uint32_t>(id),
+            variable_cache_fill(id, &locals) = {&locals, destination, static_cast<std::uint32_t>(id),
                                                 cache_stamp(&locals), static_cast<std::uint32_t>(engine.size())};
             return destination;
         };
@@ -8785,7 +9038,7 @@ struct GameSession::Impl {
                         if (!multi_target && symbol.name != "depth" && symbol.name != "layer" &&
                             (store != &engine ||
                              (symbol.name != "event_type" && symbol.name != "event_number")))
-                            base_cache = {store, base_value, static_cast<std::uint32_t>(id),
+                            variable_cache_fill(id, store) = {store, base_value, static_cast<std::uint32_t>(id),
                                           cache_stamp(store), static_cast<std::uint32_t>(engine.size())};
                     }
                     auto *array = std::get_if<ArrayPtr>(base_value);
@@ -8872,7 +9125,7 @@ struct GameSession::Impl {
                                 found->second->manual_depth = manual_depth;
                     }
                     if (cacheable)
-                        cached = {store, &destination, static_cast<std::uint32_t>(id),
+                        variable_cache_fill(id, store) = {store, &destination, static_cast<std::uint32_t>(id),
                                   cache_stamp(store),
                                   static_cast<std::uint32_t>(engine.size())};
                     if (store == &engine && name == "room")
@@ -8905,7 +9158,7 @@ struct GameSession::Impl {
                     if (it != store->end()) {
                         found_value = &it->second;
                         if (cacheable)
-                            cached = {store, found_value, static_cast<std::uint32_t>(id),
+                            variable_cache_fill(id, store) = {store, found_value, static_cast<std::uint32_t>(id),
                                       cache_stamp(store),
                                       static_cast<std::uint32_t>(engine.size())};
                     }
@@ -17744,6 +17997,7 @@ struct GameSession::Impl {
                         return std::monostate{};
                 }
                 self->object = object;
+                frame_draw_mask = 0xffu;
                 self->vars["object_index"] = std::int32_t{object};
                 note_collision_geometry_change();
                 object_instance_index_dirty = true;
@@ -19441,10 +19695,19 @@ struct GameSession::Impl {
                 last_draw_phases_ms[0] =
                     std::chrono::duration<double, std::milli>(draw_phase_start - draw_start).count();
             auto &room = rooms.at(static_cast<std::size_t>(current_room));
-            for (const auto &i : snapshot)
+            // Which of the rarer draw events (pre, begin, end, post, the GUI ones) any visible
+            // instance has: the loops below skip the ones nobody has (each pass over hundreds of
+            // bullets cost a third of a millisecond on the DSi). instance_change during the draw
+            // sets every bit.
+            frame_draw_mask = 0;
+            for (const auto &i : snapshot) {
                 i->frame_visible =
                     i->alive && !i->deactivated && number(*i->ensure_cached_vars().visible) != 0;
+                if (i->frame_visible)
+                    frame_draw_mask |= object_draw_mask(i->object);
+            }
             allocation_stage = "pre-draw events";
+            if (frame_draw_mask & 1u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_pre))
                     event(i, event_draw, event_draw_pre);
@@ -19454,6 +19717,7 @@ struct GameSession::Impl {
                 surfaces.at(app_surface_id).clear(clear_color);
             }
             allocation_stage = "draw begin events";
+            if (frame_draw_mask & 2u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_begin))
                     event(i, event_draw, event_draw_begin);
@@ -20115,6 +20379,7 @@ struct GameSession::Impl {
                 draw_phase_start = now;
             }
             allocation_stage = "draw end events";
+            if (frame_draw_mask & 4u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_end))
                     event(i, event_draw, event_draw_end);
@@ -20127,20 +20392,24 @@ struct GameSession::Impl {
             }
             assets.view(0, 0, 1, 1, 0, 0);
             allocation_stage = "post-draw events";
+            if (frame_draw_mask & 8u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_post))
                     event(i, event_draw, event_draw_post);
             allocation_stage = "GUI draw begin events";
             gui_draw_active = true;
             update_gui_transform();
+            if (frame_draw_mask & 16u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_begin))
                     event(i, event_draw, event_draw_gui_begin);
             allocation_stage = "GUI draw events";
+            if (frame_draw_mask & 32u)
             for (const auto &i : snapshot)
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui))
                     event(i, event_draw, event_draw_gui);
             allocation_stage = "GUI draw end events";
+            if (frame_draw_mask & 64u)
             for (const auto &i : snapshot) {
                 if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_end))
                     event(i, event_draw, event_draw_gui_end);
