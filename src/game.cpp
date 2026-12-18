@@ -981,6 +981,8 @@ struct GameSession::Impl {
     std::array<CollisionRouteMemo, 256> collision_route_memo{};
     std::vector<CollisionRoute> tick_collision_routes;
     std::vector<std::uint32_t> tick_collision_route_stamps;
+    // The object of each collision instance (-1 when dead), read without touching the instances.
+    std::vector<int> tick_collision_objects;
     std::uint32_t tick_collision_route_generation = 0;
     struct CollisionGridEntry {
         std::uint64_t cell = 0;
@@ -4256,18 +4258,50 @@ struct GameSession::Impl {
         double left, right, top, bottom;
         bool valid;
     };
+    struct BoundsMemo {
+        int id = -0x7fffffff;
+        std::array<std::uint64_t, 5> key{};
+        Bounds result{};
+        std::uint32_t last_use = 0;
+    };
+    mutable std::array<BoundsMemo, 8> bounds_memo{};
+    mutable std::uint32_t bounds_memo_clock = 0;
+    void bounds_memo_clear() { bounds_memo.fill(BoundsMemo{}); }
     Bounds bounds(const Instance &i, double x, double y, bool full_sprite = false) const {
         int id = full_sprite ? -1 : number(i.cached_or(i.cached_vars.mask_index, "mask_index"));
         if (id < 0)
             id = number(i.cached_or(i.cached_vars.sprite_index, "sprite_index"));
         if (id < 0)
             return {x, x, y, y, false};
-        const auto &s = assets.sprite(id);
         const double sx = value_number(i.cached_or(i.cached_vars.image_xscale, "image_xscale")),
                      sy = value_number(i.cached_or(i.cached_vars.image_yscale, "image_yscale"));
+        const double angle = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle"));
+        // The result depends only on these inputs, so a few recent ones are kept: each bullet is
+        // tested against the heart and the four borders, which repeats the same boxes every pair.
+        const auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
+        const std::array<std::uint64_t, 5> key = {bits(x), bits(y), bits(sx), bits(sy), bits(angle)};
+        const int key_id = full_sprite ? -1 - id : id;
+        const auto use = ++bounds_memo_clock;
+        std::size_t oldest = 0;
+        for (std::size_t k = 0; k < bounds_memo.size(); ++k) {
+            auto &memo = bounds_memo[k];
+            if (memo.id == key_id && memo.key[0] == key[0] && memo.key[1] == key[1] && memo.key[2] == key[2] &&
+                memo.key[3] == key[3] && memo.key[4] == key[4]) {
+                memo.last_use = use;
+                return memo.result;
+            }
+            if (memo.last_use < bounds_memo[oldest].last_use)
+                oldest = k;
+        }
+        const auto result = bounds_compute(assets.sprite(id), x, y, sx, sy, angle, full_sprite);
+        bounds_memo[oldest] = {key_id, key, result, use};
+        return result;
+    }
+    static Bounds bounds_compute(const GameAssets::Sprite &s, double x, double y, double sx, double sy,
+                                 double angle, bool full_sprite) {
         const int left = full_sprite ? 0 : s.left, right = full_sprite ? s.width : s.right + 1,
                   top = full_sprite ? 0 : s.top, bottom = full_sprite ? s.height : s.bottom + 1;
-        const double a = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle")) * 3.141592653589793 / 180;
+        const double a = angle * 3.141592653589793 / 180;
         if (a == 0) {
             const double x1 = x + (left - s.ox) * sx, x2 = x + (right - s.ox) * sx,
                          y1 = y + (top - s.oy) * sy, y2 = y + (bottom - s.oy) * sy;
@@ -5542,12 +5576,44 @@ struct GameSession::Impl {
         native_rededge_code = detect_native_script("gml_Object_obj_hotland_rededge_Draw_0", 0x9d7046399833fb17ULL, "rededge");
         native_waterfall_code = detect_native_script("gml_Object_obj_foreground_waterfall_Draw_0", 0xe548029b4590c4bcULL, "waterfall");
         native_cogsmall_code = detect_native_script("gml_Object_obj_cogsmall_Draw_0", 0x326753d943628891ULL, "cogsmall");
+        native_minihelix_code =
+            detect_native_script("gml_Object_blt_minihelix_Step_0", 0x0f7eb929697fbf9bULL, "minihelix");
         native_ossafe_fill_ok =
             detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill") >= 0;
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
     }
     bool native_ossafe_fill_ok = false;
+    int native_minihelix_code = -1;
+    // Toriel's fire (blt_minihelix), dozens at a time, each step:
+    //   hspeed = sin(h / 5) * 8; if (r == 0) hspeed = -sin(h / 5) * 8; h += 1
+    // The bytecode took about 0.3 ms a bullet on the DSi (a third of the frame in that attack).
+    [[gnu::noinline]] bool native_minihelix_step(const InstancePtr &self) {
+        auto &vars = self->vars;
+        const auto h_it = vars.find("h"), r_it = vars.find("r");
+        const auto plain = [](const Value &value) {
+            return std::holds_alternative<std::int32_t>(value) || std::holds_alternative<double>(value) ||
+                   std::holds_alternative<bool>(value);
+        };
+        if (h_it == vars.end() || r_it == vars.end() || !plain(h_it->second) || !plain(r_it->second))
+            return false;
+        const double h = value_number(h_it->second);
+        const double r = value_number(r_it->second);
+        const bool r_exact = std::holds_alternative<std::int32_t>(r_it->second) ||
+                             std::holds_alternative<bool>(r_it->second);
+        const bool r_zero = r_exact ? r == 0 : compare_numbers(r, 0.0, 3, comparison_epsilon);
+        const double wave = std::sin(h / 5.0);
+        const double hs = r_zero ? -wave * 8.0 : wave * 8.0;
+        auto &cv = self->ensure_cached_vars();
+        *cv.hspeed = hs;
+        // What assigning hspeed does: speed and direction follow.
+        const double v = value_number(*cv.vspeed);
+        *cv.speed = gml_length(hs, v);
+        if (hs != 0 || v != 0)
+            *cv.direction = gml_direction(-v, hs);
+        h_it->second = h + 1.0;
+        return true;
+    }
     int native_antiwaver_code = -1;
     // ossafe_fill_rectangle(x1, y1, x2, y2): order the corners, one more pixel when os_type is 14 or 12,
     // then draw_rectangle(x1, y1, x2, y2, 0). Only for os_type 0, the one this engine reports.
@@ -6074,6 +6140,8 @@ struct GameSession::Impl {
             return native_cogsmall_draw(self);
         if (code == native_waterfall_code)
             return native_foreground_waterfall_draw(self);
+        if (code == native_minihelix_code)
+            return native_minihelix_step(self);
         if (code == native_antiwaver_code)
             return native_antiwaver_draw(self);
         return false;
@@ -12273,6 +12341,7 @@ struct GameSession::Impl {
             }
             jump_16: // gen-jump
             if (name == "sprite_add") {
+                bounds_memo_clear();
                 if (args.size() < 6 || number(args[1]) != 0)
                     return std::int32_t{-1};
                 const auto requested_text = text(0);
@@ -14153,6 +14222,7 @@ struct GameSession::Impl {
             }
             jump_54: // gen-jump
             if (name == "sprite_set_offset") {
+                bounds_memo_clear();
                 assets.set_sprite_offset(static_cast<int>(n(0)), static_cast<int>(n(1)),
                                          static_cast<int>(n(2)));
                 return std::monostate{};
@@ -14175,12 +14245,15 @@ struct GameSession::Impl {
                 const bool smooth = n(6) != 0;
                 const int origin_x = static_cast<int>(n(7));
                 const int origin_y = static_cast<int>(n(8));
+                bounds_memo_clear();
                 return std::int32_t{assets.create_sprite_from_surface(
                     *source, x, y, width, height, remove_background, smooth, origin_x, origin_y)};
             }
             jump_56: // gen-jump
-            if (name == "sprite_delete")
+            if (name == "sprite_delete") {
+                bounds_memo_clear();
                 return assets.delete_sprite(number(args[0]));
+            }
             jump_57: // gen-jump
             if (name == "sprite_replace")
                 return false;
@@ -18234,6 +18307,7 @@ struct GameSession::Impl {
                     objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     ++collision_source_count;
             const bool collision_brute_force = collision_source_count * collision_instances.size() <= 4096;
+            bool collision_objects_taken = false;
             for (const auto &i : collision_instances) {
                 if (!i->alive || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
@@ -18364,12 +18438,42 @@ struct GameSession::Impl {
                 if (collision_brute_force) {
                     // Like the grid path: after an event changes geometry, the rest is
                     // checked without the per-object route cache.
+                    // The pairs whose objects have no collision event are skipped from a compact
+                    // list of objects, without reading each target instance (with dozens of
+                    // bullets that read was most of the collision time). The list is taken
+                    // again after any event, which can destroy or change instances.
+                    const auto snapshot_objects = [&] {
+                        tick_collision_objects.resize(collision_instances.size());
+                        for (std::size_t k = 0; k < collision_instances.size(); ++k) {
+                            const auto &t = collision_instances[k];
+                            tick_collision_objects[k] = t->alive ? t->object : -1;
+                        }
+                    };
+                    if (!collision_objects_taken) {
+                        snapshot_objects();
+                        collision_objects_taken = true;
+                    }
                     bool use_route_cache = true;
                     for (std::size_t target_index = 0; target_index < collision_instances.size();
                          ++target_index) {
+                        if (use_route_cache && target_index < tick_collision_objects.size()) {
+                            const int o = tick_collision_objects[target_index];
+                            if (o < 0 || static_cast<std::size_t>(o) >= objects.size())
+                                continue;
+                            const auto target_object = static_cast<std::size_t>(o);
+                            if (tick_collision_route_stamps[target_object] != route_generation) {
+                                tick_collision_routes[target_object] = collision_event(i->object, o);
+                                tick_collision_route_stamps[target_object] = route_generation;
+                            }
+                            if (tick_collision_routes[target_object].source < 0)
+                                continue;
+                        }
                         const auto [collided, geometry_changed] = process_pair(target_index, use_route_cache);
-                        if (collided && geometry_changed)
-                            use_route_cache = false;
+                        if (collided) {
+                            snapshot_objects();
+                            if (geometry_changed)
+                                use_route_cache = false;
+                        }
                     }
                     continue;
                 }

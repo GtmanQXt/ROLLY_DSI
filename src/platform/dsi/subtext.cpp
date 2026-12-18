@@ -923,6 +923,39 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
         return;
     g_battle.top = std::min(g_battle.top, top);
     g_battle.bottom = std::max(g_battle.bottom, bottom);
+    // GameMaker's colour is 0xBBGGRR; a white tint changes nothing.
+    const bool tinted = (tint & 0xFFFFFF) != 0xFFFFFF;
+    // Half-faded sprites (fading bullets, blasters) draw every other pixel.
+    const bool dither = alpha < 0.75;
+    const auto to_index = [](unsigned t) {
+        return static_cast<std::uint8_t>(((t & 0x1C) << 3) | ((t >> 5) & 0x1C) | ((t >> 13) & 3));
+    };
+    if (angle == 0 && !tinted && !dither) {
+        // Most bullets: no turn, tint or fade. Texel steps in 16.16, one texel row per pixel row.
+        const double inv = 1.0 / kBattleScale;
+        const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
+        const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
+        const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
+        const auto u0 = static_cast<std::int32_t>(std::floor(px * ku));
+        std::int32_t v = static_cast<std::int32_t>(std::floor(py * kv));
+        const auto du = static_cast<std::int32_t>(inv * ku), dv = static_cast<std::int32_t>(inv * kv);
+        const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
+        for (int dy = top; dy < bottom; ++dy, v += dv) {
+            if (static_cast<std::uint32_t>(v) >= limit_v)
+                continue;
+            const unsigned short *row = texels + (v >> 16) * w;
+            std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
+            std::int32_t u = u0;
+            for (int dx = left; dx < right; ++dx, u += du) {
+                if (static_cast<std::uint32_t>(u) >= limit_u)
+                    continue;
+                const unsigned t = row[u >> 16];
+                if (t & 0x8000)
+                    out[dx] = to_index(t);
+            }
+        }
+        return;
+    }
     double c = 1, sn = 0;
     if (angle != 0) {
         const double rad = angle * 3.141592653589793 / 180.0;
@@ -939,11 +972,7 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
     const auto du_dx = static_cast<std::int32_t>(c * inv * ku), du_dy = static_cast<std::int32_t>(-sn * inv * ku);
     const auto dv_dx = static_cast<std::int32_t>(sn * inv * kv), dv_dy = static_cast<std::int32_t>(c * inv * kv);
     const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
-    // GameMaker's colour is 0xBBGGRR; a white tint changes nothing.
-    const bool tinted = (tint & 0xFFFFFF) != 0xFFFFFF;
     const unsigned tr = (tint & 0xFF) + 1, tg = ((tint >> 8) & 0xFF) + 1, tb = ((tint >> 16) & 0xFF) + 1;
-    // Half-faded sprites (fading bullets, blasters) draw every other pixel.
-    const bool dither = alpha < 0.75;
     for (int dy = top; dy < bottom; ++dy, row_u += du_dy, row_v += dv_dy) {
         std::int32_t u = row_u, v = row_v;
         std::uint8_t *out = g_battle.buf.data() + dy * kWidth;

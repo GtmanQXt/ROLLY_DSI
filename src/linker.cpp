@@ -10,6 +10,9 @@
 #include <map>
 #include <tuple>
 namespace regml {
+#if REGML_DSI && REGML_BLOCKSDS
+extern std::uint32_t g_dsi_frame_epoch; // memguard.cpp: one step per game frame
+#endif
 namespace {
 bool variable_reference(const Instruction &ins) {
     return (ins.opcode() == Opcode::pop && ins.type1 != DataType::int16) ||
@@ -556,18 +559,21 @@ bool LinkedPackage::program_budget_exceeded() const noexcept {
     if (decoded_program_bytes > 4 * 1024 * 1024)
         return true;
 #if REGML_BLOCKSDS
-    // Free heap = never-used heap + free malloc chunks. mallinfo() walks the free list, so the
-    // answer is reused until decoded code grows by 64 KB or 256 calls have passed.
-    static std::size_t checked_bytes = 0, calls = 0;
+    // Free heap = never-used heap + free malloc chunks. mallinfo() walks the whole heap (about
+    // 9 ms in Toriel's fight, with dozens of bullets), so the answer is reused until decoded code
+    // changes by 64 KB or 32 frames have passed. (Every 256 calls was every other frame there:
+    // a script runs for each event of each bullet.)
+    static std::size_t checked_bytes = 0;
+    static std::uint32_t checked_epoch = 0;
     static bool exceeded = false;
-    if (++calls >= 256 || decoded_program_bytes > checked_bytes + 64 * 1024 ||
+    if (g_dsi_frame_epoch - checked_epoch >= 32 || decoded_program_bytes > checked_bytes + 64 * 1024 ||
         decoded_program_bytes + 64 * 1024 < checked_bytes) {
         const struct mallinfo info = mallinfo();
         const auto untouched = reinterpret_cast<std::uintptr_t>(getHeapLimit()) -
                                reinterpret_cast<std::uintptr_t>(getHeapEnd());
         exceeded = untouched + static_cast<std::size_t>(info.fordblks) < 2 * 1024 * 1024;
         checked_bytes = decoded_program_bytes;
-        calls = 0;
+        checked_epoch = g_dsi_frame_epoch;
     }
     return exceeded;
 #else

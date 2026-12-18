@@ -133,3 +133,22 @@ Arriba siguen los enemigos (hijos de obj_monsterparent), los botones, el fondo, 
   las filas tocadas. El texto (BG3) va encima con fondo opaco; mientras hay texto el combate
   baja para que no tape el cuadro. La línea de estado (texto de menú) no va abajo en esa fase.
 - Coste en el simulador: ~1-2 ms por paso en la fase de ataque.
+
+## v48: combate de Toriel con muchas balas
+
+En el ataque de fuego de Toriel (~59 blt_minihelix) un paso costaba ~65 ms en el simulador
+(fotogramas 950-1000); ahora ~39 ms. El resto del combate baja de ~19 a ~17 ms.
+
+- game.cpp: blt_minihelix_Step_0 nativo (native_minihelix_step), escribe hspeed/speed/direction
+  por los punteros de ensure_cached_vars. Volcado de x, y, h, hspeed, speed y direction de cada
+  bala en 1400 pasos idéntico con y sin REGML_NO_NATIVE.
+- game.cpp colisiones (camino sin rejilla): lista compacta del objeto de cada instancia; los
+  pares cuyo objeto no tiene evento de colisión se saltan sin leer la instancia. La lista se
+  vuelve a tomar después de cualquier evento.
+- game.cpp bounds: memoria de 8 cajas (la menos usada se reemplaza), con clave en los bits de
+  x, y, escalas, ángulo y sprite/máscara; se vacía con sprite_add, sprite_delete,
+  sprite_set_offset y sprite_create_from_surface. Cada bala se prueba contra el corazón y
+  los cuatro bordes.
+- linker.cpp program_budget_exceeded: mallinfo como mucho cada 32 pasos (o tras 64 KB
+  de cambio), antes cada 256 llamadas (~8% del paso).
+- subtext.cpp dsi_battle_blit: camino rápido sin ángulo, tinte ni tramado.
