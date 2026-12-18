@@ -663,6 +663,16 @@ struct Instance {
     bool spatial_large = false, frame_visible = false;
     VariableStore vars;
     CachedVars cached_vars;
+    // GameSession::Impl::bounds's last result, [0] for the mask and [1] for the full sprite,
+    // with the inputs it came from (valid while generation matches the session's).
+    struct BoundsSlot {
+        std::uint32_t generation = 0;
+        int id = 0;
+        std::uint32_t key[10] = {};
+        double left = 0, right = 0, top = 0, bottom = 0;
+        bool valid = false;
+    };
+    mutable BoundsSlot bounds_slots[2];
     std::vector<SpatialCellMembership> spatial_cells;
 
     CachedVars &ensure_cached_vars() {
@@ -2387,7 +2397,8 @@ struct GameSession::Impl {
         }
         return nullptr;
     }
-    KeyboardState held{}, pressed{}, previous_held{}, released{}, physical_held{}, cleared_until_release{};
+    // 8-aligned: the keyboard-event pass reads them a word at a time.
+    alignas(8) KeyboardState held{}, pressed{}, previous_held{}, released{}, physical_held{}, cleared_until_release{};
     GamepadState gamepad{};
     double gamepad_axis_deadzone = 0.2;
     std::array<bool, 16> gamepad_previous{}, gamepad_released{};
@@ -4258,15 +4269,74 @@ struct GameSession::Impl {
         double left, right, top, bottom;
         bool valid;
     };
-    struct BoundsMemo {
-        int id = -0x7fffffff;
-        std::array<std::uint64_t, 5> key{};
-        Bounds result{};
-        std::uint32_t last_use = 0;
+    // Bumped when a sprite's shape can change (sprite_add, sprite_delete, ...): every instance's
+    // remembered bounds are stale then.
+    std::uint32_t bounds_generation = 1;
+    // Runs of up to 16 room tiles of one depth with their bounding box, so the draw loop skips a
+    // whole run offscreen without reading each tile. Taken again when tiles_generation changes
+    // (any tile_* or layer_* function) or the room's tiles move.
+    struct TileChunk {
+        std::size_t begin = 0, end = 0;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        bool cullable = false;
     };
-    mutable std::array<BoundsMemo, 8> bounds_memo{};
-    mutable std::uint32_t bounds_memo_clock = 0;
-    void bounds_memo_clear() { bounds_memo.fill(BoundsMemo{}); }
+    std::vector<TileChunk> tile_chunks;
+    std::uint32_t tiles_generation = 1, tile_chunks_generation = 0;
+    const void *tile_chunks_data = nullptr;
+    std::size_t tile_chunks_size = 0;
+    void build_tile_chunks(const std::vector<Tile> &tiles) {
+        tile_chunks.clear();
+        tile_chunks_generation = tiles_generation;
+        tile_chunks_data = tiles.data();
+        tile_chunks_size = tiles.size();
+        constexpr std::size_t kRun = 16;
+        constexpr double kSpan = 96;
+        constexpr double limit = 1e9;
+        try {
+            for (std::size_t k = 0; k < tiles.size();) {
+                TileChunk chunk;
+                chunk.begin = k;
+                chunk.cullable = true;
+                double ax = INFINITY, ay = INFINITY, bx = -INFINITY, by = -INFINITY;
+                const int depth = tiles[k].depth;
+                while (k < tiles.size() && k - chunk.begin < kRun && tiles[k].depth == depth) {
+                    const auto &t = tiles[k];
+                    const double w = t.width * t.sx, h = t.height * t.sy;
+                    const double nax = std::min({ax, t.x, t.x + w}), nbx = std::max({bx, t.x, t.x + w});
+                    const double nay = std::min({ay, t.y, t.y + h}), nby = std::max({by, t.y, t.y + h});
+                    // Keep a run compact, so its box can leave the view: a run whose box
+                    // would pass kSpan on a side ends before this tile.
+                    if (k > chunk.begin && (nbx - nax > kSpan || nby - nay > kSpan))
+                        break;
+                    if (t.sprite_tile || (t.transform & (1U << 30)))
+                        chunk.cullable = false;
+                    ax = nax;
+                    bx = nbx;
+                    ay = nay;
+                    by = nby;
+                    ++k;
+                }
+                chunk.end = k;
+                if (!(std::fabs(ax) < limit && std::fabs(bx) < limit && std::fabs(ay) < limit && std::fabs(by) < limit))
+                    chunk.cullable = false;
+                if (chunk.cullable) {
+                    chunk.x0 = static_cast<int>(std::floor(ax));
+                    chunk.y0 = static_cast<int>(std::floor(ay));
+                    chunk.x1 = static_cast<int>(std::ceil(bx));
+                    chunk.y1 = static_cast<int>(std::ceil(by));
+                }
+                tile_chunks.push_back(chunk);
+            }
+        } catch (const std::bad_alloc &) {
+            tile_chunks.clear();
+        }
+    }
+    void bounds_memo_clear() {
+        if (++bounds_generation == 0)
+            bounds_generation = 1;
+        for (auto &instance : instances)
+            instance->bounds_slots[0].generation = instance->bounds_slots[1].generation = 0;
+    }
     Bounds bounds(const Instance &i, double x, double y, bool full_sprite = false) const {
         int id = full_sprite ? -1 : number(i.cached_or(i.cached_vars.mask_index, "mask_index"));
         if (id < 0)
@@ -4276,25 +4346,31 @@ struct GameSession::Impl {
         const double sx = value_number(i.cached_or(i.cached_vars.image_xscale, "image_xscale")),
                      sy = value_number(i.cached_or(i.cached_vars.image_yscale, "image_yscale"));
         const double angle = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle"));
-        // The result depends only on these inputs, so a few recent ones are kept: each bullet is
-        // tested against the heart and the four borders, which repeats the same boxes every pair.
-        const auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
-        const std::array<std::uint64_t, 5> key = {bits(x), bits(y), bits(sx), bits(sy), bits(angle)};
-        const int key_id = full_sprite ? -1 - id : id;
-        const auto use = ++bounds_memo_clock;
-        std::size_t oldest = 0;
-        for (std::size_t k = 0; k < bounds_memo.size(); ++k) {
-            auto &memo = bounds_memo[k];
-            if (memo.id == key_id && memo.key[0] == key[0] && memo.key[1] == key[1] && memo.key[2] == key[2] &&
-                memo.key[3] == key[3] && memo.key[4] == key[4]) {
-                memo.last_use = use;
-                return memo.result;
-            }
-            if (memo.last_use < bounds_memo[oldest].last_use)
-                oldest = k;
+        // The result depends only on these inputs, so each instance keeps its last one: solids
+        // and the battle box's borders are tested every frame without moving.
+        std::uint32_t key[10];
+        const double inputs[5] = {x, y, sx, sy, angle};
+        for (int k = 0; k < 5; ++k) {
+            const auto bits = std::bit_cast<std::uint64_t>(inputs[k]);
+            key[2 * k] = static_cast<std::uint32_t>(bits);
+            key[2 * k + 1] = static_cast<std::uint32_t>(bits >> 32);
         }
+        auto &slot = i.bounds_slots[full_sprite ? 1 : 0];
+        if (slot.generation == bounds_generation && slot.id == id && slot.key[0] == key[0] &&
+            slot.key[1] == key[1] && slot.key[2] == key[2] && slot.key[3] == key[3] && slot.key[4] == key[4] &&
+            slot.key[5] == key[5] && slot.key[6] == key[6] && slot.key[7] == key[7] && slot.key[8] == key[8] &&
+            slot.key[9] == key[9])
+            return {slot.left, slot.right, slot.top, slot.bottom, slot.valid};
         const auto result = bounds_compute(assets.sprite(id), x, y, sx, sy, angle, full_sprite);
-        bounds_memo[oldest] = {key_id, key, result, use};
+        slot.generation = bounds_generation;
+        slot.id = id;
+        for (int k = 0; k < 10; ++k)
+            slot.key[k] = key[k];
+        slot.left = result.left;
+        slot.right = result.right;
+        slot.top = result.top;
+        slot.bottom = result.bottom;
+        slot.valid = result.valid;
         return result;
     }
     static Bounds bounds_compute(const GameAssets::Sprite &s, double x, double y, double sx, double sy,
@@ -9323,6 +9399,9 @@ struct GameSession::Impl {
                InstancePtr self,
                InstancePtr other,
                StructPtr struct_self = {}) {
+        if (!name.empty() && (name[0] == 't' || name[0] == 'l') &&
+            (name.starts_with("tile") || name.starts_with("layer")))
+            ++tiles_generation;
         const int hinted_builtin_group = std::exchange(pending_builtin_group, -1);
         if (hinted_builtin_group < 0)
             pending_builtin_label = 0;
@@ -18251,9 +18330,12 @@ struct GameSession::Impl {
                         for (std::size_t base = 0; base < 256; base += 8) {
                             // Skip eight idle keys at once; events can change held/pressed,
                             // so each key is still read right before it is used.
-                            std::uint64_t held_word, pressed_word;
-                            std::memcpy(&held_word, held.data() + base, sizeof held_word);
-                            std::memcpy(&pressed_word, pressed.data() + base, sizeof pressed_word);
+                            // Word loads (the arrays are alignas(8)); memcpy here was a library
+                            // call per word, 64 per keyboard object a frame.
+                            using KeyWord = std::uint64_t __attribute__((may_alias, aligned(8)));
+                            const std::uint64_t held_word = *reinterpret_cast<const KeyWord *>(held.data() + base);
+                            const std::uint64_t pressed_word =
+                                *reinterpret_cast<const KeyWord *>(pressed.data() + base);
                             if ((held_word | pressed_word) == 0)
                                 continue;
                             for (std::size_t k = base; k < base + 8; ++k) {
@@ -18702,10 +18784,7 @@ struct GameSession::Impl {
                 bool ready = false, usable = false;
                 int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
             } tile_cull;
-            const auto tile_offscreen = [&](const Tile &t) {
-                if (t.sprite_tile || (t.transform & (1U << 30)) || !room.layer_indices.empty() ||
-                    !tile_layer_offsets.empty())
-                    return false;
+            const auto ensure_tile_cull = [&] {
                 if (!tile_cull.ready || assets.view_generation() != tile_cull.view_generation ||
                     tile_cull.canvas_w != bg_canvas.width() || tile_cull.canvas_h != bg_canvas.height()) {
                     const auto view = assets.view_state();
@@ -18733,6 +18812,12 @@ struct GameSession::Impl {
                         }
                     }
                 }
+            };
+            const auto tile_offscreen = [&](const Tile &t) {
+                if (t.sprite_tile || (t.transform & (1U << 30)) || !room.layer_indices.empty() ||
+                    !tile_layer_offsets.empty())
+                    return false;
+                ensure_tile_cull();
                 if (!tile_cull.usable)
                     return false;
                 const auto xb = std::bit_cast<std::uint64_t>(t.x), yb = std::bit_cast<std::uint64_t>(t.y),
@@ -18983,7 +19068,14 @@ struct GameSession::Impl {
                 else
                     engine.erase("event_number");
             };
-            std::size_t tile = 0;
+            std::size_t tile = 0, tile_chunk = 0;
+            if (tile_chunks_generation != tiles_generation || tile_chunks_data != room.tiles.data() ||
+                tile_chunks_size != room.tiles.size())
+                build_tile_chunks(room.tiles);
+            ensure_tile_cull();
+            // Runs are skipped only where tile_offscreen could cull each of their tiles.
+            const bool tile_chunks_usable = tile_cull.usable && !tile_chunks.empty() &&
+                                            room.layer_indices.empty() && tile_layer_offsets.empty();
             std::size_t layer_visual = 0;
             std::size_t particle_visual = 0;
             allocation_stage = "draw-list allocation";
@@ -19023,14 +19115,40 @@ struct GameSession::Impl {
                 }
                 resort_draw_order = true;
             }
-            if (resort_draw_order)
-                std::sort(draw_entries.begin(), draw_entries.end(), [](const auto &a, const auto &b) {
+            if (resort_draw_order) {
+                const auto before = [](const DrawEntry &a, const DrawEntry &b) {
                     if (a.depth != b.depth)
                         return a.depth > b.depth;
                     if (a.manual_depth != b.manual_depth)
                         return a.manual_depth;
                     return a.order < b.order;
-                });
+                };
+                // The order is total (order is unique), so any sort gives the same result. Last
+                // frame's order with a few depths changed (the player walking) is nearly sorted:
+                // an insertion sort is then a pass with a few moves, where std::sort moved every
+                // entry. A fresh list starts in instance order: std::sort.
+                if (rebuild_draw_order) {
+                    std::sort(draw_entries.begin(), draw_entries.end(), before);
+                } else {
+                    // Far from sorted after all (many moves): std::sort the rest of the way.
+                    std::size_t moves = 0;
+                    const std::size_t move_limit = 8 * draw_entries.size() + 64;
+                    for (std::size_t k = 1; k < draw_entries.size() && moves <= move_limit; ++k) {
+                        if (!before(draw_entries[k], draw_entries[k - 1]))
+                            continue;
+                        const DrawEntry moving = draw_entries[k];
+                        std::size_t j = k;
+                        do {
+                            draw_entries[j] = draw_entries[j - 1];
+                            --j;
+                            ++moves;
+                        } while (j > 0 && before(moving, draw_entries[j - 1]));
+                        draw_entries[j] = moving;
+                    }
+                    if (moves > move_limit)
+                        std::sort(draw_entries.begin(), draw_entries.end(), before);
+                }
+            }
             if (profile_tick_timing) {
                 const auto now = ProfileClock::now();
                 last_draw_phases_ms[3] =
@@ -19077,7 +19195,23 @@ struct GameSession::Impl {
                          room.tiles[tile].depth >= layer_visuals[layer_visual].depth) &&
                         (particle_visual >= particle_visuals.size() ||
                          room.tiles[tile].depth >= particle_visuals[particle_visual].depth))
+                    {
+                        // A whole run of this depth offscreen: skip it without reading its tiles.
+                        if (tile_chunks_usable) {
+                            while (tile_chunk < tile_chunks.size() && tile_chunks[tile_chunk].end <= tile)
+                                ++tile_chunk;
+                            if (tile_chunk < tile_chunks.size()) {
+                                const auto &chunk = tile_chunks[tile_chunk];
+                                if (chunk.begin == tile && chunk.cullable && (ensure_tile_cull(), tile_cull.usable) &&
+                                    (chunk.x1 <= tile_cull.x0 || chunk.x0 >= tile_cull.x1 ||
+                                     chunk.y1 <= tile_cull.y0 || chunk.y0 >= tile_cull.y1)) {
+                                    tile = chunk.end;
+                                    continue;
+                                }
+                            }
+                        }
                         profile_visual_call(0, [&] { draw_tile(room.tiles[tile++]); });
+                    }
                     else if (layer_visual < layer_visuals.size() &&
                              layer_visuals[layer_visual].depth >= depth &&
                              (particle_visual >= particle_visuals.size() ||

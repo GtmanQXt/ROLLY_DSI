@@ -174,3 +174,22 @@ En el ataque de fuego de Toriel (~59 blt_minihelix) un paso costaba ~65 ms en el
   cualquier tamaño (Papyrus usa uno ancho). La escala de abajo es 0.6 o menos, para que el cuadro
   quepa: g_battle.scale.
 - Falta: texto dibujado por balas (draw_text) y superficies; siguen arriba.
+
+## v51: Snowdin (sala de la bola de nieve) más fluido
+
+Sala room_tundra7 (760x580, 1471 tiles, ~200 instancias). Simulador con modelo de caché,
+jugador junto al hoyo: 34.7 ms por frame antes, 27.1 después (la consola marcaba ~61 ms).
+
+- bounds: caché de 2 entradas por instancia en vez de 8 globales (muchos sólidos fallaban
+  siempre). Clave por bit_cast (memcpy era llamada a biblioteca). bounds_memo_clear sube una
+  generación.
+- Tiles: tramos de hasta 16 tiles seguidos de la misma profundidad y como mucho 96 px de lado
+  (build_tile_chunks). Si la caja del tramo está fuera de la vista, se salta entero. Solo con
+  las mismas condiciones en que tile_offscreen descartaría cada tile; cualquier llamada
+  tile_*/layer_* invalida los tramos.
+- Orden de dibujo: si solo cambian profundidades, ordenación por inserción (casi ordenado);
+  std::sort si hay muchos movimientos o la lista es nueva.
+- Eventos de teclado: held/pressed alineados a 8 y leídos por palabra; el memcpy era una
+  llamada por palabra (unas 4000 por frame en esta sala).
+- Queda: alarmas (12 lecturas dispersas por instancia, ~0.7 ms), eventos (685/frame),
+  colisiones (238/frame), dibujo de ~350 tiles visibles.
