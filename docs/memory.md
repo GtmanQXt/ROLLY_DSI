@@ -79,3 +79,12 @@ the text writer's letters, the dialogue box (`obj_dialoguer`'s Draw event still 
 while a dialogue is shown, which covers Flowey's portrait, drawn with his map sprite) are not drawn.
 Menus and the battle interface stay on the upper screen. To get the old behaviour (dialogue on both
 screens), put an empty file named `dialogos-arriba.txt` next to data.win.
+
+## v42: escena de Sans en Snowdin
+
+El disparador del diálogo del "favor" (obj_sansbyetrigger) es un objeto sólido sin
+guarda en su evento de colisión. En GameMaker, si uno de los dos objetos es sólido,
+ambos vuelven a su posición anterior antes del evento, así que el evento corre una vez.
+El motor no lo hacía: el evento se repetía cada cuadro, creaba un diálogo nuevo y
+recargaba la música cada vez (texto encimado, música cortada, juego muy lento).
+Ahora el pase de colisiones aplica esa regla. Ocho salas de prueba dan el mismo hash.

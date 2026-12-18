@@ -18206,6 +18206,30 @@ struct GameSession::Impl {
                     if (!collides(*i, value_number(*i_cv.x), value_number(*i_cv.y), *j))
                         return {false, false};
 
+                    // GameMaker: when either instance is solid, both go back to their
+                    // previous position before the event, then move by their speed
+                    // afterwards and go back again if they still overlap. Undertale's
+                    // solid triggers (Sans's "favor" talk) depend on this to fire once.
+                    const auto is_solid = [](const Instance &instance) {
+                        const auto found = instance.vars.find("solid");
+                        return found != instance.vars.end() && value_number(found->second) != 0;
+                    };
+                    const bool solid_pair = is_solid(*i) || is_solid(*j);
+                    const auto to_previous = [&](Instance &instance, const Instance::CachedVars &cv) {
+                        if (value_number(*cv.x) == value_number(*cv.xprevious) &&
+                            value_number(*cv.y) == value_number(*cv.yprevious))
+                            return false;
+                        *cv.x = *cv.xprevious;
+                        *cv.y = *cv.yprevious;
+                        update_spatial_instance(instance);
+                        return true;
+                    };
+                    bool solid_moved = false;
+                    if (solid_pair) {
+                        solid_moved |= to_previous(*i, i_cv);
+                        solid_moved |= to_previous(*j, j_cv);
+                    }
+
                     const double other_x = value_number(*j_cv.x);
                     const double other_y = value_number(*j_cv.y);
                     const double other_step_x = other_x - value_number(*j_cv.xprevious);
@@ -18245,6 +18269,25 @@ struct GameSession::Impl {
                     }
                     if (target_repositioned)
                         update_spatial_instance(*j);
+                    if (solid_pair && i->alive && j->alive) {
+                        const auto step = [&](Instance &instance, const Instance::CachedVars &cv) {
+                            const double hs = value_number(*cv.hspeed), vs = value_number(*cv.vspeed);
+                            if (hs == 0 && vs == 0)
+                                return;
+                            *cv.x = value_number(*cv.x) + hs;
+                            *cv.y = value_number(*cv.y) + vs;
+                            update_spatial_instance(instance);
+                            solid_moved = true;
+                        };
+                        step(*i, i_cv);
+                        step(*j, j_cv);
+                        if (collides(*i, value_number(*i_cv.x), value_number(*i_cv.y), *j)) {
+                            solid_moved |= to_previous(*i, i_cv);
+                            solid_moved |= to_previous(*j, j_cv);
+                        }
+                    }
+                    if (solid_moved)
+                        geometry_changed = true;
                     if (geometry_changed)
                         collision_grid_dirty = true;
                     return {true, geometry_changed};
