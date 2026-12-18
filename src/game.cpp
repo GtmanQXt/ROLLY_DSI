@@ -4774,6 +4774,7 @@ struct GameSession::Impl {
     // and then often ask once: building it for that was 6 ms a frame on the DSi.
     std::size_t spatial_brute_frame = ~std::size_t{0};
     int spatial_brute_queries = 0;
+    std::size_t spatial_grid_dropped_frame = ~std::size_t{0}; // the frame whose cleanup dropped it
     bool collect_spatial_brute(const Bounds &box, const Bounds *additional_box) {
         std::int32_t ranges[2][4] = {};
         bool used[2] = {false, false};
@@ -4822,13 +4823,16 @@ struct GameSession::Impl {
         spatial_query_candidates.clear();
         if (gmrt_project || instances.size() < 48)
             return false;
+        if (spatial_brute_frame != frame) {
+            spatial_brute_frame = frame;
+            spatial_brute_queries = 0;
+        }
         if (!spatial_grid_built) {
-            if (spatial_brute_frame != frame) {
-                spatial_brute_frame = frame;
-                spatial_brute_queries = 0;
-            }
-            // A few queries a frame are cheaper this way; more and the grid pays for itself.
-            if (spatial_brute_queries < 3) {
+            // A few queries a frame are cheaper this way; more and the grid pays for itself. Only
+            // in a frame whose grid went because instances went (bullets): otherwise the grid,
+            // once built, stays for the frames after (the snowball room's 200 instances asked
+            // three brute passes every frame, 8 ms, where the kept grid answers at once).
+            if (spatial_brute_queries < 3 && spatial_grid_dropped_frame == frame) {
                 ++spatial_brute_queries;
                 return collect_spatial_brute(box, additional_box);
             }
@@ -20910,6 +20914,7 @@ struct GameSession::Impl {
             if (instances.size() != instance_count_before_cleanup) {
                 object_instance_index_dirty = true;
                 spatial_grid_built = false;
+                spatial_grid_dropped_frame = frame + 1;
             }
             ++frame;
             engine["current_time"] = static_cast<double>(frame) * 1000.0 / value_number(engine["room_speed"]);

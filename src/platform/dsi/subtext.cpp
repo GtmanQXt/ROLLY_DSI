@@ -139,6 +139,7 @@ struct State {
     std::vector<Widest> widest, next_widest;
     unsigned frame = 0;
     std::vector<std::uint16_t> sums, counts; // shrinking a glyph
+    std::vector<std::size_t> reflow_index; // reflow's scratch
 
     bool read_at(std::uint32_t offset, void *dst, std::size_t bytes) noexcept {
         if (::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0)
@@ -428,6 +429,120 @@ void draw_faces(State &s, const Placement &p, const Writer &writer) {
     draw_sprites(s, s.face_draws, p, writer, &s.face_rects);
 }
 
+// Text written for a narrow speech bubble (the monsters' in battle: two or three words a line)
+// came out below as a tall column that ran past the box. Its words go again into lines as wide
+// as the lower screen. Every frame from the game's own letters, so the result is the same each
+// time and typing still draws only the new letters (but for a word moving to the next line).
+void reflow(State &s) {
+    const int avail = kWidth - 2 * kMargin;
+    std::vector<std::size_t> &idx = s.reflow_index;
+    for (const auto &writer : s.writers) {
+        // In battle the bubbles' letters come as menu text (their writer is drawn by its bytecode).
+        if (!g_battle.on)
+            continue;
+        const int fit = writer.line_height > kMaxLine ? kMaxLine * 256 / writer.line_height : 256;
+        const int limit = avail * 256 / fit - 4; // room units that fit the lower screen
+        idx.clear();
+        for (std::size_t k = 0; k < s.letters.size(); ++k)
+            if (s.letters[k].writer == writer.id)
+                idx.push_back(k);
+        if (idx.size() < 2)
+            continue;
+        // A letter's usual advance: the most common step to the next letter on its line.
+        const int min_line = std::max(2, writer.line_height / 2);
+        int adv = 0;
+        {
+            std::array<int, 64> votes{};
+            for (std::size_t n = 1; n < idx.size(); ++n) {
+                const auto &a = s.letters[idx[n - 1]], &b = s.letters[idx[n]];
+                const int d = b.x - a.x;
+                if (std::abs(b.y - a.y) < min_line && d > 0 && d < 64)
+                    ++votes[static_cast<std::size_t>(d)];
+            }
+            for (int d = 1; d < 64; ++d)
+                if (votes[static_cast<std::size_t>(d)] > votes[static_cast<std::size_t>(adv)])
+                    adv = d;
+            if (adv == 0)
+                adv = std::max(4, writer.line_height / 2);
+        }
+        // Where the text starts: a menu has no origin, so its first letter's line and leftmost letter.
+        int base_x = writer.origin_x, base_y = writer.origin_y;
+        if (writer.menu) {
+            base_x = std::numeric_limits<int>::max();
+            for (const auto k : idx)
+                base_x = std::min(base_x, s.letters[k].x);
+            base_y = s.letters[idx[0]].y;
+        }
+        // Only a narrow message of several lines (the bubbles break them by hand, every two or
+        // three words): the battle's own text box is already as wide as the screen, and a menu's
+        // options ("* Check", "* Talk") keep their lines.
+        int line_step = 0;
+        {
+            int lines = 1, widest = 0;
+            bool options = false;
+            for (std::size_t n = 0; n < idx.size(); ++n) {
+                const auto &l = s.letters[idx[n]];
+                const bool line_start = n == 0 || std::abs(l.y - s.letters[idx[n - 1]].y) >= min_line ||
+                                        l.x < s.letters[idx[n - 1]].x;
+                if (n > 0 && line_start) {
+                    ++lines;
+                    const int d = std::abs(l.y - s.letters[idx[n - 1]].y);
+                    if (d >= min_line && (line_step == 0 || d < line_step))
+                        line_step = d;
+                }
+                if (line_start && l.character == '*' && n + 1 < idx.size() &&
+                    (s.letters[idx[n + 1]].character == ' ' || s.letters[idx[n + 1]].x - l.x > adv + adv / 2))
+                    options = true;
+                widest = std::max(widest, l.x - base_x + adv);
+            }
+            if (lines < 2 || options || widest * 2 > limit)
+                continue;
+        }
+        if (writer.line_height > 0)
+            line_step = writer.line_height;
+        else if (line_step == 0)
+            line_step = adv * 2;
+        int cx = 0, line = 0;
+        std::size_t n = 0;
+        int line_y = s.letters[idx[0]].y; // the original line's first letter, for the shake offsets
+        while (n < idx.size()) {
+            auto &first = s.letters[idx[n]];
+            if (first.character == ' ') {
+                first.x = base_x + cx;
+                first.y = base_y + line * line_step;
+                ++n;
+                continue;
+            }
+            // One word: until a space, a new line or a gap of a space (menu text has no spaces).
+            std::size_t end = n + 1;
+            while (end < idx.size()) {
+                const auto &a = s.letters[idx[end - 1]], &b = s.letters[idx[end]];
+                if (b.character == ' ' || std::abs(b.y - a.y) >= min_line || b.x < a.x || 2 * (b.x - a.x) > 3 * adv)
+                    break;
+                ++end;
+            }
+            if (n > 0) {
+                const auto &prev = s.letters[idx[n - 1]];
+                if (std::abs(first.y - prev.y) >= min_line || first.x < prev.x)
+                    line_y = first.y;
+            }
+            const int x0 = first.x, y0 = line_y;
+            const int width = s.letters[idx[end - 1]].x - x0 + adv;
+            if (cx > 0 && cx + width > limit) {
+                ++line;
+                cx = 0;
+            }
+            for (std::size_t m = n; m < end; ++m) {
+                auto &l = s.letters[idx[m]];
+                l.x = base_x + cx + (l.x - x0);
+                l.y = base_y + line * line_step + std::clamp(l.y - y0, -line_step / 2, line_step / 2);
+            }
+            cx += width + adv;
+            n = end;
+        }
+    }
+}
+
 void lay_out(State &s) {
     s.placements.clear();
     s.icon_draws.clear();
@@ -525,6 +640,13 @@ void lay_out(State &s) {
         }
         if (span * fit > avail * 256)
             fit = avail * 256 / span;
+        if (!writer.menu) {
+            // Never past the frame: a long message shrinks to the rows that are left.
+            const int avail_height = std::max(16, kRows - kBorder - 4 - cursor);
+            const int height = std::max(1, bottom - top);
+            if (height * fit > avail_height * 256)
+                fit = std::max(64, avail_height * 256 / height);
+        }
         s.placements.push_back(Placement{writer.id, left, top, fit, base_x, cursor});
         cursor += ((bottom - top) * fit + 255) / 256 + 6;
     }
@@ -790,6 +912,10 @@ void dsi_subtext_present() noexcept {
     s->had_writer = std::any_of(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
     if (s->writers.empty())
         s->face_draws.clear();
+    try {
+        reflow(*s);
+    } catch (const std::bad_alloc &) {
+    }
     if (!s->force_redraw && s->letters == s->shown_letters && s->face_draws == s->shown_faces &&
         s->icons == s->shown_icons)
         return;

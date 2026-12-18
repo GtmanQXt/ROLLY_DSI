@@ -315,3 +315,18 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
 - Comprobado: capturas iguales al binario anterior en 16 combates (900/1500/2300 frames),
   nativo igual al bytecode, pantalla de abajo igual byte a byte (1671 capturas), 8/8 tests.
 - Pendiente: Asgore y Asriel siguen 2.5-3 veces por encima de 28 ms (cientos de balas).
+
+## v57: burbujas largas y sala de bolitas
+
+- Subtext (DSi): las burbujas de los monstruos en combate se reacomodan
+  (`reflow`) cuando el juego las parte a mano en columnas estrechas: las
+  palabras se vuelven a colocar en líneas del ancho real de la pantalla de
+  abajo. Los menús y las listas tipo "* Revisar" no se tocan.
+- Subtext: si el texto sigue sin caber en alto se reduce un poco
+  (límite vertical en `lay_out`), en lugar de salirse de la pantalla.
+- Arreglada una regresión de la v56 en room_tundra_snowpuzz: la búsqueda
+  por fuerza bruta de las 3 primeras consultas sólo se usa el frame justo
+  después de que cambie el número de instancias; después se reconstruye la
+  rejilla. Sala de bolitas andando: 29,4 → 25,0 ms de media en el simulador.
+- Combates sin cambios de comportamiento (cmpbin igual en 17 grupos,
+  hostcheck 8/8 y los 6 hashes).
