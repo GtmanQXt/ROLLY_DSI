@@ -218,12 +218,17 @@ struct ArrayValue {
     ArrayValue &operator=(const ArrayValue &other) {
         if (this != &other) {
             elements = other.elements;
+            elements.note_structure_change();
             row_lengths = other.row_lengths;
         }
         return *this;
     }
     class Elements {
       public:
+        // Changes whenever an element is added or removed or the dense storage moves, so pointers
+        // from find() stay good while it holds (and the array is the same, see serial()).
+        std::uint32_t structure() const noexcept { return structure_; }
+        void note_structure_change() noexcept { ++structure_; }
         Value *find(std::int32_t index) noexcept {
             if (index >= 0 && static_cast<std::size_t>(index) < dense_.size()) {
                 const auto position = static_cast<std::size_t>(index);
@@ -246,6 +251,7 @@ struct ArrayValue {
                 if (position >= dense_.size()) {
                     dense_.resize(position + 1);
                     present_.resize(position + 1);
+                    ++structure_;
                 }
                 if (present_[position] == 0) {
                     present_[position] = 1;
@@ -253,7 +259,10 @@ struct ArrayValue {
                 }
                 return dense_[position];
             }
-            return sparse_[index];
+            const auto [found, inserted] = sparse_.try_emplace(index);
+            if (inserted)
+                ++structure_;
+            return found->second;
         }
         Value &at(std::int32_t index) {
             if (auto *value = find(index))
@@ -272,6 +281,7 @@ struct ArrayValue {
         bool contains(std::int32_t index) const noexcept { return find(index) != nullptr; }
         std::size_t size() const noexcept { return dense_count_ + sparse_.size(); }
         void erase(std::int32_t index) {
+            ++structure_;
             if (index >= 0 && static_cast<std::size_t>(index) < dense_.size()) {
                 const auto position = static_cast<std::size_t>(index);
                 if (present_[position] != 0) {
@@ -285,6 +295,7 @@ struct ArrayValue {
         }
         void reserve_dense(std::size_t count) {
             const auto reserved = std::min(count, dense_index_limit_);
+            ++structure_;
             dense_.reserve(reserved);
             present_.reserve(reserved);
         }
@@ -306,6 +317,7 @@ struct ArrayValue {
         std::vector<std::uint8_t> present_;
         std::unordered_map<std::int32_t, Value> sparse_;
         std::size_t dense_count_ = 0;
+        std::uint32_t structure_ = 0;
 
         bool dense_candidate(std::int32_t index) const noexcept {
             return index >= 0 && static_cast<std::size_t>(index) < dense_index_limit_ &&
@@ -314,9 +326,18 @@ struct ArrayValue {
     } elements;
     std::unordered_map<std::int32_t, std::int32_t> row_lengths;
 
+    // Different for every array made (copies too), so a cached pointer to one is not taken
+    // for a later array at the same address.
+    std::uint32_t serial() const noexcept { return serial_; }
+
   private:
     friend class ArrayPtr;
     std::size_t references_ = 0;
+    static std::uint32_t next_serial() noexcept {
+        static std::uint32_t counter = 0;
+        return ++counter;
+    }
+    std::uint32_t serial_ = next_serial();
 };
 inline ArrayPtr::ArrayPtr(ArrayValue *value) noexcept : value_(value) {
     if (value_)

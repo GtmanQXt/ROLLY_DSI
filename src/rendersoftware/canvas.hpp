@@ -16,6 +16,7 @@ class Canvas {
     using PixelShader = std::uint32_t (*)(void *context, int x, int y, std::uint32_t rgba) noexcept;
     Canvas(int width, int height, bool main_screen = false);
     double render_scale() const noexcept { return render_scale_; }
+    double coordinate_scale() const noexcept { return coordinate_scale_; }
     int logical_width() const noexcept { return logical_width_; }
     int logical_height() const noexcept { return logical_height_; }
     void gpu_target(bool enabled);

@@ -211,3 +211,22 @@ Misma sala (room_tundra7), simulador: 27.1 ms (v51) → 22.5 ms. 360 frames de p
   que disparar ni código propio que las lea.
 - Tile: campos usados al dibujar juntos al principio del struct; con tiles_generation sin
   cambios no se vuelven a comparar x, y, escala.
+
+## v53: nieve de Snowdin (room_tundra_snowpuzz)
+
+La sala del cuadro lleno de bolitas de nieve, simulador (frames 50-100): 270 ms → 25.0 ms.
+Nativo y bytecode (REGML_NO_NATIVE=1) dan las mismas capturas en 700 frames de caminata
+aleatoria (con encuentro), y las mismas que v52.
+
+- obj_snowfloor Draw (25 bolitas por parche, 16 parches) corre en nativo
+  (native_snowfloor_draw), con la misma lógica de GML: colisión con obj_mainchara,
+  empuje, random() en el mismo orden, flag[64]. Todo se comprueba antes de cambiar nada;
+  cualquier cosa rara vuelve al bytecode.
+- Los punteros a los elementos de los arreglos se guardan por instancia mientras el arreglo
+  sea el mismo (ArrayValue::serial) y no cambien sus elementos (Elements::structure).
+  Las variables (snowx..., moving, flag) también, con el serial de VariableStore.
+- Círculos en enteros: octágono de 3 quads con un solo multiplicado; las 25 bolitas de un
+  parche se mandan juntas a la GPU (dsi_gpu_circles_v16, código ARM).
+- Motor: los eventos de step y de dibujo (pre/begin/end/post/GUI) y de teclado solo se
+  llaman si el objeto los tiene; teclado salta grupos de teclas sin pulsar
+  (active_key_words); tiles comparan profundidad en enteros.

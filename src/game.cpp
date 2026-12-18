@@ -506,6 +506,7 @@ struct Tile {
     // floating point (soft-float on the DSi). Recomputed when x, y, size or scale change.
     mutable int cull_x0 = 0, cull_y0 = 0, cull_x1 = 0, cull_y1 = 0;
     int id = -1, layer_id = -1;
+    int depth = 0;
     int source_x = 0, source_y = 0, width = 0, height = 0;
     unsigned color = 0xffffffff;
     std::uint32_t transform = 0;
@@ -519,7 +520,6 @@ struct Tile {
     // Cold fields.
     int element_id = -1;
     int cell_x = -1, cell_y = -1;
-    int depth = 0;
     double x = 0, y = 0;
     double sx = 1, sy = 1;
     std::uint32_t tile_data = 0;
@@ -2407,6 +2407,9 @@ struct GameSession::Impl {
     }
     // 8-aligned: the keyboard-event pass reads them a word at a time.
     alignas(8) KeyboardState held{}, pressed{}, previous_held{}, released{}, physical_held{}, cleared_until_release{};
+    // Bit w: held or pressed may have a key among keys 8w..8w+7 (worked out each frame, and set
+    // again by keyboard_key_press), so keyboard events skip idle groups without reading them.
+    std::uint32_t active_key_words = 0xffffffffu;
     GamepadState gamepad{};
     double gamepad_axis_deadzone = 0.2;
     std::array<bool, 16> gamepad_previous{}, gamepad_released{};
@@ -5174,6 +5177,17 @@ struct GameSession::Impl {
         }
         return remember({});
     }
+    // Whether event(i, 3, subtype) would run anything: most instances have no step event of a
+    // kind, and the call (pointer copies, checks) cost more than the test.
+    bool has_step_event(const Instance &i, int subtype) const noexcept {
+        return i.object >= 0 && static_cast<std::size_t>(i.object) < objects.size() &&
+               objects[static_cast<std::size_t>(i.object)].step_owners[static_cast<std::size_t>(subtype)] >= 0;
+    }
+    // Whether event(i, type, subtype) would find code to run (the same lookup it makes).
+    bool has_event(const Instance &i, int type, int subtype) const {
+        return i.object >= 0 && static_cast<std::size_t>(i.object) < objects.size() &&
+               find_event_owner(objects[static_cast<std::size_t>(i.object)], {type, subtype}) >= 0;
+    }
     void event(InstancePtr inst, int type, int subtype, int object = -1, InstancePtr other = {}) {
         const bool profile_draw_event = profile_tick_timing && type == 8;
         const auto draw_event_start =
@@ -5662,6 +5676,17 @@ struct GameSession::Impl {
         native_cogsmall_code = detect_native_script("gml_Object_obj_cogsmall_Draw_0", 0x326753d943628891ULL, "cogsmall");
         native_minihelix_code =
             detect_native_script("gml_Object_blt_minihelix_Step_0", 0x0f7eb929697fbf9bULL, "minihelix");
+        native_snowfloor_code =
+            detect_native_script("gml_Object_obj_snowfloor_Draw_0", 0x056da04143d20f2dULL, "snowfloor");
+        if (native_snowfloor_code >= 0) {
+            const auto &names = objects;
+            native_snowfloor_player = -1;
+            for (std::size_t k = 0; k < names.size(); ++k)
+                if (names[k].name == "obj_mainchara")
+                    native_snowfloor_player = static_cast<int>(k);
+            if (native_snowfloor_player != 1576)
+                native_snowfloor_code = -1;
+        }
         native_ossafe_fill_ok =
             detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill") >= 0;
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
@@ -5669,6 +5694,313 @@ struct GameSession::Impl {
     }
     bool native_ossafe_fill_ok = false;
     int native_minihelix_code = -1;
+    int native_snowfloor_code = -1, native_snowfloor_player = -1;
+    // obj_snowfloor's Draw (Snowdin's snow patches: 25 dots each, a whole floor of them):
+    //   draw_set_color(c_white); yy = 0; xx = 0
+    //   while (yy < 5) {
+    //     if (dodraw[xx,yy] == 1) draw_circle(snowx[xx,yy], snowy[xx,yy], 2.8, false)
+    //     if (collision_circle(snowx[xx,yy], snowy[xx,yy], 2, obj_mainchara, false, true) != noone)
+    //       moveme[xx,yy] = floor(random(4)) + 2
+    //     if (moveme[xx,yy] > 1) {
+    //       if (obj_mainchara.moving == 1) {
+    //         if (room == 57 && global.flag[64] == 0) global.flag[64] = -1
+    //         if (obj_mainchara.bbox_left > snowx[xx,yy]) snowx[xx,yy] -= moveme[xx,yy]   (and right, top, bottom)
+    //         snowx[xx,yy] += (random(moveme[xx,yy]) - moveme[xx,yy] / 2) / 2   (then snowy the same)
+    //       }
+    //       moveme[xx,yy] -= 1
+    //     }
+    //     if (xx == 4) { xx = -1; yy += 1 } xx += 1
+    //   }
+    // The bytecode took about 15 ms a patch on the DSi (16 patches: a quarter of a second a frame).
+    // Everything is checked before anything changes; anything unusual runs the bytecode.
+    struct SnowCells {
+        const Instance *instance = nullptr;
+        std::int32_t id = 0;
+        std::array<const ArrayValue *, 4> arrays{};
+        std::array<std::uint32_t, 4> serial{}, structure{};
+        std::array<std::array<Value *, 25>, 4> cells{};
+        // The instance's snowx, snowy, dodraw, moveme, xx and yy entries while its variable
+        // store keeps its serial (no entry removed since); null for one not there yet.
+        const VariableStore *store = nullptr;
+        std::uint32_t store_serial = 0;
+        std::array<Value *, 6> variables{};
+    };
+    std::vector<SnowCells> snow_cells;
+    std::size_t snow_engine_frame = ~std::size_t{0}, snow_engine_size = 0;
+    bool snow_engine_clear = false;
+    std::size_t snow_cells_next = 0;
+    // obj_mainchara's "moving" and global "flag" entries, kept the same way.
+    const Instance *snow_player = nullptr;
+    std::int32_t snow_player_id = 0;
+    const VariableStore *snow_player_store = nullptr, *snow_flag_store = nullptr;
+    std::uint32_t snow_player_serial = 0, snow_flag_serial = 0;
+    Value *snow_moving = nullptr, *snow_flag = nullptr;
+    [[gnu::noinline]] bool native_snowfloor_draw(const InstancePtr &self) {
+        auto &vars = self->vars;
+        SnowCells *slot = nullptr;
+        for (auto &entry : snow_cells)
+            if (entry.instance == self.get() && entry.id == self->id) {
+                slot = &entry;
+                break;
+            }
+        if (!slot) {
+            if (snow_cells.size() < 64) {
+                snow_cells.emplace_back();
+                slot = &snow_cells.back();
+            } else {
+                slot = &snow_cells[snow_cells_next++ % snow_cells.size()];
+                *slot = SnowCells{};
+            }
+            slot->instance = self.get();
+            slot->id = self->id;
+        }
+        if (slot->store != &vars || slot->store_serial != vars.serial()) {
+            static constexpr std::array<std::string_view, 6> names{"snowx", "snowy", "dodraw", "moveme", "xx", "yy"};
+            for (std::size_t k = 0; k < names.size(); ++k) {
+                const auto found = vars.find(names[k]);
+                slot->variables[k] = found == vars.end() ? nullptr : &found->second;
+            }
+            slot->store = &vars;
+            slot->store_serial = vars.serial();
+        }
+        const auto array_of = [&](std::size_t k) -> ArrayPtr * {
+            Value *value = slot->variables[k];
+            if (!value)
+                return nullptr;
+            auto *array = std::get_if<ArrayPtr>(value);
+            return array && *array ? array : nullptr;
+        };
+        ArrayPtr *snowx = array_of(0), *snowy = array_of(1), *dodraw = array_of(2), *moveme = array_of(3);
+        if (!snowx || !snowy || !dodraw || !moveme)
+            return false;
+        // None of the names may be an engine variable: looked up once a frame (while the engine
+        // table keeps its size), not for each of the patches.
+        if (snow_engine_frame != frame || snow_engine_size != engine.size()) {
+            snow_engine_frame = frame;
+            snow_engine_size = engine.size();
+            snow_engine_clear = !(engine.contains("xx") || engine.contains("yy") || engine.contains("snowx") ||
+                                  engine.contains("snowy") || engine.contains("dodraw") ||
+                                  engine.contains("moveme") || engine.contains("moving") ||
+                                  engine.contains("flag"));
+        }
+        if (!snow_engine_clear)
+            return false;
+        const auto plain = [](const Value *value) {
+            return value && (value->index() == 0 || value->index() == 1 || value->index() == 2);
+        };
+        // Every element read must be there (rows long enough) and be a number. The element
+        // pointers are kept per instance while the four arrays and their elements stay the same.
+        {
+            int which = 0;
+            for (ArrayPtr *array : {snowx, snowy, dodraw, moveme}) {
+                if (array->use_count() > 1 && which != 2)
+                    *array = ArrayPtr(new ArrayValue(**array));
+                ++which;
+            }
+        }
+        const std::array<ArrayValue *, 4> arrays{&**snowx, &**snowy, &**dodraw, &**moveme};
+        bool cached = true;
+        for (std::size_t k = 0; k < 4; ++k)
+            if (slot->arrays[k] != arrays[k] || slot->serial[k] != arrays[k]->serial() ||
+                slot->structure[k] != arrays[k]->elements.structure())
+                cached = false;
+        if (!cached) {
+            slot->arrays = {};
+            for (std::size_t which = 0; which < 4; ++which) {
+                ArrayValue &array = *arrays[which];
+                for (int xx = 0; xx < 5; ++xx) {
+                    const auto length = array.row_lengths.find(xx);
+                    if (length == array.row_lengths.end() || length->second < 5)
+                        return false;
+                    for (int yy = 0; yy < 5; ++yy) {
+                        Value *cell = array.elements.find(xx * 32000 + yy);
+                        if (!cell)
+                            return false;
+                        slot->cells[which][static_cast<std::size_t>(yy * 5 + xx)] = cell;
+                    }
+                }
+            }
+            for (std::size_t which = 0; which < 4; ++which) {
+                slot->arrays[which] = arrays[which];
+                slot->serial[which] = arrays[which]->serial();
+                slot->structure[which] = arrays[which]->elements.structure();
+            }
+        }
+        const auto &cells = slot->cells;
+        for (const auto &column : cells)
+            for (const Value *cell : column)
+                if (!plain(cell))
+                    return false;
+        // cmp of two numbers, as the bytecode does it.
+        const std::uint64_t epsilon_bits = std::bit_cast<std::uint64_t>(comparison_epsilon);
+        const bool exact = (epsilon_bits >> 63) != 0 || epsilon_bits < 0x3ff0000000000000ULL;
+        const auto compare = [&](const Value &left, const Value &right, int kind) {
+            if (left.index() != 1 && right.index() != 1 && exact) {
+                const std::int32_t a = left.index() == 0 ? *std::get_if<std::int32_t>(&left)
+                                                         : (*std::get_if<bool>(&left) ? 1 : 0);
+                const std::int32_t b = right.index() == 0 ? *std::get_if<std::int32_t>(&right)
+                                                          : (*std::get_if<bool>(&right) ? 1 : 0);
+                return kind == 1 ? a < b : kind == 3 ? a == b : a > b;
+            }
+            return compare_numbers(value_number(left), value_number(right), kind, comparison_epsilon);
+        };
+        // The player: what collision_circle, obj_mainchara.moving and its bbox_* read. The event
+        // moves nobody, so they hold for the whole loop.
+        struct Box {
+            const Instance *instance;
+            Bounds bounds;
+        };
+        std::array<Box, 4> boxes{};
+        std::size_t box_count = 0;
+        for (const auto &i : targets(native_snowfloor_player, self, {})) {
+            if (i == self || i->id == -4)
+                continue;
+            const auto b = bounds(*i);
+            if (!b.valid)
+                continue;
+            if (box_count == boxes.size())
+                return false;
+            boxes[box_count++] = {i.get(), b};
+        }
+        // > 0 and not NaN, from the bits.
+        const auto positive = [](double v) {
+            const auto bits = std::bit_cast<std::uint64_t>(v);
+            return bits != 0 && bits < 0x7ff0000000000001ULL;
+        };
+        // For positive doubles the bit patterns order like the numbers.
+        const auto less_bits = [](double a, double b) {
+            return std::bit_cast<std::uint64_t>(a) < std::bit_cast<std::uint64_t>(b);
+        };
+        std::array<std::array<double, 4>, 4> far_box{};
+        std::array<bool, 4> far{};
+        for (std::size_t k = 0; k < box_count; ++k) {
+            const auto &b = boxes[k].bounds;
+            far_box[k] = {b.left - 3, b.right + 3, b.top - 3, b.bottom + 3};
+            far[k] = far_box[k][0] > 0 && far_box[k][2] > 0 && std::isfinite(far_box[k][1]) &&
+                     std::isfinite(far_box[k][3]);
+        }
+        Instance *player = first_target_for_variable(native_snowfloor_player, self, {});
+        if (!player)
+            return false;
+        if (snow_player != player || snow_player_id != player->id || snow_player_store != &player->vars ||
+            snow_player_serial != player->vars.serial() || !snow_moving) {
+            const auto found = player->vars.find("moving");
+            snow_moving = found == player->vars.end() ? nullptr : &found->second;
+            snow_player = player;
+            snow_player_id = player->id;
+            snow_player_store = &player->vars;
+            snow_player_serial = player->vars.serial();
+        }
+        if (!plain(snow_moving))
+            return false;
+        const bool moving = compare(*snow_moving, Value{std::int32_t{1}}, 3);
+        // The same box when the player was among the targets (bounds reads the same variables).
+        std::optional<Bounds> known_bounds;
+        for (std::size_t k = 0; k < box_count; ++k)
+            if (boxes[k].instance == player)
+                known_bounds = boxes[k].bounds;
+        const auto player_bounds = known_bounds ? *known_bounds : bounds(*player);
+        const Value bbox_left{std::floor(player_bounds.left)}, bbox_right{std::ceil(player_bounds.right) - 1},
+            bbox_top{std::floor(player_bounds.top)}, bbox_bottom{std::ceil(player_bounds.bottom) - 1};
+        // room == 57 && global.flag[64] == 0
+        ArrayPtr *flag = nullptr;
+        bool flag_open = false;
+        if (current_room == 57) {
+            if (snow_flag_store != &globals || snow_flag_serial != globals.serial() || !snow_flag) {
+                const auto found = globals.find("flag");
+                snow_flag = found == globals.end() ? nullptr : &found->second;
+                snow_flag_store = &globals;
+                snow_flag_serial = globals.serial();
+            }
+            flag = snow_flag ? std::get_if<ArrayPtr>(snow_flag) : nullptr;
+            if (!flag || !*flag)
+                return false;
+            const auto length = (*flag)->row_lengths.find(0);
+            const Value *element = (*flag)->elements.find(64);
+            if (length == (*flag)->row_lengths.end() || length->second <= 64 || !plain(element))
+                return false;
+            flag_open = compare(*element, Value{std::int32_t{0}}, 3);
+        }
+        Canvas &target = builtin_prologue();
+        draw_color = 16777215;
+        target.color(draw_color);
+        const Value one{std::int32_t{1}};
+        // Positions drawn this call, drawn together after the loop (the loop moves nobody else and
+        // draws nothing else, so the picture and its order are the same).
+        std::array<double, 25> draw_x{}, draw_y{};
+        std::size_t draw_count = 0;
+        for (int yy = 0; yy < 5; ++yy)
+            for (int xx = 0; xx < 5; ++xx) {
+                const auto cell = static_cast<std::size_t>(yy * 5 + xx);
+                Value &sx = *cells[0][cell];
+                Value &sy = *cells[1][cell];
+                Value &mm = *cells[3][cell];
+                const double x = sx.index() == 1 ? *std::get_if<double>(&sx) : value_number(sx);
+                const double y = sy.index() == 1 ? *std::get_if<double>(&sy) : value_number(sy);
+                {
+                    const Value &draw = *cells[2][cell];
+                    if (draw.index() == 0 && exact ? *std::get_if<std::int32_t>(&draw) == 1
+                                                   : compare(draw, one, 3)) {
+                        draw_x[draw_count] = x;
+                        draw_y[draw_count++] = y;
+                    }
+                }
+                {
+                    for (std::size_t k = 0; k < box_count; ++k) {
+                        // Far from the box (more than the radius 2 on a side): no hit, decided
+                        // with integer compares of the doubles (all positive).
+                        if (far[k] && positive(x) && positive(y) &&
+                            (less_bits(x, far_box[k][0]) || less_bits(far_box[k][1], x) ||
+                             less_bits(y, far_box[k][2]) || less_bits(far_box[k][3], y)))
+                            continue;
+                        const auto &b = boxes[k].bounds;
+                        const double cx = std::clamp(x, b.left, b.right), cy = std::clamp(y, b.top, b.bottom);
+                        if ((cx - x) * (cx - x) + (cy - y) * (cy - y) <= 2.0 * 2.0) {
+                            mm = std::floor(canonical_double(random) * 4.0) + 2.0;
+                            break;
+                        }
+                    }
+                }
+                // moveme settles at 1 (or starts at 0): not above 1, without the soft-float compare.
+                if (mm.index() == 1 && (std::bit_cast<std::uint64_t>(*std::get_if<double>(&mm)) == 0 ||
+                                        std::bit_cast<std::uint64_t>(*std::get_if<double>(&mm)) ==
+                                            0x3ff0000000000000ULL))
+                    continue;
+                if (!compare(mm, one, 6))
+                    continue;
+                if (moving) {
+                    if (flag_open) {
+                        if (flag->use_count() > 1)
+                            *flag = ArrayPtr(new ArrayValue(**flag));
+                        (*flag)->elements[64] = std::int32_t{-1};
+                        flag_open = false;
+                    }
+                    const double step = value_number(mm);
+                    if (compare(bbox_left, sx, 6))
+                        sx = value_number(sx) - step;
+                    if (compare(bbox_right, sx, 1))
+                        sx = value_number(sx) + step;
+                    if (compare(bbox_top, sy, 6))
+                        sy = value_number(sy) - step;
+                    if (compare(bbox_bottom, sy, 1))
+                        sy = value_number(sy) + step;
+                    sx = value_number(sx) + (canonical_double(random) * step - step / 2.0) / 2.0;
+                    sy = value_number(sy) + (canonical_double(random) * step - step / 2.0) / 2.0;
+                }
+                mm = value_number(mm) - 1.0;
+            }
+#if REGML_DSI
+        if (!assets.draw_circles_dsi_fast(target, draw_x.data(), draw_y.data(), draw_count, 2.8))
+#endif
+            for (std::size_t k = 0; k < draw_count; ++k)
+                assets.draw_circle(target, draw_x[k], draw_y[k], 2.8, false);
+        for (std::size_t k = 4; k < 6; ++k) {
+            if (!slot->variables[k])
+                slot->variables[k] = &vars[k == 4 ? "xx" : "yy"];
+            *slot->variables[k] = k == 4 ? 0.0 : 5.0;
+        }
+        return true;
+    }
     // Toriel's fire (blt_minihelix), dozens at a time, each step:
     //   hspeed = sin(h / 5) * 8; if (r == 0) hspeed = -sin(h / 5) * 8; h += 1
     // The bytecode took about 0.3 ms a bullet on the DSi (a third of the frame in that attack).
@@ -6232,6 +6564,8 @@ struct GameSession::Impl {
             return native_foreground_waterfall_draw(self);
         if (code == native_minihelix_code)
             return native_minihelix_step(self);
+        if (code == native_snowfloor_code)
+            return native_snowfloor_draw(self);
         if (code == native_antiwaver_code)
             return native_antiwaver_draw(self);
         return false;
@@ -17367,6 +17701,7 @@ struct GameSession::Impl {
                 if (key >= 0 && key < 256) {
                     const auto k = static_cast<std::size_t>(key);
                     held[k] = name == "keyboard_key_press";
+                    active_key_words |= 1u << (k / 8);
                 }
                 return std::monostate{};
             }
@@ -18156,6 +18491,13 @@ struct GameSession::Impl {
                 }
             }
             previous_held = held;
+            active_key_words = 0;
+            for (std::size_t word = 0; word < 32; ++word) {
+                using KeyWord = std::uint64_t __attribute__((may_alias, aligned(8)));
+                if ((*reinterpret_cast<const KeyWord *>(held.data() + word * 8) |
+                     *reinterpret_cast<const KeyWord *>(pressed.data() + word * 8)) != 0)
+                    active_key_words |= 1u << word;
+            }
             std::int32_t active_key = 0;
             for (std::size_t k = 2; k < 256; ++k) {
                 if (pressed[k]) {
@@ -18194,7 +18536,8 @@ struct GameSession::Impl {
                 if (!i->alive || i->deactivated)
                     continue;
                 auto &cv = i->ensure_cached_vars();
-                event(i, 3, 1);
+                if (has_step_event(*i, 1))
+                    event(i, 3, 1);
                 if (i->alive) {
                     *cv.xprevious = *cv.x;
                     *cv.yprevious = *cv.y;
@@ -18225,7 +18568,8 @@ struct GameSession::Impl {
             for (auto &i : snapshot) {
                 if (!i->alive || i->deactivated)
                     continue;
-                event(i, 3, 0);
+                if (has_step_event(*i, 0))
+                    event(i, 3, 0);
             }
             for (auto &i : snapshot)
                 if (i->alive && !i->deactivated) {
@@ -18344,6 +18688,8 @@ struct GameSession::Impl {
                         for (std::size_t base = 0; base < 256; base += 8) {
                             // Skip eight idle keys at once; events can change held/pressed,
                             // so each key is still read right before it is used.
+                            if (!(active_key_words >> (base / 8) & 1u))
+                                continue;
                             // Word loads (the arrays are alignas(8)); memcpy here was a library
                             // call per word, 64 per keyboard object a frame.
                             using KeyWord = std::uint64_t __attribute__((may_alias, aligned(8)));
@@ -18353,9 +18699,9 @@ struct GameSession::Impl {
                             if ((held_word | pressed_word) == 0)
                                 continue;
                             for (std::size_t k = base; k < base + 8; ++k) {
-                                if (held[k])
+                                if (held[k] && has_event(*i, 5, static_cast<int>(k)))
                                     event(i, 5, static_cast<int>(k));
-                                if (pressed[k])
+                                if (pressed[k] && has_event(*i, 9, static_cast<int>(k)))
                                     event(i, 9, static_cast<int>(k));
                             }
                         }
@@ -18651,7 +18997,8 @@ struct GameSession::Impl {
             for (const auto &i : snapshot) {
                 if (!i->alive || i->deactivated)
                     continue;
-                event(i, 3, 2);
+                if (has_step_event(*i, 2))
+                    event(i, 3, 2);
             }
             allocation_stage = "particle updates";
             if (!particle_emitters.empty()) {
@@ -18809,7 +19156,7 @@ struct GameSession::Impl {
                     i->alive && !i->deactivated && number(*i->ensure_cached_vars().visible) != 0;
             allocation_stage = "pre-draw events";
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_pre))
                     event(i, event_draw, event_draw_pre);
             if (app_surface_id != 0 && surfaces.contains(app_surface_id)) {
                 surface_target = app_surface_id;
@@ -18818,7 +19165,7 @@ struct GameSession::Impl {
             }
             allocation_stage = "draw begin events";
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_begin))
                     event(i, event_draw, event_draw_begin);
             for (auto &layer : room.layers) {
                 layer.x += layer.hspeed;
@@ -19250,11 +19597,19 @@ struct GameSession::Impl {
             auto draw_world_before = [&](double depth) {
                 const auto visual_start =
                     profile_tick_timing ? ProfileClock::now() : ProfileClock::time_point{};
-                while ((tile < room.tiles.size() && room.tiles[tile].depth >= depth) ||
+                // tile.depth >= depth for the integer tile depths, worked out once: no
+                // int-to-double conversion and soft-float compare per tile.
+                const bool all_tiles = depth <= static_cast<double>(std::numeric_limits<int>::min());
+                const bool no_tiles = !(depth <= static_cast<double>(std::numeric_limits<int>::max()));
+                const int min_tile_depth = all_tiles || no_tiles ? 0 : static_cast<int>(std::ceil(depth));
+                const auto tile_reached = [&](const Tile &t) {
+                    return all_tiles || (!no_tiles && t.depth >= min_tile_depth);
+                };
+                while ((tile < room.tiles.size() && tile_reached(room.tiles[tile])) ||
                        (layer_visual < layer_visuals.size() && layer_visuals[layer_visual].depth >= depth) ||
                        (particle_visual < particle_visuals.size() &&
                         particle_visuals[particle_visual].depth >= depth)) {
-                    if (tile < room.tiles.size() && room.tiles[tile].depth >= depth &&
+                    if (tile < room.tiles.size() && tile_reached(room.tiles[tile]) &&
                         (layer_visual >= layer_visuals.size() ||
                          room.tiles[tile].depth >= layer_visuals[layer_visual].depth) &&
                         (particle_visual >= particle_visuals.size() ||
@@ -19471,7 +19826,7 @@ struct GameSession::Impl {
             }
             allocation_stage = "draw end events";
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_end))
                     event(i, event_draw, event_draw_end);
             if (app_surface_id != 0) {
                 surface_target = 0;
@@ -19483,21 +19838,21 @@ struct GameSession::Impl {
             assets.view(0, 0, 1, 1, 0, 0);
             allocation_stage = "post-draw events";
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_post))
                     event(i, event_draw, event_draw_post);
             allocation_stage = "GUI draw begin events";
             gui_draw_active = true;
             update_gui_transform();
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_begin))
                     event(i, event_draw, event_draw_gui_begin);
             allocation_stage = "GUI draw events";
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui))
                     event(i, event_draw, event_draw_gui);
             allocation_stage = "GUI draw end events";
             for (const auto &i : snapshot) {
-                if (i->alive && !i->deactivated && i->frame_visible)
+                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_end))
                     event(i, event_draw, event_draw_gui_end);
             }
             gui_draw_active = false;

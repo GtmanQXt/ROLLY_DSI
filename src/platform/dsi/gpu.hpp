@@ -12,6 +12,10 @@ void dsi_gpu_flush();
 void dsi_gpu_presented();
 
 void dsi_gpu_circle(double x, double y, double radius, bool outline, std::uint32_t rgba);
+// A circle in vertex units (32 per viewport pixel), from integer math only.
+void dsi_gpu_circle_v16(std::int32_t cx, std::int32_t cy, std::int32_t r, bool outline, std::uint32_t rgba);
+void dsi_gpu_circles_v16(const std::int32_t *cx, const std::int32_t *cy, std::size_t count, std::int32_t r,
+                         std::uint32_t rgba);
 void dsi_gpu_box(double x, double y, double width, double height, std::uint32_t rgba);
 void dsi_gpu_box_batch_begin();
 void dsi_gpu_box_batch_end();

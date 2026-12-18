@@ -1019,31 +1019,34 @@ void dsi_gpu_triangle(double x1, double y1, double x2, double y2, double x3, dou
     ++s_flush_draw_calls;
 }
 
-void dsi_gpu_circle(double x, double y, double radius, bool outline, std::uint32_t rgba) {
-    if (radius <= 0.0) {
-        return;
-    }
+namespace {
+constexpr int kCircleSegments = 16;
+// Q14 unit circle; sin(a) = cos(a - 90 degrees).
+constexpr std::int16_t kCircleCosQ[kCircleSegments] = {
+    16384, 15137, 11585, 6270, 0, -6270, -11585, -15137,
+    -16384, -15137, -11585, -6270, 0, 6270, 11585, 15137,
+};
+constexpr float kCos16[kCircleSegments] = {
+    1.0000000f,  0.9238795f,  0.7071068f,  0.3826834f,
+    0.0000000f, -0.3826834f, -0.7071068f, -0.9238795f,
+   -1.0000000f, -0.9238795f, -0.7071068f, -0.3826834f,
+    0.0000000f,  0.3826834f,  0.7071068f,  0.9238795f,
+};
+constexpr float kSin16[kCircleSegments] = {
+    0.0000000f,  0.3826834f,  0.7071068f,  0.9238795f,
+    1.0000000f,  0.9238795f,  0.7071068f,  0.3826834f,
+    0.0000000f, -0.3826834f, -0.7071068f, -0.9238795f,
+   -1.0000000f, -0.9238795f, -0.7071068f, -0.3826834f,
+};
+// Untextured polygon state for a circle; false when it would not show.
+bool begin_circle_state(std::uint32_t rgba, v16 &z) {
     ensure_hw_initialized();
     const Color4 c = unpack_argb(rgba);
     bool visible = false;
     const std::uint32_t fmt = make_poly_fmt(c.a, visible);
     if (!visible) {
-        return;
+        return false;
     }
-
-    constexpr int kSegments = 16;
-    static constexpr float kCos16[kSegments] = {
-        1.0000000f,  0.9238795f,  0.7071068f,  0.3826834f,
-        0.0000000f, -0.3826834f, -0.7071068f, -0.9238795f,
-       -1.0000000f, -0.9238795f, -0.7071068f, -0.3826834f,
-        0.0000000f,  0.3826834f,  0.7071068f,  0.9238795f,
-    };
-    static constexpr float kSin16[kSegments] = {
-        0.0000000f,  0.3826834f,  0.7071068f,  0.9238795f,
-        1.0000000f,  0.9238795f,  0.7071068f,  0.3826834f,
-        0.0000000f, -0.3826834f, -0.7071068f, -0.9238795f,
-       -1.0000000f, -0.9238795f, -0.7071068f, -0.3826834f,
-    };
     if (s_bound_gl_id != 0) {
         s_bound_gl_id = 0;
         glBindTexture(0, 0);
@@ -1058,39 +1061,193 @@ void dsi_gpu_circle(double x, double y, double radius, bool outline, std::uint32
         s_bound_color = color_key;
         glColor3b(c.r, c.g, c.b);
     }
-    const v16 z = next_depth();
-    const float fx = static_cast<float>(x);
-    const float fy = static_cast<float>(y);
-    const float fr = static_cast<float>(radius);
+    z = next_depth();
+    return true;
+}
+} // namespace
 
-    if (!outline) {
-        const v16 cx = to_v16(fx);
-        const v16 cy = to_v16(fy);
+// Integer vertices (v16 units, 32 per viewport pixel): the float version spent most of its time
+// in soft-float adds and multiplies (Snowdin's snow patches draw 400 small circles a frame).
+__attribute__((target("arm"))) void dsi_gpu_circle_v16(std::int32_t cx, std::int32_t cy, std::int32_t r, bool outline, std::uint32_t rgba) {
+    if (r <= 0 || r > 32767 || cx < -65536 || cx > 65536 || cy < -65536 || cy > 65536) {
+        return;
+    }
+    v16 z = 0;
+    if (!begin_circle_state(rgba, z)) {
+        return;
+    }
+    const auto clamp16 = [](std::int32_t v) -> v16 {
+        return static_cast<v16>(std::clamp<std::int32_t>(v, -32768, 32767));
+    };
+    const auto point = [&](std::int32_t radius, int i, v16 &px, v16 &py) {
+        const std::int32_t c = kCircleCosQ[i], s = kCircleCosQ[(i + 12) & 15];
+        px = clamp16(cx + ((radius * c + (c >= 0 ? 8192 : -8192)) / 16384));
+        py = clamp16(cy + ((radius * s + (s >= 0 ? 8192 : -8192)) / 16384));
+    };
+    // Under 6 pixels of radius on the 256x192 screen (the canvas is scaled down to it), eight
+    // points round it as well as sixteen.
+    const int step = static_cast<std::int64_t>(r) * 256 < 6 * static_cast<std::int64_t>(kV16PerPixel) * s_viewport_w
+                         ? 2
+                         : 1;
+    if (!outline && step == 2 && cx - r >= -32768 && cx + r <= 32767 && cy - r >= -32768 && cy + r <= 32767) {
+        // The same octagon as below, with its eight points from one multiply: the table's
+        // 45-degree entries are +-11585 and the others 0 or +-16384, rounded the same way.
+        const std::int32_t b = (r * 11585 + 8192) / 16384;
+        const v16 x0 = static_cast<v16>(cx - r), x1 = static_cast<v16>(cx - b), x2 = static_cast<v16>(cx),
+                  x3 = static_cast<v16>(cx + b), x4 = static_cast<v16>(cx + r);
+        const v16 y0 = static_cast<v16>(cy - r), y1 = static_cast<v16>(cy - b), y2 = static_cast<v16>(cy),
+                  y3 = static_cast<v16>(cy + b), y4 = static_cast<v16>(cy + r);
+        // Points 0..7 at 0, 45, ..., 315 degrees: (x4,y2) (x3,y3) (x2,y4) (x1,y3) (x0,y2) (x1,y1) (x2,y0) (x3,y1).
+        glBegin(GL_QUAD);
+        glVertex3v16(x4, y2, z);
+        glVertex3v16(x3, y3, z);
+        glVertex3v16(x2, y4, z);
+        glVertex3v16(x1, y3, z);
+        glVertex3v16(x4, y2, z);
+        glVertex3v16(x1, y3, z);
+        glVertex3v16(x0, y2, z);
+        glVertex3v16(x3, y1, z);
+        glVertex3v16(x0, y2, z);
+        glVertex3v16(x1, y1, z);
+        glVertex3v16(x2, y0, z);
+        glVertex3v16(x3, y1, z);
+        glEnd();
+    } else if (!outline && step == 2) {
+        // An octagon: three quads (12 vertices) cover the same area as the eight-triangle fan.
+        std::array<v16, 8> px{}, py{};
+        for (int k = 0; k < 8; ++k)
+            point(r, k * 2, px[static_cast<std::size_t>(k)], py[static_cast<std::size_t>(k)]);
+        static constexpr std::uint8_t kQuads[3][4] = {{0, 1, 2, 3}, {0, 3, 4, 7}, {4, 5, 6, 7}};
+        glBegin(GL_QUAD);
+        for (const auto &quad : kQuads)
+            for (const auto k : quad)
+                glVertex3v16(px[k], py[k], z);
+        glEnd();
+    } else if (!outline) {
+        const v16 vx = clamp16(cx), vy = clamp16(cy);
         glBegin(GL_TRIANGLES);
-        for (int i = 0; i < kSegments; ++i) {
-            const int j = (i + 1) & 15;
-            glVertex3v16(cx, cy, z);
-            glVertex3v16(to_v16(fx + fr * kCos16[i]), to_v16(fy + fr * kSin16[i]), z);
-            glVertex3v16(to_v16(fx + fr * kCos16[j]), to_v16(fy + fr * kSin16[j]), z);
+        for (int i = 0; i < kCircleSegments; i += step) {
+            v16 x0, y0, x1, y1;
+            point(r, i, x0, y0);
+            point(r, (i + step) & 15, x1, y1);
+            glVertex3v16(vx, vy, z);
+            glVertex3v16(x0, y0, z);
+            glVertex3v16(x1, y1, z);
         }
         glEnd();
     } else {
-        const float inner = std::max(0.0f, fr - 1.0f);
+        const std::int32_t inner = std::max<std::int32_t>(0, r - static_cast<std::int32_t>(kV16PerPixel));
         glBegin(GL_QUAD);
-        for (int i = 0; i < kSegments; ++i) {
-            const int j = (i + 1) & 15;
-            const float c0 = kCos16[i];
-            const float s0 = kSin16[i];
-            const float c1 = kCos16[j];
-            const float s1 = kSin16[j];
-            glVertex3v16(to_v16(fx + inner * c0), to_v16(fy + inner * s0), z);
-            glVertex3v16(to_v16(fx + fr * c0), to_v16(fy + fr * s0), z);
-            glVertex3v16(to_v16(fx + fr * c1), to_v16(fy + fr * s1), z);
-            glVertex3v16(to_v16(fx + inner * c1), to_v16(fy + inner * s1), z);
+        for (int i = 0; i < kCircleSegments; i += step) {
+            const int j = (i + step) & 15;
+            v16 ax, ay, bx, by, ex, ey, fx2, fy2;
+            point(inner, i, ax, ay);
+            point(r, i, bx, by);
+            point(r, j, ex, ey);
+            point(inner, j, fx2, fy2);
+            glVertex3v16(ax, ay, z);
+            glVertex3v16(bx, by, z);
+            glVertex3v16(ex, ey, z);
+            glVertex3v16(fx2, fy2, z);
         }
         glEnd();
     }
+    ++s_frame_draw_calls;
+    ++s_flush_draw_calls;
+}
 
+// Filled circles of one radius and color, in order: what dsi_gpu_circle_v16 draws for each,
+// with the polygon state set once (Snowdin's snow patches draw 25 at a time).
+__attribute__((target("arm"))) void dsi_gpu_circles_v16(const std::int32_t *cx, const std::int32_t *cy,
+                                                         std::size_t count, std::int32_t r, std::uint32_t rgba) {
+    if (count == 0 || r <= 0 || r > 32767)
+        return;
+    const bool octagon =
+        static_cast<std::int64_t>(r) * 256 < 6 * static_cast<std::int64_t>(kV16PerPixel) * s_viewport_w;
+    if (!octagon) {
+        for (std::size_t i = 0; i < count; ++i)
+            dsi_gpu_circle_v16(cx[i], cy[i], r, false, rgba);
+        return;
+    }
+    const std::int32_t b = (r * 11585 + 8192) / 16384;
+    bool have_state = false;
+    v16 z = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::int32_t x = cx[i], y = cy[i];
+        if (x - r < -32768 || x + r > 32767 || y - r < -32768 || y + r > 32767) {
+            dsi_gpu_circle_v16(x, y, r, false, rgba);
+            continue;
+        }
+        if (!have_state) {
+            if (!begin_circle_state(rgba, z))
+                return;
+            have_state = true;
+        } else {
+            z = next_depth();
+        }
+        const v16 x0 = static_cast<v16>(x - r), x1 = static_cast<v16>(x - b), x2 = static_cast<v16>(x),
+                  x3 = static_cast<v16>(x + b), x4 = static_cast<v16>(x + r);
+        const v16 y0 = static_cast<v16>(y - r), y1 = static_cast<v16>(y - b), y2 = static_cast<v16>(y),
+                  y3 = static_cast<v16>(y + b), y4 = static_cast<v16>(y + r);
+        glBegin(GL_QUAD);
+        glVertex3v16(x4, y2, z);
+        glVertex3v16(x3, y3, z);
+        glVertex3v16(x2, y4, z);
+        glVertex3v16(x1, y3, z);
+        glVertex3v16(x4, y2, z);
+        glVertex3v16(x1, y3, z);
+        glVertex3v16(x0, y2, z);
+        glVertex3v16(x3, y1, z);
+        glVertex3v16(x0, y2, z);
+        glVertex3v16(x1, y1, z);
+        glVertex3v16(x2, y0, z);
+        glVertex3v16(x3, y1, z);
+        glEnd();
+        ++s_frame_draw_calls;
+        ++s_flush_draw_calls;
+    }
+}
+
+void dsi_gpu_circle(double x, double y, double radius, bool outline, std::uint32_t rgba) {
+    if (radius <= 0.0) {
+        return;
+    }
+    const auto fixed = [](double value) -> std::int32_t {
+        const double scaled = value * kV16PerPixel;
+        if (!(scaled > -65536.0 && scaled < 65536.0))
+            return scaled > 0 ? 65536 : -65536;
+        return static_cast<std::int32_t>(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
+    };
+    const double radius_units = radius * kV16PerPixel;
+    const std::int32_t cx = fixed(x), cy = fixed(y);
+    if (radius_units <= 32767.0 && std::abs(cx) <= 40000 && std::abs(cy) <= 40000) {
+        dsi_gpu_circle_v16(cx, cy, static_cast<std::int32_t>(radius_units + 0.5), outline, rgba);
+        return;
+    }
+    // Far outside the vertex range: floats, clamped the same way.
+    v16 z = 0;
+    if (!begin_circle_state(rgba, z)) {
+        return;
+    }
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(y);
+    const float fr = static_cast<float>(radius);
+    const float inner = std::max(0.0f, fr - 1.0f);
+    glBegin(outline ? GL_QUAD : GL_TRIANGLES);
+    for (int i = 0; i < kCircleSegments; ++i) {
+        const int j = (i + 1) & 15;
+        if (!outline) {
+            glVertex3v16(to_v16(fx), to_v16(fy), z);
+            glVertex3v16(to_v16(fx + fr * kCos16[i]), to_v16(fy + fr * kSin16[i]), z);
+            glVertex3v16(to_v16(fx + fr * kCos16[j]), to_v16(fy + fr * kSin16[j]), z);
+        } else {
+            glVertex3v16(to_v16(fx + inner * kCos16[i]), to_v16(fy + inner * kSin16[i]), z);
+            glVertex3v16(to_v16(fx + fr * kCos16[i]), to_v16(fy + fr * kSin16[i]), z);
+            glVertex3v16(to_v16(fx + fr * kCos16[j]), to_v16(fy + fr * kSin16[j]), z);
+            glVertex3v16(to_v16(fx + inner * kCos16[j]), to_v16(fy + inner * kSin16[j]), z);
+        }
+    }
+    glEnd();
     ++s_frame_draw_calls;
     ++s_flush_draw_calls;
 }

@@ -111,6 +111,12 @@ class GameAssets {
         int id = -1, source_x = 0, source_y = 0, width = 0, height = 0;
         bool usable = false;
     };
+    // A filled circle at room coordinates on the DSi GPU, in integers. False: use draw_circle.
+    bool draw_circle_dsi_fast(Canvas &canvas, double x, double y, double radius);
+    // Filled circles of one radius at (xs[i], ys[i]), in order; false (nothing drawn) when the
+    // fast path does not apply.
+    bool draw_circles_dsi_fast(Canvas &canvas, const double *xs, const double *ys, std::size_t count, double radius);
+    bool ensure_dsi_fast_view(const Canvas &canvas);
     // An unscaled, untinted, opaque tile at whole-pixel room coordinates, drawn with integer
     // math only. Returns false when the tile needs draw_tile instead.
     bool draw_tile_dsi_fast(Canvas &canvas,

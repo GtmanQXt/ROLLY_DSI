@@ -2319,6 +2319,132 @@ dsi_cut_key(std::uint32_t generation, int page, int x, int y, int w, int h) noex
            static_cast<std::uint64_t>(h & 0x3FF);
 }
 } // namespace
+// Room to vertex units as room * a + b (16.16), for the integer draw paths.
+bool GameAssets::ensure_dsi_fast_view(const Canvas &canvas) {
+    const double scale = canvas.render_scale();
+    const auto scale_bits = std::bit_cast<std::uint64_t>(scale);
+    if (dsi_fast_view_generation_ != view_generation_ || dsi_fast_scale_bits_ != scale_bits) {
+        dsi_fast_view_generation_ = view_generation_;
+        dsi_fast_scale_bits_ = scale_bits;
+        // v16 = ((room - view) * view_scale + port) * render_scale * 32, as room * a + b.
+        constexpr double unit = 32.0 * 65536.0;
+        const double ax = view_sx_ * scale * unit, ay = view_sy_ * scale * unit;
+        const double bx = (port_x_ - view_x_ * view_sx_) * scale * unit;
+        const double by = (port_y_ - view_y_ * view_sy_) * scale * unit;
+        constexpr double limit = 1e15;
+        dsi_fast_view_usable_ = std::isfinite(ax) && std::isfinite(ay) && std::isfinite(bx) &&
+                                std::isfinite(by) && std::fabs(ax) < limit && std::fabs(ay) < limit &&
+                                std::fabs(bx) < limit && std::fabs(by) < limit && ax > 0 && ay > 0;
+        if (dsi_fast_view_usable_) {
+            dsi_fast_ax_ = std::llround(ax);
+            dsi_fast_ay_ = std::llround(ay);
+            dsi_fast_bx_ = std::llround(bx);
+            dsi_fast_by_ = std::llround(by);
+        }
+    }
+    return dsi_fast_view_usable_;
+}
+bool GameAssets::draw_circle_dsi_fast(Canvas &canvas, double x, double y, double radius) {
+    // What draw_circle -> Canvas::circle -> dsi_gpu_circle does for a filled circle with an
+    // even view scale, in integers once the position is in 16.16.
+    if (!canvas.gpu_target() || canvas.coordinate_scale() != canvas.render_scale() ||
+        (dsi_battle_routing && dsi_battle_on()) || !ensure_dsi_fast_view(canvas) || dsi_fast_ax_ != dsi_fast_ay_)
+        return false;
+    constexpr double limit = 1 << 20;
+    if (!(x > -limit && x < limit && y > -limit && y < limit && radius >= 0 && radius < 4096))
+        return false;
+    const auto to_fixed = [](double v) {
+        const double scaled = v * 65536.0;
+        return static_cast<std::int64_t>(scaled >= 0 ? scaled + 0.5 : scaled - 0.5);
+    };
+    const std::int64_t xf = to_fixed(x), yf = to_fixed(y), rf = to_fixed(radius);
+    const auto to_v16 = [](std::int64_t fixed) { return (fixed + 0x8000) >> 16; };
+    const std::int64_t cx = to_v16(((xf * dsi_fast_ax_) >> 16) + dsi_fast_bx_);
+    const std::int64_t cy = to_v16(((yf * dsi_fast_ay_) >> 16) + dsi_fast_by_);
+    const std::int64_t r = to_v16((rf * dsi_fast_ax_) >> 16);
+    if (r <= 0)
+        return true;
+    // Canvas::circle draws nothing wholly outside the canvas.
+    int vw = 0, vh = 0;
+    dsi_gpu_viewport(vw, vh);
+    const std::int64_t max_x = static_cast<std::int64_t>(vw) * 32, max_y = static_cast<std::int64_t>(vh) * 32;
+    if (cx + r < 0 || cx - r > max_x || cy + r < 0 || cy - r > max_y)
+        return true;
+    if (cx < -65536 || cx > 65536 || cy < -65536 || cy > 65536 || r > 32767)
+        return false;
+    dsi_gpu_circle_v16(static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cy), static_cast<std::int32_t>(r),
+                       false, (static_cast<std::uint32_t>(canvas.draw_alpha()) << 24) | canvas.draw_rgb());
+    return true;
+}
+namespace {
+// round(v * 65536), halves away from zero, as the double sum "v * 65536 + 0.5" then truncation
+// gives for 2^-16 <= |v| < 2^20; false outside that range.
+[[gnu::always_inline]] inline bool fixed16_from_double(double v, std::int64_t &out) {
+    const auto bits = std::bit_cast<std::uint64_t>(v);
+    const int e = static_cast<int>((bits >> 52) & 0x7ff);
+    if (e < 1023 - 16 || e >= 1023 + 20)
+        return false;
+    const std::uint64_t m = (bits & ((std::uint64_t{1} << 52) - 1)) | (std::uint64_t{1} << 52);
+    const int shift = 1059 - e; // 17..52
+    const auto q = static_cast<std::int64_t>((m + (std::uint64_t{1} << (shift - 1))) >> shift);
+    out = (bits >> 63) ? -q : q;
+    return true;
+}
+} // namespace
+// ARM code: the 64-bit multiplies are single instructions there, library calls in Thumb.
+__attribute__((target("arm"))) bool GameAssets::draw_circles_dsi_fast(Canvas &canvas, const double *xs, const double *ys, std::size_t count,
+                                       double radius) {
+    if (!canvas.gpu_target() || canvas.coordinate_scale() != canvas.render_scale() ||
+        (dsi_battle_routing && dsi_battle_on()) || !ensure_dsi_fast_view(canvas) || dsi_fast_ax_ != dsi_fast_ay_)
+        return false;
+    if (!(radius >= 0 && radius < 4096))
+        return false;
+    // -2^20 < v < 2^20 (NaN fails), from the bits.
+    constexpr std::uint64_t magnitude = 0x7fffffffffffffffULL, limit_bits = 0x4130000000000000ULL;
+    for (std::size_t i = 0; i < count; ++i)
+        if ((std::bit_cast<std::uint64_t>(xs[i]) & magnitude) >= limit_bits ||
+            (std::bit_cast<std::uint64_t>(ys[i]) & magnitude) >= limit_bits)
+            return false;
+    const auto to_fixed = [](double v) {
+        std::int64_t fixed = 0;
+        if (fixed16_from_double(v, fixed))
+            return fixed;
+        const double scaled = v * 65536.0;
+        return static_cast<std::int64_t>(scaled >= 0 ? scaled + 0.5 : scaled - 0.5);
+    };
+    const auto to_v16 = [](std::int64_t fixed) { return (fixed + 0x8000) >> 16; };
+    const std::int64_t r = to_v16((to_fixed(radius) * dsi_fast_ax_) >> 16);
+    if (r <= 0)
+        return true;
+    int vw = 0, vh = 0;
+    dsi_gpu_viewport(vw, vh);
+    const std::int64_t max_x = static_cast<std::int64_t>(vw) * 32, max_y = static_cast<std::int64_t>(vh) * 32;
+    const std::uint32_t rgba = (static_cast<std::uint32_t>(canvas.draw_alpha()) << 24) | canvas.draw_rgb();
+    // Range checks first, so a circle the slow path must draw is found before any is drawn.
+    std::int32_t cxs[64], cys[64];
+    std::uint64_t drawn = 0;
+    if (count > 64 || r > 32767)
+        return false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::int64_t cx = to_v16(((to_fixed(xs[i]) * dsi_fast_ax_) >> 16) + dsi_fast_bx_);
+        const std::int64_t cy = to_v16(((to_fixed(ys[i]) * dsi_fast_ay_) >> 16) + dsi_fast_by_);
+        if (cx + r < 0 || cx - r > max_x || cy + r < 0 || cy - r > max_y)
+            continue;
+        if (cx < -65536 || cx > 65536 || cy < -65536 || cy > 65536)
+            return false;
+        cxs[i] = static_cast<std::int32_t>(cx);
+        cys[i] = static_cast<std::int32_t>(cy);
+        drawn |= std::uint64_t{1} << i;
+    }
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (drawn >> i & 1) {
+            cxs[kept] = cxs[i];
+            cys[kept++] = cys[i];
+        }
+    dsi_gpu_circles_v16(cxs, cys, kept, static_cast<std::int32_t>(r), rgba);
+    return true;
+}
 bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
                                     DsiTileFast &fast,
                                     int id,
@@ -2373,30 +2499,7 @@ bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
         fast.cut_key = dsi_cut_key(cache_generation_, r.page, cut_x, cut_y, cut_w, cut_h);
         fast.usable = true;
     }
-    if (!fast.usable)
-        return false;
-    const double scale = canvas.render_scale();
-    const auto scale_bits = std::bit_cast<std::uint64_t>(scale);
-    if (dsi_fast_view_generation_ != view_generation_ || dsi_fast_scale_bits_ != scale_bits) {
-        dsi_fast_view_generation_ = view_generation_;
-        dsi_fast_scale_bits_ = scale_bits;
-        // v16 = ((room - view) * view_scale + port) * render_scale * 32, as room * a + b.
-        constexpr double unit = 32.0 * 65536.0;
-        const double ax = view_sx_ * scale * unit, ay = view_sy_ * scale * unit;
-        const double bx = (port_x_ - view_x_ * view_sx_) * scale * unit;
-        const double by = (port_y_ - view_y_ * view_sy_) * scale * unit;
-        constexpr double limit = 1e15;
-        dsi_fast_view_usable_ = std::isfinite(ax) && std::isfinite(ay) && std::isfinite(bx) &&
-                                std::isfinite(by) && std::fabs(ax) < limit && std::fabs(ay) < limit &&
-                                std::fabs(bx) < limit && std::fabs(by) < limit && ax > 0 && ay > 0;
-        if (dsi_fast_view_usable_) {
-            dsi_fast_ax_ = std::llround(ax);
-            dsi_fast_ay_ = std::llround(ay);
-            dsi_fast_bx_ = std::llround(bx);
-            dsi_fast_by_ = std::llround(by);
-        }
-    }
-    if (!dsi_fast_view_usable_)
+    if (!fast.usable || !ensure_dsi_fast_view(canvas))
         return false;
     constexpr std::int64_t room_limit = 1 << 20;
     if (x < -room_limit || x > room_limit || y < -room_limit || y > room_limit)
