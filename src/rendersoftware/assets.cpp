@@ -3911,7 +3911,7 @@ void GameAssets::draw_text(Canvas &canvas,
             mx += f.glyphs[ch].shift;
         }
         // The title menu shows only on the lower screen.
-        if (dsi_subtext_menu_only_below(y))
+        if (dsi_subtext_menu_only_below(y) || (dsi_subtext_fallback_writer && dsi_subtext_bottom_only()))
             return;
     }
 #endif

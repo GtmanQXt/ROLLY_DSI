@@ -21,6 +21,9 @@ void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, do
 bool dsi_subtext_needs_writer(const void *writer) noexcept;
 // Set while a text writer draws its letters, so its draw_text calls are not taken for menu text.
 extern bool dsi_subtext_writer_drawing;
+// Set while a text writer draws through its bytecode (choices and other codes the native writer
+// leaves to it): its letters come as menu text, shown below only when dialogue is below only.
+extern bool dsi_subtext_fallback_writer;
 // One letter of text drawn outside a writer (menus, titles): shown below the dialogue, a little
 // larger when it fits. (x, y) is its pen position in room units.
 void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, int color, double scale_x,

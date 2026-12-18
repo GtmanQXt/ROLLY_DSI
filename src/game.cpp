@@ -5997,6 +5997,7 @@ struct GameSession::Impl {
             dsi_dialoguer_draw_code = found == code_ids.end() ? -1 : found->second;
         }
         dsi_hide_dialogue_box = code >= 0 && code == dsi_dialoguer_draw_code && dsi_subtext_bottom_only();
+        dsi_subtext_fallback_writer = false;
 #endif
         if (native_lava_code == -2)
             detect_native_scripts();
@@ -6375,6 +6376,9 @@ struct GameSession::Impl {
             WriterDrawing() noexcept { dsi_subtext_writer_drawing = true; }
             ~WriterDrawing() { dsi_subtext_writer_drawing = previous; }
         } writer_drawing;
+        // If this returns false the writer's bytecode draws it: that is a fallback writer
+        // (until the next event). The native path draws no menu text, so it can stay set.
+        dsi_subtext_fallback_writer = true;
 #endif
         enum Slot : std::size_t {
             s_vtext, s_writingxend, s_vspacing, s_myx, s_writingx, s_myy, s_writingy, s_stringpos,

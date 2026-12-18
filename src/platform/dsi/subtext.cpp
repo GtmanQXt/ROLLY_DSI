@@ -112,6 +112,8 @@ struct State {
     int fd = -1;
     bool dialogue_on_top = false; // dialogos-arriba.txt next to data.win: keep the upper copy too
     bool title_menu = false;     // room_intromenu
+    bool fallback_seen = false;  // a bytecode writer drew menu text this step
+    bool had_fallback = false;   // ... in the last step
     bool had_writer = false;      // a text writer drew in the last step
     std::vector<std::uint32_t> font_offsets;
     std::vector<Font> fonts;
@@ -429,7 +431,9 @@ void lay_out(State &s) {
                 bottom = std::max(bottom, b.y + b.h);
             }
         }
-        if (wi == 0 && !writer.menu)
+        // The portrait sits beside the first text, also when a writer's choices made it menu
+        // text (it is drawn there; left out of the bounds it would cover the letters).
+        if (wi == 0)
             for (const auto &face : s.face_draws) {
                 const auto b = face_bounds(s, face, writer);
                 if (b.w <= 0)
@@ -621,6 +625,7 @@ bool dsi_subtext_needs_writer(const void *writer) noexcept {
 }
 
 bool dsi_subtext_writer_drawing = false;
+bool dsi_subtext_fallback_writer = false;
 
 void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, int color, double scale_x,
                              double scale_y) noexcept {
@@ -630,6 +635,8 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
         return;
     if (s->title_menu && y >= kTitleCopyrightY)
         return;
+    if (dsi_subtext_fallback_writer)
+        s->fallback_seen = true;
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
     try {
         if (!writer_of(*s, &kMenuTag)) {
@@ -657,7 +664,8 @@ bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double s
     // A portrait (not the menu heart) beside a dialogue shows only below.
     // Always, not only while a writer is up: between pages a frame has no writer yet, and
     // checking for one made the portrait blink on the upper screen.
-    const bool only_below = f.kind != 1 && !s->dialogue_on_top;
+    // The choice heart beside a writer's choices (drawn through its bytecode) too.
+    const bool only_below = !s->dialogue_on_top && (f.kind != 1 || s->had_fallback);
     if (list.size() >= 8)
         return only_below;
     try {
@@ -698,6 +706,8 @@ void dsi_subtext_present() noexcept {
     if (!s)
         return;
     // Portraits only show with a text writer on screen.
+    s->had_fallback = s->fallback_seen;
+    s->fallback_seen = false;
     s->had_writer = std::any_of(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
     if (s->writers.empty())
         s->face_draws.clear();
@@ -759,6 +769,7 @@ void dsi_subtext_letter(const void *, double, double, double, double, int, unsig
                         double, double) noexcept {}
 bool dsi_subtext_needs_writer(const void *) noexcept { return false; }
 bool dsi_subtext_writer_drawing = false;
+bool dsi_subtext_fallback_writer = false;
 void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double) noexcept {}
 bool dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept { return false; }
 bool dsi_subtext_bottom_only() noexcept { return false; }

@@ -107,3 +107,11 @@ Ahora los retratos (spr_face* y obj_face*) nunca se dibujan arriba en modo "solo
 En room_intromenu el texto del menú (y las pantallas de instrucciones y de nombre) se
 dibuja solo en la pantalla de abajo, hasta 2x de tamaño. La línea del copyright (y >= 220)
 queda solo arriba y no cuenta para el tamaño de abajo. Con dialogos-arriba.txt no cambia nada.
+
+## v46: diálogos con opciones
+
+Los textos con opciones (código \C, p. ej. "Sure / How to exit the RUINS") no van por el
+escritor nativo sino por el bytecode, que usa draw_text: salían arriba como texto de menú.
+Ahora native_writer_draw marca dsi_subtext_fallback_writer y ese texto (y el corazón de las
+opciones) solo se dibuja abajo. Abajo el retrato cuenta en el tamaño del primer texto también
+cuando es texto de menú, así no tapa ni borra las primeras letras.
