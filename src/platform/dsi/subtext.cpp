@@ -669,6 +669,14 @@ bool dsi_subtext_dialogue_shown() noexcept {
     return g_state && g_state->had_writer;
 }
 
+bool dsi_subtext_is_face(int sprite) noexcept {
+    const auto *s = g_state;
+    if (!s || sprite < 0)
+        return false;
+    const int face = s->find_face(static_cast<std::uint32_t>(sprite));
+    return face >= 0 && s->faces[static_cast<std::size_t>(face)].kind != 1;
+}
+
 void dsi_subtext_present() noexcept {
     auto *s = g_state;
     if (!s)
@@ -739,6 +747,7 @@ void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double)
 bool dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept { return false; }
 bool dsi_subtext_bottom_only() noexcept { return false; }
 bool dsi_subtext_dialogue_shown() noexcept { return false; }
+bool dsi_subtext_is_face(int) noexcept { return false; }
 void dsi_subtext_present() noexcept {}
 bool dsi_subtext_active() noexcept {
     return false;

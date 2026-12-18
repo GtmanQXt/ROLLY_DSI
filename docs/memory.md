@@ -88,3 +88,10 @@ ambos vuelven a su posición anterior antes del evento, así que el evento corre
 El motor no lo hacía: el evento se repetía cada cuadro, creaba un diálogo nuevo y
 recargaba la música cada vez (texto encimado, música cortada, juego muy lento).
 Ahora el pase de colisiones aplica esa regla. Ocho salas de prueba dan el mismo hash.
+
+## v43: retratos completos abajo
+
+El retrato de Toriel son varios objetos obj_face* (cuerpo + ojos/boca). La v41 ocultaba
+el dibujo por defecto de esos objetos antes de copiarlo abajo, y solo llegaban los ojos.
+Ahora solo se oculta arriba si su sprite no es un spr_face* (el caso de Flowey); los
+spr_face* se copian abajo y no se dibujan arriba.

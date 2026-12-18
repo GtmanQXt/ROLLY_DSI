@@ -5970,11 +5970,13 @@ struct GameSession::Impl {
     // draw_rectangle calls). With the dialogue only on the lower screen it still runs, without the box.
     int dsi_dialoguer_draw_code = -2;
     bool dsi_hide_dialogue_box = false;
-    // The talking portraits are obj_face* instances drawn by default (no Draw event). Hidden on the
-    // upper screen during a dialogue; Flowey's uses his map sprite, so the sprite cannot tell.
+    // The talking portraits are obj_face* instances drawn by default (no Draw event). A spr_face*
+    // sprite is drawn (the lower screen copies it and keeps it off the upper one); any other
+    // sprite (Flowey's map sprite) is hidden on the upper screen during a dialogue.
     std::vector<std::uint8_t> dsi_portrait_objects;
-    bool dsi_hide_portrait(int object) {
-        if (!dsi_subtext_bottom_only() || !dsi_subtext_dialogue_shown() || object < 0)
+    bool dsi_hide_portrait(int object, int sprite) {
+        if (!dsi_subtext_bottom_only() || !dsi_subtext_dialogue_shown() || object < 0 ||
+            dsi_subtext_is_face(sprite))
             return false;
         if (dsi_portrait_objects.size() != objects.size()) {
             dsi_portrait_objects.assign(objects.size(), 0);
@@ -18950,7 +18952,7 @@ struct GameSession::Impl {
                         old_index = value_number(*cv.image_index);
                         if (animated_sprite >= 0
 #if REGML_BLOCKSDS
-                            && !dsi_hide_portrait(i->object)
+                            && !dsi_hide_portrait(i->object, animated_sprite)
 #endif
                         )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,

@@ -36,6 +36,8 @@ bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double s
 bool dsi_subtext_bottom_only() noexcept;
 // Whether a text writer (a dialogue, not a menu) drew in the last step.
 bool dsi_subtext_dialogue_shown() noexcept;
+// Whether the sprite is a portrait the lower screen can show (a spr_face* in the fontpack).
+bool dsi_subtext_is_face(int sprite) noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
 // Whether regml-dsi.fontpack was loaded.
