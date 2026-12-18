@@ -650,7 +650,9 @@ bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double s
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
     auto &list = f.kind == 1 ? s->icons : s->face_draws;
     // A portrait (not the menu heart) beside a dialogue shows only below.
-    const bool only_below = f.kind != 1 && s->had_writer && !s->dialogue_on_top;
+    // Always, not only while a writer is up: between pages a frame has no writer yet, and
+    // checking for one made the portrait blink on the upper screen.
+    const bool only_below = f.kind != 1 && !s->dialogue_on_top;
     if (list.size() >= 8)
         return only_below;
     try {

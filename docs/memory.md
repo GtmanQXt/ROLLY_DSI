@@ -95,3 +95,9 @@ El retrato de Toriel son varios objetos obj_face* (cuerpo + ojos/boca). La v41 o
 el dibujo por defecto de esos objetos antes de copiarlo abajo, y solo llegaban los ojos.
 Ahora solo se oculta arriba si su sprite no es un spr_face* (el caso de Flowey); los
 spr_face* se copian abajo y no se dibujan arriba.
+
+## v44: retratos sin parpadeo arriba
+
+Arriba el retrato se escondía solo si en el paso anterior había un texto en pantalla.
+Entre páginas del diálogo hay un paso sin texto, y el retrato aparecía arriba un instante.
+Ahora los retratos (spr_face* y obj_face*) nunca se dibujan arriba en modo "solo abajo".
