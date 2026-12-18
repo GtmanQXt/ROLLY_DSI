@@ -152,3 +152,14 @@ En el ataque de fuego de Toriel (~59 blt_minihelix) un paso costaba ~65 ms en el
 - linker.cpp program_budget_exceeded: mallinfo como mucho cada 32 pasos (o tras 64 KB
   de cambio), antes cada 256 llamadas (~8% del paso).
 - subtext.cpp dsi_battle_blit: camino rápido sin ángulo, tinte ni tramado.
+
+## v49: manos de Toriel y corazón del menú abajo
+
+- assets.cpp draw_sprite_part: con dsi_battle_routing y el combate abajo no usa la GPU de arriba
+  y pasa por blit. Las manos de Toriel (blt_handbullet1/2) se dibujan con draw_self_border ->
+  draw_sprite_part y por eso se quedaban arriba.
+- assets.cpp blit: durante los ataques, un sprite de una instancia que va abajo y cae fuera de la
+  ventana de abajo no se dibuja arriba (antes el fuego que entraba se veía arriba primero).
+- subtext.cpp: el corazón (spr_heart, icono) se coloca junto a las opciones de un menú de
+  combate, que escribe un text writer (antes solo junto a texto de menú). Con el corazón allí y
+  fuera de los ataques no se dibuja arriba (icon_beside_writer).

@@ -2835,6 +2835,10 @@ void GameAssets::blit(Canvas &canvas,
         dsi_battle_blit(found->second.data(), r.w, r.h, x, y, r.tw * sx, r.th * sy, angle, color, alpha);
         return;
     }
+    // A bullet still outside the lower window (coming in from above or the sides) is not
+    // drawn above either: during the attacks the bullets only show below.
+    if (dsi_battle_routing && dsi_battle_on())
+        return;
     if (!dsi_battle_on() && !s_dsi_battle_texels.empty()) {
         s_dsi_battle_texels.clear();
         s_dsi_battle_texel_bytes = 0;
@@ -3650,8 +3654,15 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
     if (max_dx <= 0.0 || min_dx >= canvas.width() || max_dy <= 0.0 || min_dy >= canvas.height())
         return;
 
+#if REGML_BLOCKSDS
+    // A part drawn by an instance that belongs to the lower battle window (Toriel's hands, cut
+    // at the box's border) goes through blit, which sends it below.
+    const bool part_below = dsi_battle_routing && dsi_battle_on();
+#else
+    constexpr bool part_below = false;
+#endif
 #if REGML_WII || REGML_DSI || REGML_GLMODERN || REGML_GX2
-    if (canvas.gpu_target() && r.tw > 0 && r.th > 0) {
+    if (canvas.gpu_target() && r.tw > 0 && r.th > 0 && !part_below) {
         const auto base_key = image_cache_key(r);
         constexpr float kTexelInset = 0.01f;
         const float u0 = (static_cast<float>(ix - r.tx) + kTexelInset) / static_cast<float>(r.tw);

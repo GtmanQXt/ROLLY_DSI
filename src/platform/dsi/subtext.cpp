@@ -125,6 +125,8 @@ struct State {
     std::vector<Face> face_draws, shown_faces;
     std::vector<Face> icons, shown_icons; // menu icons drawn this step
     std::vector<Face> icon_draws;         // those beside the menu text
+    std::vector<std::size_t> icon_writer; // ... and the writer each one goes beside
+    bool icon_beside_writer = false;      // the heart is beside a battle menu's options below
     std::vector<Placement> placements, shown_placements;
     std::vector<Rect> face_rects;
     int box_bottom = 0, shown_box_bottom = 0;
@@ -366,6 +368,26 @@ void draw_letter(State &s, const Letter &l, const Placement &p) {
 }
 
 // A portrait's bounds in room units, relative to a writer's origin.
+// Bounds of a writer's letters, relative to where its text starts; unchanged when it has none.
+void letter_bounds(State &s, const Writer &writer, int &left, int &top, int &right, int &bottom) {
+    int l0 = std::numeric_limits<int>::max(), t0 = l0, r0 = std::numeric_limits<int>::min(), b0 = r0;
+    for (const auto &l : s.letters) {
+        if (l.writer != writer.id)
+            continue;
+        const auto *f = s.font(l.font);
+        if (!f || f->index[l.character & 255] < 0)
+            continue;
+        const auto &g = f->glyphs[static_cast<std::size_t>(f->index[l.character & 255])];
+        const int x0 = l.x - writer.origin_x + g.offset * l.scale_x / 256, y0 = l.y - writer.origin_y;
+        l0 = std::min(l0, x0);
+        t0 = std::min(t0, y0);
+        r0 = std::max(r0, x0 + g.w * l.scale_x / 256);
+        b0 = std::max(b0, y0 + g.h * l.scale_y / 256);
+    }
+    if (l0 <= r0 && t0 <= b0)
+        left = l0, top = t0, right = r0, bottom = b0;
+}
+
 Rect face_bounds(State &s, const Face &face, const Writer &writer) {
     const auto *frame = s.face_frame(face.face, face.frame);
     if (!frame)
@@ -408,6 +430,7 @@ void draw_faces(State &s, const Placement &p, const Writer &writer) {
 void lay_out(State &s) {
     s.placements.clear();
     s.icon_draws.clear();
+    s.icon_writer.clear();
     s.next_widest.clear();
     int cursor = kBorder + 4;
     for (std::size_t wi = 0; wi < s.writers.size(); ++wi) {
@@ -439,15 +462,21 @@ void lay_out(State &s) {
             // No letter the fontpack has: an empty placement, so placements match writers.
             left = top = 0;
             right = bottom = 1;
-        } else if (writer.menu) {
-            // The cursor heart, where it is beside the menu text.
-            const int near_left = left - 40, near_right = right + 40, near_top = top - 12, near_bottom = bottom + 12;
+        } else if (writer.menu || (!g_battle.on && letter_count > 0)) {
+            // The cursor heart, where it is beside the menu text (or beside a battle menu's
+            // options, which a text writer draws).
+            int text_left = left, text_top = top, text_right = right, text_bottom = bottom;
+            if (!writer.menu)
+                letter_bounds(s, writer, text_left, text_top, text_right, text_bottom);
+            const int near_left = text_left - 40, near_right = text_right + 40, near_top = text_top - 12,
+                      near_bottom = text_bottom + 12;
             for (const auto &icon : s.icons) {
                 const auto b = face_bounds(s, icon, writer);
                 if (b.w <= 0 || b.x + b.w < near_left || b.x > near_right || b.y + b.h < near_top ||
                     b.y > near_bottom)
                     continue;
                 s.icon_draws.push_back(icon);
+                s.icon_writer.push_back(wi);
                 left = std::min(left, b.x);
                 top = std::min(top, b.y);
                 right = std::max(right, b.x + b.w);
@@ -500,6 +529,8 @@ void lay_out(State &s) {
     }
     s.box_bottom = s.writers.empty() ? 0 : std::min(kRows, cursor + 2);
     s.widest.swap(s.next_widest);
+    s.icon_beside_writer = std::any_of(s.icon_writer.begin(), s.icon_writer.end(),
+                                       [&](std::size_t wi) { return !s.writers[wi].menu; });
 }
 
 void redraw(State &s) {
@@ -510,9 +541,11 @@ void redraw(State &s) {
     if (g_battle.on)
         fill(0, 0, kWidth, s.box_bottom, text_background());
     draw_faces(s, s.placements[0], s.writers[0]);
-    for (std::size_t wi = 0; wi < s.writers.size(); ++wi)
-        if (s.writers[wi].menu && wi < s.placements.size())
-            draw_sprites(s, s.icon_draws, s.placements[wi], s.writers[wi], nullptr);
+    for (std::size_t k = 0; k < s.icon_draws.size(); ++k) {
+        const auto wi = s.icon_writer[k];
+        if (wi < s.writers.size() && wi < s.placements.size())
+            draw_sprites(s, std::vector<Face>{s.icon_draws[k]}, s.placements[wi], s.writers[wi], nullptr);
+    }
     for (const auto &l : s.letters)
         for (std::size_t wi = 0; wi < s.writers.size(); ++wi)
             if (s.writers[wi].id == l.writer)
@@ -695,7 +728,9 @@ bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double s
     // Always, not only while a writer is up: between pages a frame has no writer yet, and
     // checking for one made the portrait blink on the upper screen.
     // The choice heart beside a writer's choices (drawn through its bytecode) too.
-    const bool only_below = !s->dialogue_on_top && (f.kind != 1 || s->had_fallback);
+    // The heart beside a battle menu's options (shown below) too, outside the attacks.
+    const bool only_below =
+        !s->dialogue_on_top && (f.kind != 1 || s->had_fallback || (s->icon_beside_writer && !g_battle.on));
     if (list.size() >= 8)
         return only_below;
     try {
