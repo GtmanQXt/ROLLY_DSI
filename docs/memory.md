@@ -230,3 +230,26 @@ aleatoria (con encuentro), y las mismas que v52.
 - Motor: los eventos de step y de dibujo (pre/begin/end/post/GUI) y de teclado solo se
   llaman si el objeto los tiene; teclado salta grupos de teclas sin pulsar
   (active_key_words); tiles comparan profundidad en enteros.
+
+## v54: ataques del combate
+
+Simulador DSi, combates pesados (2500 frames con flechas al azar, promedio en ms):
+Asriel 255 209 → 94, Asgore 101 160 → 94, Asgore 100 108 → 69, Asriel final 256 84 → 53,
+Toriel/Asgore falsos 90 84 → 74, Mettaton EX 81 68 → 60, pájaro 83 55 → 48, Sans 95 48 → 36,
+Glyde 135 46 → 40. Ningún crash en los 18 grupos medidos. Nativo y bytecode
+(REGML_NO_NATIVE=1) dan las mismas capturas en 13 grupos (2 a 4 frames cada uno).
+
+- dsi_battle_blit (sprites de la pantalla de abajo) en ARM, un bucle por caso: GCC
+  volvía a comparar `alpha < 0.75` en coma flotante por software en cada píxel. Sin giro:
+  columnas dentro de la textura calculadas una vez, color por tablas.
+- Caché de texels del combate: 384 KB, sale lo menos usado (antes se vaciaba entera).
+  draw_sprite_part abajo usa la región entera (con stride) en vez de leer un recorte
+  nuevo de la SD cada frame. Una región más grande que media caché (el fondo de Asriel,
+  1280×480) se guarda con 1 de cada N texels: su arte es de bloques grandes.
+- Polígonos de la pantalla de abajo (líneas, rectángulos) en 16.16 fijo y memset.
+- Nativos (por hash de bytecode, con la misma lógica de GML): obj_sinefire_asghelix y
+  obj_orangeparticle Step (Asgore), obj_cfire Step, obj_strangeman_butterfly Step,
+  script draw_self_border_true (huesos de Sans y otros dentro de la caja). El choque con
+  el corazón (collision_rectangle con 744) se hace directo, igual que el built-in.
+- Pendiente: el arranque del combate (~350 ms un frame), ultimatrail (arreglos), Mettaton
+  EX (motor), y todo lo que sigue por encima de 28 ms.

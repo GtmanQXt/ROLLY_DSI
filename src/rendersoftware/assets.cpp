@@ -107,9 +107,17 @@ struct DsiRamRegion {
 std::unordered_map<std::uint64_t, DsiRamRegion> s_dsi_ram_regions;
 #if REGML_BLOCKSDS
 // The sprites the lower screen's battle window draws (in software), until the window goes.
-constexpr std::size_t kDsiBattleTexelBytes = 192U * 1024U;
-std::unordered_map<std::uint64_t, std::vector<std::uint16_t>> s_dsi_battle_texels;
+constexpr std::size_t kDsiBattleTexelBytes = 384U * 1024U;
+// Texels of the sprites drawn on the lower screen during attacks. When full, the ones used
+// longest ago go (a full clear made Asriel's attacks reread their sprites from the SD each step).
+struct DsiBattleTexels {
+    std::vector<std::uint16_t> texels;
+    std::uint32_t last_use = 0;
+    int w = 0, h = 0; // texels kept (fewer than the region's for a huge one)
+};
+std::unordered_map<std::uint64_t, DsiBattleTexels> s_dsi_battle_texels;
 std::size_t s_dsi_battle_texel_bytes = 0;
+std::uint32_t s_dsi_battle_texel_clock = 0;
 #endif
 std::list<std::uint64_t> s_dsi_ram_lru;
 std::size_t s_dsi_ram_bytes = 0;
@@ -2934,6 +2942,64 @@ const GameAssets::Page &GameAssets::region_pixels(const Region &r, int &source_x
     return source;
 #endif
 }
+#if REGML_BLOCKSDS
+// The RGB5A1 texels of a region for the lower battle window, kept in a small cache (least
+// recently used goes first); null when they cannot be read.
+const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int &h) {
+    const auto key = image_cache_key(r);
+    auto found = s_dsi_battle_texels.find(key);
+    if (found == s_dsi_battle_texels.end()) {
+        // A region too big for half the cache (Asriel's 1280 by 480 background) keeps every
+        // step-th texel of every step-th row: read whole, it pushed out everything else and was
+        // read again from the SD every frame.
+        int step = 1;
+        while (static_cast<std::size_t>((r.w + step - 1) / step) * ((r.h + step - 1) / step) *
+                   sizeof(std::uint16_t) >
+               kDsiBattleTexelBytes / 2)
+            ++step;
+        const int kw = (r.w + step - 1) / step, kh = (r.h + step - 1) / step;
+        std::vector<std::uint16_t> texels;
+        if (step == 1) {
+            if (!read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, texels))
+                return nullptr;
+        } else {
+            try {
+                texels.resize(static_cast<std::size_t>(kw) * kh);
+                std::vector<std::uint16_t> row;
+                for (int y = 0; y < kh; ++y) {
+                    if (!read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y + y * step, r.w, 1, row) ||
+                        row.size() < static_cast<std::size_t>(r.w))
+                        return nullptr;
+                    auto *out = texels.data() + static_cast<std::size_t>(y) * kw;
+                    for (int x = 0; x < kw; ++x)
+                        out[x] = row[static_cast<std::size_t>(x * step)];
+                }
+            } catch (const std::bad_alloc &) {
+                return nullptr;
+            }
+        }
+        const std::size_t bytes = texels.size() * sizeof(std::uint16_t);
+        while (!s_dsi_battle_texels.empty() && s_dsi_battle_texel_bytes + bytes > kDsiBattleTexelBytes) {
+            auto oldest = s_dsi_battle_texels.begin();
+            for (auto it = s_dsi_battle_texels.begin(); it != s_dsi_battle_texels.end(); ++it)
+                if (it->second.last_use < oldest->second.last_use)
+                    oldest = it;
+            s_dsi_battle_texel_bytes -= oldest->second.texels.size() * sizeof(std::uint16_t);
+            s_dsi_battle_texels.erase(oldest);
+        }
+        try {
+            found = s_dsi_battle_texels.emplace(key, DsiBattleTexels{std::move(texels), 0, kw, kh}).first;
+            s_dsi_battle_texel_bytes += bytes;
+        } catch (const std::bad_alloc &) {
+            return nullptr;
+        }
+    }
+    found->second.last_use = ++s_dsi_battle_texel_clock;
+    w = found->second.w;
+    h = found->second.h;
+    return found->second.texels.data();
+}
+#endif
 void GameAssets::blit(Canvas &canvas,
                       const Region &r,
                       double x,
@@ -2947,25 +3013,11 @@ void GameAssets::blit(Canvas &canvas,
     // The battle box, the heart and the bullets during a battle's attacks: drawn on the lower
     // screen instead, when they fall in its window.
     if (dsi_battle_routing && r.w > 0 && r.h > 0 && dsi_battle_covers(x, y, r.tw * sx, r.th * sy, angle)) {
-        const auto key = image_cache_key(r);
-        auto found = s_dsi_battle_texels.find(key);
-        if (found == s_dsi_battle_texels.end()) {
-            std::vector<std::uint16_t> texels;
-            if (!read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, texels))
-                return;
-            const std::size_t bytes = texels.size() * sizeof(std::uint16_t);
-            if (s_dsi_battle_texel_bytes + bytes > kDsiBattleTexelBytes) {
-                s_dsi_battle_texels.clear();
-                s_dsi_battle_texel_bytes = 0;
-            }
-            try {
-                found = s_dsi_battle_texels.emplace(key, std::move(texels)).first;
-                s_dsi_battle_texel_bytes += bytes;
-            } catch (const std::bad_alloc &) {
-                return;
-            }
-        }
-        dsi_battle_blit(found->second.data(), r.w, r.h, x, y, r.tw * sx, r.th * sy, angle, color, alpha);
+        int kw = 0, kh = 0;
+        const auto *texels = dsi_battle_texels(r, kw, kh);
+        if (!texels)
+            return;
+        dsi_battle_blit(texels, kw, kh, x, y, r.tw * sx, r.th * sy, angle, color, alpha);
         return;
     }
     // A bullet still outside the lower window (coming in from above or the sides) is not
@@ -3877,6 +3929,27 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
     }
 #endif
 
+#if REGML_BLOCKSDS
+    // Below, a part is read straight from the whole region's texels (cropped the same way as the
+    // region below), so a part that moves every frame (Asriel's rainbow strips) does not read the
+    // card again.
+    if (part_below && r.w > 0 && r.h > 0 && r.tw > 0 && r.th > 0) {
+        const double px = x + (ix - left) * sx, py = y + (iy - top) * sy;
+        const double ww = (ir - ix) * sx, wh = (ib - iy) * sy;
+        if (!dsi_battle_covers(px, py, ww, wh, 0))
+            return;
+        int kw = 0, kh = 0;
+        const auto *texels = dsi_battle_texels(r, kw, kh);
+        if (!texels)
+            return;
+        const int cx = static_cast<int>((ix - r.tx) * kw / r.tw), cy = static_cast<int>((iy - r.ty) * kh / r.th);
+        const int cw = static_cast<int>((ir - ix) * kw / r.tw), ch = static_cast<int>((ib - iy) * kh / r.th);
+        if (cw <= 0 || ch <= 0 || cx < 0 || cy < 0 || cx + cw > kw || cy + ch > kh)
+            return;
+        dsi_battle_blit(texels + cy * kw + cx, cw, ch, px, py, ww, wh, 0, color, alpha, kw);
+        return;
+    }
+#endif
     Region crop{r.x + static_cast<int>((ix - r.tx) * r.w / r.tw),
                 r.y + static_cast<int>((iy - r.ty) * r.h / r.th),
                 static_cast<int>((ir - ix) * r.w / r.tw),

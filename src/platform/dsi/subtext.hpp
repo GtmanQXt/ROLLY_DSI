@@ -66,7 +66,7 @@ extern bool dsi_battle_routing;
 bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept;
 // Draws such a sprite below: texels is w by h RGB5A1 (bit 15 opaque), tint GameMaker's 0xBBGGRR.
 void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
-                     double world_h, double angle, unsigned tint, double alpha) noexcept;
+                     double world_h, double angle, unsigned tint, double alpha, int stride = 0) noexcept;
 
 // Shapes drawn by an instance that belongs below, in room units; rgb is 0xRRGGBB, alpha 0-1.
 // A rectangle covers [left, right) x [top, bottom); width is a line's thickness.

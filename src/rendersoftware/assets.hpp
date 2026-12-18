@@ -405,6 +405,9 @@ class GameAssets {
     bool ensure_wii_gpu_page(int page_id, std::uint64_t page_key, int &page_w, int &page_h);
 #elif REGML_DSI
     bool ensure_dsi_gpu_page(int page_id, std::uint64_t page_key, int &page_w, int &page_h);
+#if REGML_BLOCKSDS
+    const std::uint16_t *dsi_battle_texels(const Region &r, int &w, int &h);
+#endif
     bool read_dsi_texpack_region_rgb5a1(int page_id,
                                           int rx,
                                           int ry,

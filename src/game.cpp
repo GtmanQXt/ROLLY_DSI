@@ -5689,6 +5689,15 @@ struct GameSession::Impl {
         }
         native_ossafe_fill_ok =
             detect_native_script("gml_Script_ossafe_fill_rectangle", 0x03086f571bf10e31ULL, "ossafe_fill") >= 0;
+        native_sinefire_code =
+            detect_native_script("gml_Object_obj_sinefire_asghelix_Step_0", 0x59dc0c5eaeaacbc4ULL, "sinefire");
+        native_orangeparticle_code =
+            detect_native_script("gml_Object_obj_orangeparticle_Step_0", 0x04974d277ff948d6ULL, "orangeparticle");
+        native_border_code =
+            detect_native_script("gml_Script_draw_self_border_true", 0x31258553f02ec25bULL, "border");
+        native_cfire_code = detect_native_script("gml_Object_obj_cfire_Step_0", 0xea7215c015887a7dULL, "cfire");
+        native_butterfly_code =
+            detect_native_script("gml_Object_obj_strangeman_butterfly_Step_0", 0x86bcfa73eafa5be6ULL, "butterfly");
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
     }
@@ -6028,6 +6037,277 @@ struct GameSession::Impl {
         if (hs != 0 || v != 0)
             *cv.direction = gml_direction(-v, hs);
         h_it->second = h + 1.0;
+        return true;
+    }
+    // Asgore's fire. obj_sinefire_asghelix, each step (dozens at once):
+    //   s += 1; x = x + sin(s / sv) * sf; if (y > room_height + 100) instance_destroy()
+    //   if (collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1)) event_user(0)
+    // obj_orangeparticle, each step (hundreds at once):
+    //   if (goalsize > size + 0.1) size = size + 0.03; if (goalsize < size - 0.1) size = size - 0.03
+    //   image_xscale = size; image_yscale = size; image_alpha = image_alpha - 0.01
+    //   if (image_alpha < 0.01) instance_destroy(); siner += 1
+    //   x = x + sin(siner / gg) * rr; y = y + cos(siner / gg) * vv
+    // The bytecode took 120 and 54 ms a frame on the DSi in Asgore's fight.
+    int native_sinefire_code = -1, native_orangeparticle_code = -1, native_cfire_code = -1, native_butterfly_code = -1;
+    std::size_t native_fire_engine_frame = ~std::size_t{0}, native_fire_engine_size = 0;
+    bool native_fire_engine_clear = false;
+    CallTarget native_destroy_target{}, native_event_user_target{};
+    static bool native_plain(const Value &value) {
+        return value.index() == 0 || value.index() == 1 || value.index() == 2;
+    }
+    bool native_fire_engine_ok() {
+        if (native_fire_engine_frame != frame || native_fire_engine_size != engine.size()) {
+            native_fire_engine_frame = frame;
+            native_fire_engine_size = engine.size();
+            native_fire_engine_clear =
+                !(engine.contains("s") || engine.contains("sv") || engine.contains("sf") ||
+                  engine.contains("goalsize") || engine.contains("size") || engine.contains("siner") ||
+                  engine.contains("gg") || engine.contains("rr") || engine.contains("vv") ||
+                  engine.contains("r") || engine.contains("rspeed") || engine.contains("ang") ||
+                  engine.contains("angspeed") || engine.contains("centerx") || engine.contains("centery"));
+        }
+        return native_fire_engine_clear;
+    }
+    // collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1), as the
+    // built-in does it: whether a live heart, not this one, has a box that overlaps.
+    bool native_touches_heart(const InstancePtr &self) {
+        const auto own = bounds(*self);
+        const double x1 = std::floor(own.left), y1 = std::floor(own.top), x2 = std::ceil(own.right) - 1,
+                     y2 = std::ceil(own.bottom) - 1;
+        bool hit = false;
+        visit_target_candidates(744, [&](const InstancePtr &instance) {
+            if (!instance->alive || instance->deactivated || instance == self)
+                return false;
+            const auto b = bounds(*instance);
+            if (!b.valid)
+                return false;
+            if (std::max(x1, x2) >= b.left && std::min(x1, x2) < b.right && std::max(y1, y2) >= b.top &&
+                std::min(y1, y2) < b.bottom) {
+                hit = true;
+                return true;
+            }
+            return false;
+        });
+        return hit;
+    }
+    // Asgore's and the fake Toriel's circling fire (obj_cfire), each step:
+    //   r = r - rspeed; ang = ang + angspeed; if (r <= 0.5) instance_destroy()
+    //   x = centerx + lengthdir_x(r, ang); y = centery + lengthdir_y(r, ang)
+    //   if (collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1)) event_user(0)
+    [[gnu::noinline]] bool native_cfire_step(const InstancePtr &self) {
+        if (!native_fire_engine_ok())
+            return false;
+        auto &vars = self->vars;
+        const auto r_it = vars.find("r"), rs_it = vars.find("rspeed"), ang_it = vars.find("ang"),
+                   as_it = vars.find("angspeed"), cx_it = vars.find("centerx"), cy_it = vars.find("centery");
+        if (r_it == vars.end() || rs_it == vars.end() || ang_it == vars.end() || as_it == vars.end() ||
+            cx_it == vars.end() || cy_it == vars.end() || !native_plain(r_it->second) ||
+            !native_plain(rs_it->second) || !native_plain(ang_it->second) || !native_plain(as_it->second) ||
+            !native_plain(cx_it->second) || !native_plain(cy_it->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        r_it->second = value_number(r_it->second) - value_number(rs_it->second);
+        ang_it->second = value_number(ang_it->second) + value_number(as_it->second);
+        if (native_compare(r_it->second, Value{0.5}, 2))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        const double r = value_number(r_it->second), rad = value_number(ang_it->second) * 3.141592653589793 / 180;
+        *cv.x = value_number(cx_it->second) + r * std::cos(rad);
+        note_instance_geometry_write(&vars, "x");
+        *cv.y = value_number(cy_it->second) + -r * std::sin(rad);
+        note_instance_geometry_write(&vars, "y");
+        if (native_touches_heart(self)) {
+            const std::array<Value, 1> user{Value{std::int32_t{0}}};
+            call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
+        }
+        return true;
+    }
+    // The reaper bird's butterflies (obj_strangeman_butterfly), each step:
+    //   image_angle = direction; x = x + sin(siner / 2) * 2; y = y + cos(siner / 2) * 2
+    //   siner = siner + random(2)
+    [[gnu::noinline]] bool native_butterfly_step(const InstancePtr &self) {
+        if (!native_fire_engine_ok())
+            return false;
+        auto &vars = self->vars;
+        const auto siner_it = vars.find("siner");
+        if (siner_it == vars.end() || !native_plain(siner_it->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+        *cv.image_angle = *cv.direction;
+        note_instance_geometry_write(&vars, "image_angle");
+        const double half = value_number(siner_it->second) / 2.0;
+        *cv.x = value_number(*cv.x) + std::sin(half) * 2;
+        note_instance_geometry_write(&vars, "x");
+        *cv.y = value_number(*cv.y) + std::cos(half) * 2;
+        note_instance_geometry_write(&vars, "y");
+        siner_it->second = value_number(siner_it->second) + canonical_double(random) * 2;
+        return true;
+    }
+    [[gnu::noinline]] bool native_sinefire_step(const InstancePtr &self) {
+        if (!native_fire_engine_ok())
+            return false;
+        auto &vars = self->vars;
+        const auto s_it = vars.find("s"), sv_it = vars.find("sv"), sf_it = vars.find("sf");
+        const auto height = engine.find("room_height");
+        if (s_it == vars.end() || sv_it == vars.end() || sf_it == vars.end() || height == engine.end() ||
+            !native_plain(s_it->second) || !native_plain(sv_it->second) || !native_plain(sf_it->second) ||
+            !native_plain(height->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+        native_add_int(s_it->second, 1);
+        const Value wave = native_arith('/', s_it->second, sv_it->second);
+        *cv.x = value_number(*cv.x) + std::sin(value_number(wave)) * value_number(sf_it->second);
+        note_instance_geometry_write(&vars, "x");
+        Value limit = height->second;
+        native_add_int(limit, 100);
+        if (native_compare(*cv.y, limit, 6))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        const bool hit = native_touches_heart(self);
+        if (hit) {
+            const std::array<Value, 1> user{Value{std::int32_t{0}}};
+            call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
+        }
+        return true;
+    }
+    [[gnu::noinline]] bool native_orangeparticle_step(const InstancePtr &self) {
+        if (!native_fire_engine_ok())
+            return false;
+        auto &vars = self->vars;
+        const auto goal_it = vars.find("goalsize"), size_it = vars.find("size"), siner_it = vars.find("siner"),
+                   gg_it = vars.find("gg"), rr_it = vars.find("rr"), vv_it = vars.find("vv");
+        if (goal_it == vars.end() || size_it == vars.end() || siner_it == vars.end() || gg_it == vars.end() ||
+            rr_it == vars.end() || vv_it == vars.end() || !native_plain(goal_it->second) ||
+            !native_plain(size_it->second) || !native_plain(siner_it->second) || !native_plain(gg_it->second) ||
+            !native_plain(rr_it->second) || !native_plain(vv_it->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y) || !native_plain(*cv.image_alpha))
+            return false;
+        Value &size = size_it->second;
+        if (native_compare(goal_it->second, Value{value_number(size) + 0.1}, 6))
+            size = value_number(size) + 0.03;
+        if (native_compare(goal_it->second, Value{value_number(size) - 0.1}, 1))
+            size = value_number(size) - 0.03;
+        *cv.image_xscale = size;
+        note_instance_geometry_write(&vars, "image_xscale");
+        *cv.image_yscale = size;
+        note_instance_geometry_write(&vars, "image_yscale");
+        *cv.image_alpha = value_number(*cv.image_alpha) - 0.01;
+        if (native_compare(*cv.image_alpha, Value{0.01}, 1))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        native_add_int(siner_it->second, 1);
+        const double phase = value_number(native_arith('/', siner_it->second, gg_it->second));
+        *cv.x = value_number(*cv.x) + std::sin(phase) * value_number(rr_it->second);
+        note_instance_geometry_write(&vars, "x");
+        *cv.y = value_number(*cv.y) + std::cos(phase) * value_number(vv_it->second);
+        note_instance_geometry_write(&vars, "y");
+        return true;
+    }
+    // draw_self_border_true(offx, offy): the bones and blasters inside the battle box, cut at it.
+    // Every name is an instance variable:
+    //   l = 0; t = 0; w = sprite_width; h = sprite_height; offx = argument0; offy = argument1
+    //   ll = obj_lborder.x - x + 1 - offx; tt = global.idealborder[2] - y + 1 - offy
+    //   ww = x + w - obj_rborder.x - 1; hh = y + h - global.idealborder[3] - 1
+    //   if (ll > 0) l = l + ll; if (tt > 0) t = t + tt; if (ww > 0) w = w - ww; if (hh > 0) h = h - hh
+    //   w = round(w); h = round(h); l = round(l); t = round(t)
+    //   if (w + offx > 0 && h + offy > 0) if (l < w && t < h)
+    //     draw_sprite_part(sprite_index, image_index, l, t, w - l + offx, h - t + offy, x + l - offx, y + t - offy)
+    // The bytecode took about 0.4 ms a call on the DSi (Sans's bones: a third of the frame).
+    int native_border_code = -1;
+    std::size_t native_border_engine_frame = ~std::size_t{0}, native_border_engine_size = 0;
+    bool native_border_engine_clear = false;
+    CallTarget native_sprite_part_target{};
+    std::optional<double> native_global_element(std::string_view name, int index) const {
+        const auto base = globals.find(name);
+        if (base == globals.end())
+            return std::nullopt;
+        const auto *array = std::get_if<ArrayPtr>(&base->second);
+        if (!array || !*array)
+            return std::nullopt;
+        const auto length = (*array)->row_lengths.find(0);
+        if (length == (*array)->row_lengths.end() || index >= length->second)
+            return std::nullopt;
+        const auto *element = (*array)->elements.find(index);
+        if (!element || !native_plain(*element))
+            return std::nullopt;
+        return value_number(*element);
+    }
+    [[gnu::noinline]] bool native_border_draw(const InstancePtr &self, std::span<const Value> arguments) {
+        if (arguments.size() < 2 || !native_plain(arguments[0]) || !native_plain(arguments[1]))
+            return false;
+        if (native_border_engine_frame != frame || native_border_engine_size != engine.size()) {
+            native_border_engine_frame = frame;
+            native_border_engine_size = engine.size();
+            native_border_engine_clear = true;
+            for (const std::string_view name : {"l", "t", "w", "h", "offx", "offy", "ll", "tt", "ww", "hh"})
+                if (engine.contains(name))
+                    native_border_engine_clear = false;
+        }
+        if (!native_border_engine_clear)
+            return false;
+        const Instance *left_border = first_target_for_variable(759, self, {});
+        const Instance *right_border = first_target_for_variable(761, self, {});
+        if (!left_border || !right_border)
+            return false;
+        const auto lx = left_border->vars.find("x"), rx = right_border->vars.find("x");
+        if (lx == left_border->vars.end() || rx == right_border->vars.end() || !native_plain(lx->second) ||
+            !native_plain(rx->second))
+            return false;
+        const auto top_border = native_global_element("idealborder", 2),
+                   bottom_border = native_global_element("idealborder", 3);
+        if (!top_border || !bottom_border)
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y) || !native_plain(*cv.sprite_index) ||
+            !native_plain(*cv.image_xscale) || !native_plain(*cv.image_yscale))
+            return false;
+        const double x = value_number(*cv.x), y = value_number(*cv.y);
+        const int sprite_id = static_cast<int>(value_number(*cv.sprite_index));
+        double w = 0.0, h = 0.0;
+        if (assets.sprite_exists(sprite_id)) {
+            const auto &spr = assets.sprite(sprite_id);
+            w = static_cast<double>(spr.width) * value_number(*cv.image_xscale);
+            h = static_cast<double>(spr.height) * value_number(*cv.image_yscale);
+        }
+        const double offx = value_number(arguments[0]), offy = value_number(arguments[1]);
+        const double ll = value_number(lx->second) - x + 1 - offx;
+        const double tt = *top_border - y + 1 - offy;
+        const double ww = x + w - value_number(rx->second) - 1;
+        const double hh = y + h - *bottom_border - 1;
+        double l = 0.0, t = 0.0;
+        const Value zero{std::int32_t{0}};
+        if (native_compare(Value{ll}, zero, 6))
+            l = l + ll;
+        if (native_compare(Value{tt}, zero, 6))
+            t = t + tt;
+        if (native_compare(Value{ww}, zero, 6))
+            w = w - ww;
+        if (native_compare(Value{hh}, zero, 6))
+            h = h - hh;
+        w = std::nearbyint(w);
+        h = std::nearbyint(h);
+        l = std::nearbyint(l);
+        t = std::nearbyint(t);
+        auto &vars = self->vars;
+        vars["l"] = l;
+        vars["t"] = t;
+        vars["w"] = w;
+        vars["h"] = h;
+        vars["offx"] = arguments[0];
+        vars["offy"] = arguments[1];
+        vars["ll"] = ll;
+        vars["tt"] = tt;
+        vars["ww"] = ww;
+        vars["hh"] = hh;
+        if (native_compare(Value{w + offx}, zero, 6) && native_compare(Value{h + offy}, zero, 6) &&
+            native_compare(Value{l}, Value{w}, 1) && native_compare(Value{t}, Value{h}, 1)) {
+            const std::array<Value, 8> args{*cv.sprite_index, *cv.image_index, l, t, w - l + offx, h - t + offy,
+                                            x + l - offx, y + t - offy};
+            call_with_target(native_sprite_part_target, "draw_sprite_part", args, self, InstancePtr{});
+        }
         return true;
     }
     int native_antiwaver_code = -1;
@@ -6568,6 +6848,14 @@ struct GameSession::Impl {
             return native_snowfloor_draw(self);
         if (code == native_antiwaver_code)
             return native_antiwaver_draw(self);
+        if (code == native_sinefire_code)
+            return native_sinefire_step(self);
+        if (code == native_orangeparticle_code)
+            return native_orangeparticle_step(self);
+        if (code == native_cfire_code)
+            return native_cfire_step(self);
+        if (code == native_butterfly_code)
+            return native_butterfly_step(self);
         return false;
     }
     // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
@@ -7651,6 +7939,8 @@ struct GameSession::Impl {
             if (code == native_writer_code && self && !struct_self && native_writer_draw(self, other))
                 return std::monostate{};
         }
+        if (code == native_border_code && self && !struct_self && native_border_draw(self, arguments))
+            return std::monostate{};
 #if REGML_WII
         if (frame == 0 && depth < 4)
             report_wii_memory(package.code_name(static_cast<std::size_t>(code)));
