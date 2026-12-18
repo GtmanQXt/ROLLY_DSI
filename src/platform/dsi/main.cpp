@@ -27,6 +27,7 @@
 #if REGML_BLOCKSDS
 namespace regml {
 void dsi_install_crash_handler();
+void dsi_memory_guard_install();
 void dsi_profiler_start();
 bool dsi_profiler_save(const char *path);
 std::string g_dsi_profile_path;
@@ -199,6 +200,7 @@ int main(int argc, char **argv) {
 #endif
 #if REGML_BLOCKSDS
     regml::dsi_install_crash_handler();
+    regml::dsi_memory_guard_install();
 #else
     defaultExceptionHandler();
 #endif
@@ -206,7 +208,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi (v38: Hotland y Waterfall aun mas rapidos)\n", static_cast<int>(regml::version.size()),
+    std::printf("reGML %.*s DSi (v39: memoria a prueba de picos)\n", static_cast<int>(regml::version.size()),
                 regml::version.data());
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",

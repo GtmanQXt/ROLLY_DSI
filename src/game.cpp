@@ -36,6 +36,9 @@
 #if REGML_BLOCKSDS
 namespace regml {
 std::uint32_t dsi_free_heap_bytes();
+bool dsi_memory_guard_tripped() noexcept;
+void dsi_memory_guard_flushed() noexcept;
+void dsi_memory_guard_poll() noexcept;
 }
 #endif
 #endif
@@ -4106,6 +4109,19 @@ struct GameSession::Impl {
         std::printf("Poca RAM: scripts liberados (frame %lu)\n", static_cast<unsigned long>(frame));
         return linked.program(package, code);
     }
+#if REGML_BLOCKSDS
+    // The emergency reserve was spent during the last frame (platform/dsi/memguard.cpp): no script
+    // runs now, so every decoded script and every read-saving cache can go.
+    __attribute__((noinline, cold)) void dsi_recover_memory() {
+        linked.release_programs({}, true, true);
+        assets.release_memory();
+        std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
+        std::unordered_map<std::uint64_t, CollisionRoute>{}.swap(collision_routes);
+        for (auto &memo : collision_route_memo)
+            memo = {};
+        dsi_memory_guard_flushed();
+    }
+#endif
     // A script error used to end the game with an error screen. On the DSi the event that failed
     // stops there and the game goes on, like GameMaker's "Ignore": a missing variable in one
     // object should not cost the player their progress. Running out of RAM keeps its own path.
@@ -4997,8 +5013,15 @@ struct GameSession::Impl {
             return found->second;
         }
         const auto remember = [&](CollisionRoute route) {
+#if REGML_DSI
+            // ~32 bytes a route: 4096 keep it under 160 KB (the memo above catches the hot pairs).
+            if (collision_routes.size() >= 4096)
+                collision_routes.clear();
+            collision_routes.emplace(key, route);
+#else
             if (collision_routes.size() < 65536)
                 collision_routes.emplace(key, route);
+#endif
             memo = {key, route};
             return route;
         };
@@ -17627,6 +17650,11 @@ struct GameSession::Impl {
         throw Error(ErrorKind::unsupported, "engine built-in pending: " + std::string(name));
     }
     void tick(const KeyboardState &input, const KeyboardState &edges) {
+#if REGML_DSI && REGML_BLOCKSDS
+        if (dsi_memory_guard_tripped())
+            dsi_recover_memory();
+        dsi_memory_guard_poll();
+#endif
 #if REGML_DSI
         struct ProfileClock {
             using rep = std::int64_t;
