@@ -244,12 +244,13 @@ State *g_state = nullptr;
 
 // The battle window: BG2, an 8-bit bitmap at the start of VRAM C (48 KB; the console moved to
 // 48-64 KB for it) under the text on BG3. Its palette is 3-3-2 RGB, so palette index 0 is black.
-constexpr double kBattleScale = 0.6;
+constexpr double kBattleScale = 0.6; // the largest; a wide box is shown smaller to fit
 struct Battle {
     bool on = false;
     bool drawn = false; // set this step: copy the buffer at present
     double cx = 0, cy = 0;
     double sy = 96; // where cy shows: lower while a text box is up, so it does not cover the box
+    double scale = kBattleScale; // lower-screen pixels per room unit: smaller for a wide box
     std::vector<std::uint8_t> buf; // 256x192 palette indices, drawn in RAM and copied at present
     // Rows drawn this step, and those the screen still shows from the last copy: only they are
     // cleared and copied.
@@ -862,10 +863,10 @@ void battle_layout() noexcept {
 }
 // Room units to lower-screen pixels.
 double battle_x(double x) noexcept {
-    return (x - g_battle.cx) * kBattleScale + kWidth / 2.0;
+    return (x - g_battle.cx) * g_battle.scale + kWidth / 2.0;
 }
 double battle_y(double y) noexcept {
-    return (y - g_battle.cy) * kBattleScale + g_battle.sy;
+    return (y - g_battle.cy) * g_battle.scale + g_battle.sy;
 }
 struct Box {
     double left, top, right, bottom;
@@ -919,7 +920,10 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
     g_battle.cx = std::round((left + right) / 2);
     g_battle.cy = std::round((top + bottom) / 2);
     // Below the text box (enemy speech) when one is up, as long as the box still fits.
-    const double half = (bottom - top) / 2 * kBattleScale;
+    // The box and a margin fit the screen's width (Papyrus's wide box), at most kBattleScale.
+    g_battle.scale = std::min({kBattleScale, (kWidth - 8) / std::max(1.0, right - left + 10),
+                               (192 - 8) / std::max(1.0, bottom - top + 10)});
+    const double half = (bottom - top) / 2 * g_battle.scale;
     g_battle.sy = 96;
     if (s->shown_box_bottom > 0)
         g_battle.sy = std::round(std::max(96.0, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
@@ -967,7 +971,7 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
     };
     if (angle == 0 && !tinted && !dither) {
         // Most bullets: no turn, tint or fade. Texel steps in 16.16, one texel row per pixel row.
-        const double inv = 1.0 / kBattleScale;
+        const double inv = 1.0 / g_battle.scale;
         const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
         const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
         const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
@@ -998,7 +1002,7 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
         sn = std::sin(rad);
     }
     // Texel coordinates (16.16) of a pixel's centre, and their steps along a row and a column.
-    const double inv = 1.0 / kBattleScale;
+    const double inv = 1.0 / g_battle.scale;
     const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
     const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
     const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
@@ -1028,6 +1032,155 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
             out[dx] = static_cast<std::uint8_t>(((r >> 2) << 5) | ((g >> 2) << 2) | (bl >> 3));
         }
     }
+}
+
+namespace {
+// Fills a convex polygon given in lower-screen pixels: the pixels whose centre is inside, and at
+// least one pixel per row for shapes thinner than a pixel.
+void battle_fill_poly(const double *xs, const double *ys, int n, unsigned rgb, double alpha) noexcept {
+    if (!g_battle.on || g_battle.buf.empty() || n < 3 || !(alpha > 0.25))
+        return;
+    double min_y = ys[0], max_y = ys[0];
+    for (int k = 1; k < n; ++k) {
+        min_y = std::min(min_y, ys[k]);
+        max_y = std::max(max_y, ys[k]);
+    }
+    if (!std::isfinite(min_y + max_y))
+        return;
+    int top = static_cast<int>(std::floor(min_y + 0.5)), bottom = static_cast<int>(std::ceil(max_y - 0.5));
+    if (bottom <= top) {
+        top = static_cast<int>(std::floor((min_y + max_y) / 2));
+        bottom = top + 1;
+    }
+    top = std::max(0, top);
+    bottom = std::min(192, bottom);
+    if (top >= bottom)
+        return;
+    const auto index = static_cast<std::uint8_t>((((rgb >> 21) & 7) << 5) | (((rgb >> 13) & 7) << 2) | ((rgb >> 6) & 3));
+    const bool dither = alpha < 0.75;
+    bool any = false;
+    for (int dy = top; dy < bottom; ++dy) {
+        // The polygon's extent along this row (its centre line, clamped to the shape's height).
+        const double cy = std::clamp(dy + 0.5, min_y, max_y);
+        double lo = INFINITY, hi = -INFINITY;
+        for (int k = 0; k < n; ++k) {
+            const double ax = xs[k], ay = ys[k], bx = xs[(k + 1) % n], by = ys[(k + 1) % n];
+            if ((cy < std::min(ay, by)) || (cy > std::max(ay, by)))
+                continue;
+            if (ay == by) {
+                lo = std::min({lo, ax, bx});
+                hi = std::max({hi, ax, bx});
+                continue;
+            }
+            const double ix = ax + (cy - ay) * (bx - ax) / (by - ay);
+            lo = std::min(lo, ix);
+            hi = std::max(hi, ix);
+        }
+        if (!(lo <= hi))
+            continue;
+        int left = static_cast<int>(std::floor(lo + 0.5)), right = static_cast<int>(std::ceil(hi - 0.5));
+        if (right <= left) {
+            left = static_cast<int>(std::floor((lo + hi) / 2));
+            right = left + 1;
+        }
+        left = std::max(0, left);
+        right = std::min(kWidth, right);
+        std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
+        for (int dx = left; dx < right; ++dx)
+            if (!dither || !((dx ^ dy) & 1))
+                out[dx] = index;
+        any = any || left < right;
+    }
+    if (any) {
+        g_battle.top = std::min(g_battle.top, top);
+        g_battle.bottom = std::max(g_battle.bottom, bottom);
+    }
+}
+// A line as a quad at least one pixel wide; ends in room units, width in pixels.
+void battle_line_px(double x1, double y1, double x2, double y2, double width_px, unsigned rgb, double alpha) noexcept {
+    const double ax = battle_x(x1), ay = battle_y(y1), bx = battle_x(x2), by = battle_y(y2);
+    double dx = bx - ax, dy = by - ay;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    const double half = std::max(1.0, width_px) / 2;
+    if (len < 1e-9) {
+        const double xs[] = {ax - half, ax + half, ax + half, ax - half};
+        const double ys[] = {ay - half, ay - half, ay + half, ay + half};
+        battle_fill_poly(xs, ys, 4, rgb, alpha);
+        return;
+    }
+    const double nx = -dy / len * half, ny = dx / len * half;
+    const double xs[] = {ax + nx, bx + nx, bx - nx, ax - nx};
+    const double ys[] = {ay + ny, by + ny, by - ny, ay - ny};
+    battle_fill_poly(xs, ys, 4, rgb, alpha);
+}
+} // namespace
+
+void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
+                     double alpha) noexcept {
+    if (!g_battle.on || !std::isfinite(left + top + right + bottom))
+        return;
+    if (left > right)
+        std::swap(left, right);
+    if (top > bottom)
+        std::swap(top, bottom);
+    if (outline) {
+        // One room unit wide, at least a pixel.
+        dsi_battle_rect(left, top, right, top + 1, false, rgb, alpha);
+        dsi_battle_rect(left, bottom - 1, right, bottom, false, rgb, alpha);
+        dsi_battle_rect(left, top, left + 1, bottom, false, rgb, alpha);
+        dsi_battle_rect(right - 1, top, right, bottom, false, rgb, alpha);
+        return;
+    }
+    const double l = battle_x(left), r = battle_x(right), t = battle_y(top), b = battle_y(bottom);
+    const double xs[] = {l, r, r, l};
+    const double ys[] = {t, t, b, b};
+    battle_fill_poly(xs, ys, 4, rgb, alpha);
+}
+
+void dsi_battle_line(double x1, double y1, double x2, double y2, double width, unsigned rgb, double alpha) noexcept {
+    if (!g_battle.on || !std::isfinite(x1 + y1 + x2 + y2 + width))
+        return;
+    battle_line_px(x1, y1, x2, y2, std::fabs(width) * g_battle.scale, rgb, alpha);
+}
+
+void dsi_battle_triangle(double x1, double y1, double x2, double y2, double x3, double y3, bool outline,
+                         unsigned rgb, double alpha) noexcept {
+    if (!g_battle.on || !std::isfinite(x1 + y1 + x2 + y2 + x3 + y3))
+        return;
+    if (outline) {
+        battle_line_px(x1, y1, x2, y2, 1, rgb, alpha);
+        battle_line_px(x2, y2, x3, y3, 1, rgb, alpha);
+        battle_line_px(x3, y3, x1, y1, 1, rgb, alpha);
+        return;
+    }
+    const double xs[] = {battle_x(x1), battle_x(x2), battle_x(x3)};
+    const double ys[] = {battle_y(y1), battle_y(y2), battle_y(y3)};
+    battle_fill_poly(xs, ys, 3, rgb, alpha);
+}
+
+void dsi_battle_ellipse(double left, double top, double right, double bottom, bool outline, unsigned rgb,
+                        double alpha) noexcept {
+    if (!g_battle.on || !std::isfinite(left + top + right + bottom))
+        return;
+    constexpr int kSides = 24;
+    const double cx = (left + right) / 2, cy = (top + bottom) / 2;
+    const double rx = std::fabs(right - left) / 2, ry = std::fabs(bottom - top) / 2;
+    double xs[kSides], ys[kSides];
+    for (int k = 0; k < kSides; ++k) {
+        const double a = k * (2 * 3.141592653589793 / kSides);
+        xs[k] = cx + rx * std::cos(a);
+        ys[k] = cy + ry * std::sin(a);
+    }
+    if (outline) {
+        for (int k = 0; k < kSides; ++k)
+            battle_line_px(xs[k], ys[k], xs[(k + 1) % kSides], ys[(k + 1) % kSides], 1, rgb, alpha);
+        return;
+    }
+    for (int k = 0; k < kSides; ++k) {
+        xs[k] = battle_x(xs[k]);
+        ys[k] = battle_y(ys[k]);
+    }
+    battle_fill_poly(xs, ys, kSides, rgb, alpha);
 }
 
 void dsi_subtext_release_console() noexcept {
@@ -1072,6 +1225,10 @@ void dsi_battle_set(bool, double, double, double, double) noexcept {}
 bool dsi_battle_on() noexcept { return false; }
 bool dsi_battle_routing = false;
 bool dsi_battle_covers(double, double, double, double, double) noexcept { return false; }
+void dsi_battle_rect(double, double, double, double, bool, unsigned, double) noexcept {}
+void dsi_battle_line(double, double, double, double, double, unsigned, double) noexcept {}
+void dsi_battle_triangle(double, double, double, double, double, double, bool, unsigned, double) noexcept {}
+void dsi_battle_ellipse(double, double, double, double, bool, unsigned, double) noexcept {}
 void dsi_battle_blit(const unsigned short *, int, int, double, double, double, double, double, unsigned,
                      double) noexcept {}
 } // namespace regml

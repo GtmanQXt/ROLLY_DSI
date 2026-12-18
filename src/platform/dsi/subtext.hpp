@@ -68,4 +68,14 @@ bool dsi_battle_covers(double x, double y, double world_w, double world_h, doubl
 void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
                      double world_h, double angle, unsigned tint, double alpha) noexcept;
 
+// Shapes drawn by an instance that belongs below, in room units; rgb is 0xRRGGBB, alpha 0-1.
+// A rectangle covers [left, right) x [top, bottom); width is a line's thickness.
+void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
+                     double alpha) noexcept;
+void dsi_battle_line(double x1, double y1, double x2, double y2, double width, unsigned rgb, double alpha) noexcept;
+void dsi_battle_triangle(double x1, double y1, double x2, double y2, double x3, double y3, bool outline,
+                         unsigned rgb, double alpha) noexcept;
+void dsi_battle_ellipse(double left, double top, double right, double bottom, bool outline, unsigned rgb,
+                        double alpha) noexcept;
+
 } // namespace regml

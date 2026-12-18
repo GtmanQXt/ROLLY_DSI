@@ -6107,7 +6107,13 @@ struct GameSession::Impl {
         const double top = value_number(*found[2]->ensure_cached_vars().y);
         const double bottom = value_number(*found[3]->ensure_cached_vars().y);
         // The menus' box is about 575 wide; the window below is 427 by 320 room units.
-        const bool attack = right - left > 0 && right - left <= 430 && bottom - top > 0 && bottom - top <= 330;
+        // The monster's turn (global.mnfight 1: its speech, 2: its attack), whatever the box's size
+        // (Papyrus's bones run in a wide box); or a box small enough for an attack.
+        int mnfight = 0;
+        if (const auto found = globals.find("mnfight"); found != globals.end())
+            mnfight = static_cast<int>(value_number(found->second));
+        const bool sized = right - left > 0 && bottom - top > 0;
+        const bool attack = sized && ((right - left <= 430 && bottom - top <= 330) || mnfight == 1 || mnfight == 2);
         dsi_battle_set(attack, left, top, right, bottom);
     }
     bool dsi_battle_below(int object) const {

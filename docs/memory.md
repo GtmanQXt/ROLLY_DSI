@@ -163,3 +163,14 @@ En el ataque de fuego de Toriel (~59 blt_minihelix) un paso costaba ~65 ms en el
 - subtext.cpp: el corazón (spr_heart, icono) se coloca junto a las opciones de un menú de
   combate, que escribe un text writer (antes solo junto a texto de menú). Con el corazón allí y
   fuera de los ataques no se dibuja arriba (icon_beside_writer).
+
+## v50: el resto del combate abajo
+
+- Formas de una instancia que va abajo (draw_rectangle, draw_line(_width), draw_triangle,
+  draw_circle, draw_ellipse) se dibujan en la ventana de abajo (subtext.cpp dsi_battle_rect/line/
+  triangle/ellipse: polígono convexo relleno, al menos un píxel de grosor, alpha < 0.75 tramado,
+  < 0.25 no se dibuja). Las usan huesos de plataforma, líneas de aviso, láseres, lanzas de Undyne.
+- La fase de ataque también es el turno del monstruo (global.mnfight 1 o 2), con el cuadro de
+  cualquier tamaño (Papyrus usa uno ancho). La escala de abajo es 0.6 o menos, para que el cuadro
+  quepa: g_battle.scale.
+- Falta: texto dibujado por balas (draw_text) y superficies; siguen arriba.

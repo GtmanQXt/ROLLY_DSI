@@ -42,6 +42,9 @@ class Canvas {
     void clear_transparent() noexcept;
     void color(std::uint32_t gml_bgr) noexcept;
     void alpha(double alpha);
+    // The draw colour (0xRRGGBB) and alpha (0-255) shapes use.
+    [[nodiscard]] std::uint32_t draw_rgb() const noexcept { return rgb_; }
+    [[nodiscard]] unsigned draw_alpha() const noexcept { return alpha_; }
     void blend_enable(bool enabled) noexcept;
     void blend_mode(int source_rgb,
                     int destination_rgb,

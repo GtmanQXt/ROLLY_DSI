@@ -2646,6 +2646,12 @@ std::array<double, 2> GameAssets::transform_point(double x, double y) const noex
     return {(x - view_x_) * view_sx_ + port_x_, (y - view_y_) * view_sy_ + port_y_};
 }
 void GameAssets::draw_circle(Canvas &canvas, double x, double y, double radius, bool outline) const {
+#if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on()) {
+        dsi_battle_ellipse(x - radius, y - radius, x + radius, y + radius, outline, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+#endif
     const auto center = transform_point(x, y);
     const double center_x = center[0], center_y = center[1];
     const double radius_x = std::fabs(radius * view_sx_);
@@ -2657,18 +2663,36 @@ void GameAssets::draw_circle(Canvas &canvas, double x, double y, double radius, 
                        outline);
 }
 void GameAssets::draw_line(Canvas &canvas, double x1, double y1, double x2, double y2, double width) const {
+#if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on()) {
+        dsi_battle_line(x1, y1, x2, y2, width, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+#endif
     const auto start = transform_point(x1, y1), end = transform_point(x2, y2);
     const double scale = std::sqrt(std::fabs(view_sx_ * view_sy_));
     canvas.line(start[0], start[1], end[0], end[1], width * scale);
 }
 void GameAssets::draw_triangle(
     Canvas &canvas, double x1, double y1, double x2, double y2, double x3, double y3, bool outline) const {
+#if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on()) {
+        dsi_battle_triangle(x1, y1, x2, y2, x3, y3, outline, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+#endif
     const auto first = transform_point(x1, y1), second = transform_point(x2, y2),
                third = transform_point(x3, y3);
     canvas.triangle(first[0], first[1], second[0], second[1], third[0], third[1], outline);
 }
 void GameAssets::draw_ellipse(
     Canvas &canvas, double x1, double y1, double x2, double y2, bool outline) const {
+#if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on()) {
+        dsi_battle_ellipse(x1, y1, x2, y2, outline, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+#endif
     const auto first = transform_point(x1, y1), second = transform_point(x2, y2);
     canvas.ellipse(first[0], first[1], second[0], second[1], outline);
 }
@@ -2685,6 +2709,12 @@ void GameAssets::draw_round_rectangle(Canvas &canvas,
                            std::fabs(radius_y * view_sy_), outline);
 }
 void GameAssets::rectangle(Canvas &canvas, double x1, double y1, double x2, double y2, bool outline) const {
+#if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on()) {
+        dsi_battle_rect(x1, y1, x2 + 1, y2 + 1, outline, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+#endif
     canvas.rectangle((x1 - view_x_) * view_sx_ + port_x_, (y1 - view_y_) * view_sy_ + port_y_,
                      (x2 + 1 - view_x_) * view_sx_ + port_x_, (y2 + 1 - view_y_) * view_sy_ + port_y_,
                      outline);
