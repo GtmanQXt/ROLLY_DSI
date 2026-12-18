@@ -5965,7 +5965,34 @@ struct GameSession::Impl {
 #endif
     // Called by event() for each event code, out of line: a check inside execute() made the
     // compiler build the whole interpreter loop worse (about 6% slower everywhere).
+#if REGML_BLOCKSDS
+    // obj_dialoguer's Draw event places its writer's text and draws the dialogue box (two
+    // draw_rectangle calls). With the dialogue only on the lower screen it still runs, without the box.
+    int dsi_dialoguer_draw_code = -2;
+    bool dsi_hide_dialogue_box = false;
+    // The talking portraits are obj_face* instances drawn by default (no Draw event). Hidden on the
+    // upper screen during a dialogue; Flowey's uses his map sprite, so the sprite cannot tell.
+    std::vector<std::uint8_t> dsi_portrait_objects;
+    bool dsi_hide_portrait(int object) {
+        if (!dsi_subtext_bottom_only() || !dsi_subtext_dialogue_shown() || object < 0)
+            return false;
+        if (dsi_portrait_objects.size() != objects.size()) {
+            dsi_portrait_objects.assign(objects.size(), 0);
+            for (std::size_t o = 0; o < objects.size(); ++o)
+                dsi_portrait_objects[o] = objects[o].name.starts_with("obj_face") ? 1 : 0;
+        }
+        return static_cast<std::size_t>(object) < dsi_portrait_objects.size() &&
+               dsi_portrait_objects[static_cast<std::size_t>(object)] != 0;
+    }
+#endif
     [[gnu::noinline]] bool native_event(int code, const InstancePtr &self) {
+#if REGML_BLOCKSDS
+        if (dsi_dialoguer_draw_code == -2) {
+            const auto found = code_ids.find("gml_Object_obj_dialoguer_Draw_0");
+            dsi_dialoguer_draw_code = found == code_ids.end() ? -1 : found->second;
+        }
+        dsi_hide_dialogue_box = code >= 0 && code == dsi_dialoguer_draw_code && dsi_subtext_bottom_only();
+#endif
         if (native_lava_code == -2)
             detect_native_scripts();
         if (code < 0)
@@ -6572,6 +6599,9 @@ struct GameSession::Impl {
                 const double letter_sy = value_number(get(s_vtextscale, "vtextscale")) * halfscale;
                 const char letter_char = static_cast<char>(myletter);
                 const std::string_view letter = myletter < 0 ? std::string_view{} : std::string_view(&letter_char, 1);
+#if REGML_BLOCKSDS
+                if (!dsi_subtext_bottom_only())
+#endif
                 native_draw_letter(finalx, finaly, letter, letter_sx, letter_sy, angle, self, other);
 #if REGML_BLOCKSDS
                 {
@@ -15089,6 +15119,10 @@ struct GameSession::Impl {
             switch (jump) { case 31: goto jump_31; case 32: goto jump_32; case 33: goto jump_33; case 34: goto jump_34; case 35: goto jump_35; case 36: goto jump_36; case 37: goto jump_37; case 38: goto jump_38; case 39: goto jump_39; case 40: goto jump_40; case 41: goto jump_41; case 42: goto jump_42; case 43: goto jump_43; case 44: goto jump_44; case 45: goto jump_45; case 46: goto jump_46; case 47: goto jump_47; case 48: goto jump_48; case 49: goto jump_49; case 50: goto jump_50; case 51: goto jump_51; case 52: goto jump_52; case 53: goto jump_53; case 54: goto jump_54; case 55: goto jump_55; case 56: goto jump_56; case 57: goto jump_57; case 58: goto jump_58; case 59: goto jump_59; case 60: goto jump_60; case 61: goto jump_61; case 62: goto jump_62; case 63: goto jump_63; case 64: goto jump_64; case 65: goto jump_65; case 66: goto jump_66; case 67: goto jump_67; case 68: goto jump_68; case 69: goto jump_69; case 70: goto jump_70; case 71: goto jump_71; case 72: goto jump_72; case 73: goto jump_73; case 74: goto jump_74; case 75: goto jump_75; case 76: goto jump_76; case 77: goto jump_77; default: break; } // gen-jump
             jump_31: // gen-jump
             if (name == "draw_rectangle") {
+#if REGML_BLOCKSDS
+                if (dsi_hide_dialogue_box)
+                    return std::monostate{};
+#endif
                 assets.rectangle(current_canvas(), n(0), n(1), n(2), n(3), n(4) != 0);
                 return std::monostate{};
             }
@@ -17832,6 +17866,7 @@ struct GameSession::Impl {
         if (dsi_memory_guard_tripped())
             dsi_recover_memory();
         dsi_memory_guard_poll();
+        dsi_hide_dialogue_box = false;
 #endif
 #if REGML_DSI
         struct ProfileClock {
@@ -18870,7 +18905,11 @@ struct GameSession::Impl {
                     } else {
                         animated_sprite = number(*cv.sprite_index);
                         old_index = value_number(*cv.image_index);
-                        if (animated_sprite >= 0)
+                        if (animated_sprite >= 0
+#if REGML_BLOCKSDS
+                            && !dsi_hide_portrait(i->object)
+#endif
+                        )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,
                                                value_number(*cv.x) +
                                                    (draw_layer ? draw_layer->x - draw_layer->origin_x : 0),

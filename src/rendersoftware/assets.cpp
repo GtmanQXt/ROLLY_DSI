@@ -3232,8 +3232,9 @@ void GameAssets::draw_sprite(Canvas &canvas,
     const auto &r = regions_[region_index].region;
     const double ox = (r.tx - spr.ox) * sx, oy = (r.ty - spr.oy) * sy;
 #if REGML_BLOCKSDS
-    if (angle == 0)
-        dsi_subtext_sprite(unpack_sprite_reference(id), static_cast<unsigned>(index), x, y, sx, sy, alpha);
+    if (angle == 0 &&
+        dsi_subtext_sprite(unpack_sprite_reference(id), static_cast<unsigned>(index), x, y, sx, sy, alpha))
+        return;
 #endif
     if (angle == 0) {
         blit(canvas, r, x + ox, y + oy, sx, sy, 0, color, alpha);

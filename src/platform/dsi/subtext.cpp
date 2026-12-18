@@ -108,6 +108,8 @@ volatile std::uint16_t *screen() noexcept {
 
 struct State {
     int fd = -1;
+    bool dialogue_on_top = false; // dialogos-arriba.txt next to data.win: keep the upper copy too
+    bool had_writer = false;      // a text writer drew in the last step
     std::vector<std::uint32_t> font_offsets;
     std::vector<Font> fonts;
     std::vector<FaceSprite> faces;
@@ -543,6 +545,13 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
         }
         state->letters.reserve(256);
         state->shown_letters.reserve(256);
+        {
+            const int top = ::open((dir / "dialogos-arriba.txt").string().c_str(), O_RDONLY);
+            state->dialogue_on_top = top >= 0;
+            if (top >= 0)
+                ::close(top);
+        }
+        std::printf(state->dialogue_on_top ? "Dialogos arriba y abajo\n" : "Dialogos solo abajo\n");
         g_state = state.release();
     } catch (const std::bad_alloc &) {
         ::close(fd);
@@ -629,24 +638,35 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
     }
 }
 
-void dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
+bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
                         double alpha) noexcept {
     auto *s = g_state;
     if (!s || s->faces.empty() || sprite < 0 || !(alpha > 0) || !(scale_x > 0) || !(scale_y > 0))
-        return;
+        return false;
     const int face = s->find_face(static_cast<std::uint32_t>(sprite));
     if (face < 0)
-        return;
+        return false;
     const auto &f = s->faces[static_cast<std::size_t>(face)];
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
     auto &list = f.kind == 1 ? s->icons : s->face_draws;
+    // A portrait (not the menu heart) beside a dialogue shows only below.
+    const bool only_below = f.kind != 1 && s->had_writer && !s->dialogue_on_top;
     if (list.size() >= 8)
-        return;
+        return only_below;
     try {
         list.push_back(Face{face, frame, round(x - f.ox * scale_x), round(y - f.oy * scale_y),
                             round(std::min(scale_x, 8.0) * 256), round(std::min(scale_y, 8.0) * 256)});
     } catch (const std::bad_alloc &) {
     }
+    return only_below;
+}
+
+bool dsi_subtext_bottom_only() noexcept {
+    return g_state && !g_state->dialogue_on_top;
+}
+
+bool dsi_subtext_dialogue_shown() noexcept {
+    return g_state && g_state->had_writer;
 }
 
 void dsi_subtext_present() noexcept {
@@ -654,6 +674,7 @@ void dsi_subtext_present() noexcept {
     if (!s)
         return;
     // Portraits only show with a text writer on screen.
+    s->had_writer = std::any_of(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
     if (s->writers.empty())
         s->face_draws.clear();
     if (s->letters == s->shown_letters && s->face_draws == s->shown_faces && s->icons == s->shown_icons)
@@ -715,7 +736,9 @@ void dsi_subtext_letter(const void *, double, double, double, double, int, unsig
 bool dsi_subtext_needs_writer(const void *) noexcept { return false; }
 bool dsi_subtext_writer_drawing = false;
 void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double) noexcept {}
-void dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept {}
+bool dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept { return false; }
+bool dsi_subtext_bottom_only() noexcept { return false; }
+bool dsi_subtext_dialogue_shown() noexcept { return false; }
 void dsi_subtext_present() noexcept {}
 bool dsi_subtext_active() noexcept {
     return false;

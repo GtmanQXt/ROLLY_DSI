@@ -28,8 +28,14 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
 // A sprite drawn this step; portraits (sprites the fontpack has) go beside the text, the cursor
 // heart beside menu text. (x, y) is
 // where the sprite's origin is drawn, in room units.
-void dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
+// Returns true when the sprite is a dialogue portrait that should not be drawn on the upper screen.
+bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
                         double alpha) noexcept;
+// Dialogue shows only on the lower screen: its letters, box and portraits are not drawn above.
+// On unless dialogos-arriba.txt is next to data.win (or regml-dsi.fontpack is missing).
+bool dsi_subtext_bottom_only() noexcept;
+// Whether a text writer (a dialogue, not a menu) drew in the last step.
+bool dsi_subtext_dialogue_shown() noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
 // Whether regml-dsi.fontpack was loaded.

@@ -70,3 +70,12 @@ frame; 8/8 tests and the 6 reference hashes. Average frame time unchanged (17.1 
 frames). With more RAM free, a monster's death dust is drawn in full again (up to the 150-column
 cap), so those battle frames cost more than in v39, where the dust was mostly skipped for lack of
 RAM. The texture RAM cache now also has room to work, which saves SD reads on hardware.
+
+# Dialogue only on the lower screen (v41)
+
+With `regml-dsi.fontpack` present, dialogue now shows only on the lower screen: on the upper one
+the text writer's letters, the dialogue box (`obj_dialoguer`'s Draw event still runs, without its
+`draw_rectangle` calls) and the talking portraits (fontpack portraits, and `obj_face*` instances
+while a dialogue is shown, which covers Flowey's portrait, drawn with his map sprite) are not drawn.
+Menus and the battle interface stay on the upper screen. To get the old behaviour (dialogue on both
+screens), put an empty file named `dialogos-arriba.txt` next to data.win.
