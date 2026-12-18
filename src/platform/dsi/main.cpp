@@ -16,6 +16,11 @@
 #endif
 #include <exception>
 #include <fat.h>
+#if REGML_BLOCKSDS
+#include <dirent.h>
+#include <fcntl.h>
+#include <filesystem.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -107,6 +112,58 @@ bool path_exists(const std::filesystem::path &path) noexcept {
     std::error_code ec;
     return std::filesystem::exists(path, ec) && !ec;
 }
+
+#if REGML_BLOCKSDS
+// Whether the .nds at `path` is the program now running: same game code and header CRC as the
+// header the launcher loaded, and it carries a NitroFS file table.
+bool is_running_rom(const char *path) noexcept {
+    const int fd = ::open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    unsigned char header[0x160];
+    const bool read_all = ::read(fd, header, sizeof header) == static_cast<ssize_t>(sizeof header);
+    ::close(fd);
+    if (!read_all)
+        return false;
+    const tNDSHeader &own = isDSiMode() ? __DSiHeader->ndshdr : *__NDSHeader;
+    std::uint16_t crc = 0;
+    std::uint32_t fnt_size = 0;
+    std::memcpy(&crc, header + 0x15E, sizeof crc);
+    std::memcpy(&fnt_size, header + 0x44, sizeof fnt_size);
+    return std::memcmp(header + 0x0C, own.gameCode, 4) == 0 && crc == own.headerCRC16 && fnt_size != 0;
+}
+
+// Mounts the files packed inside this .nds as nitro:/. BlocksDS finds the .nds from argv[0], which
+// the launcher (or, on the DSi, its device list) provides; if that fails, look for this ROM on the
+// SD card by its header.
+bool mount_nitrofs() noexcept {
+    if (nitroFSInit(nullptr))
+        return true;
+    for (const char *folder : {"sd:/", "sd:/roms/nds/", "sd:/nds/", "sd:/_nds/"}) {
+        DIR *dir = ::opendir(folder);
+        if (!dir)
+            continue;
+        while (const dirent *entry = ::readdir(dir)) {
+            const std::string name = entry->d_name;
+            if (name.size() < 5)
+                continue;
+            std::string extension = name.substr(name.size() - 4);
+            for (auto &c : extension)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (extension != ".nds")
+                continue;
+            const std::string path = std::string(folder) + name;
+            if (is_running_rom(path.c_str()) && nitroFSInit(path.c_str())) {
+                ::closedir(dir);
+                std::printf("NitroFS: %s\n", path.c_str());
+                return true;
+            }
+        }
+        ::closedir(dir);
+    }
+    return false;
+}
+#endif
 
 void ensure_directory_exists(const std::filesystem::path &dir) noexcept {
     std::error_code ec;
@@ -240,26 +297,38 @@ int main(int argc, char **argv) {
         std::printf("FAT mounted\n");
         std::fflush(stdout);
 
+        // The game and its packs come from inside this .nds (nitro:/reGML/, made by
+        // `regml build-nds`) when it carries them, otherwise from the SD card as before.
+        bool nitro_mounted = false;
+#if REGML_BLOCKSDS
+        nitro_mounted = mount_nitrofs();
+        std::printf(nitro_mounted ? "NitroFS montado\n" : "Sin NitroFS: se lee la SD\n");
+#endif
         std::filesystem::path package = "/reGML/data.win";
         if (argc > 1 && argv[1] && argv[1][0] != '\0') {
             package = argv[1];
+        } else if (nitro_mounted && path_exists("nitro:/reGML/data.win")) {
+            package = "nitro:/reGML/data.win";
         } else if (path_exists("sd:/reGML/data.win")) {
             package = "sd:/reGML/data.win";
         }
 
         std::printf("Package: %s\n", package.string().c_str());
         std::fflush(stdout);
+        const bool package_in_rom = package.string().rfind("nitro:", 0) == 0;
 
         regml::PlayOptions options;
         const std::string pkg_str = package.string();
-        if (pkg_str.rfind("sd:", 0) == 0 || path_exists("sd:/")) {
+        if (pkg_str.rfind("sd:", 0) == 0 || package_in_rom || path_exists("sd:/")) {
             options.save_directory = "sd:/reGML/saves";
         } else {
             options.save_directory = "/reGML/saves";
         }
         ensure_directory_exists(options.save_directory);
         options.speed_controls = true;
-        const auto game_directory = package.parent_path();
+        // Settings files (speed, debug overlay, profiler...) and their logs live on the SD card:
+        // the .nds is read-only.
+        const auto game_directory = package_in_rom ? std::filesystem::path("sd:/reGML") : package.parent_path();
         if (path_exists(game_directory / "regml-speed.txt")) {
             std::ifstream sf(game_directory / "regml-speed.txt");
             std::string raw;
