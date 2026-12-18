@@ -38,6 +38,11 @@ bool dsi_subtext_bottom_only() noexcept;
 bool dsi_subtext_dialogue_shown() noexcept;
 // Whether the sprite is a portrait the lower screen can show (a spr_face* in the fontpack).
 bool dsi_subtext_is_face(int sprite) noexcept;
+// The title menu (room_intromenu): its text shows larger below and not above, except the
+// copyright line at the bottom, which stays above only.
+void dsi_subtext_set_title_menu(bool on) noexcept;
+// Whether menu text at room y belongs only to the lower screen.
+bool dsi_subtext_menu_only_below(double y) noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
 // Whether regml-dsi.fontpack was loaded.

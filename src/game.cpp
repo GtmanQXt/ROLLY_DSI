@@ -5438,6 +5438,9 @@ struct GameSession::Impl {
         for (auto &i : snapshot)
             event(i, 7, 4);
         wiiu_load_trace("enter.end");
+#if REGML_BLOCKSDS
+        dsi_subtext_set_title_menu(room.name == "room_intromenu");
+#endif
         std::cout << "Entered room " << id << ": " << room.name << " (" << instances.size() << " instances)"
                   << std::endl;
     }

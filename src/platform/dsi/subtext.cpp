@@ -33,6 +33,8 @@ constexpr std::uint16_t kWhite = 0xFFFF;
 constexpr int kMaxLine = 20;
 // Menus (text drawn outside a writer) show a little larger than in the game when they fit.
 constexpr int kMenuZoom = 320; // 1.25 in 1/256 units
+constexpr int kTitleZoom = 512; // the title menu, alone on the lower screen
+constexpr double kTitleCopyrightY = 220; // room y of the title's copyright line
 // The writer id that menu letters use.
 constexpr char kMenuTag = 0;
 
@@ -109,6 +111,7 @@ volatile std::uint16_t *screen() noexcept {
 struct State {
     int fd = -1;
     bool dialogue_on_top = false; // dialogos-arriba.txt next to data.win: keep the upper copy too
+    bool title_menu = false;     // room_intromenu
     bool had_writer = false;      // a text writer drew in the last step
     std::vector<std::uint32_t> font_offsets;
     std::vector<Font> fonts;
@@ -457,7 +460,7 @@ void lay_out(State &s) {
             // A little larger than in the game, as long as it fits what is left of the screen.
             const int height = std::max(1, bottom - top);
             const int avail_height = std::max(16, kRows - kBorder - 4 - cursor);
-            fit = std::min({kMenuZoom, avail * 256 / span, avail_height * 256 / height});
+            fit = std::min({s.title_menu ? kTitleZoom : kMenuZoom, avail * 256 / span, avail_height * 256 / height});
             fit = std::max(fit, 64);
             base_x = std::max(kMargin, (kWidth - span * fit / 256) / 2);
         } else if (writer.line_height > kMaxLine) {
@@ -625,6 +628,8 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
     if (!s || dsi_subtext_writer_drawing || character == ' ' || !(scale_x > 0) || !(scale_y > 0) ||
         s->letters.size() >= 2048)
         return;
+    if (s->title_menu && y >= kTitleCopyrightY)
+        return;
     const auto round = [](double v) { return static_cast<int>(std::lround(std::isfinite(v) ? v : 0)); };
     try {
         if (!writer_of(*s, &kMenuTag)) {
@@ -669,6 +674,15 @@ bool dsi_subtext_bottom_only() noexcept {
 
 bool dsi_subtext_dialogue_shown() noexcept {
     return g_state && g_state->had_writer;
+}
+
+void dsi_subtext_set_title_menu(bool on) noexcept {
+    if (g_state)
+        g_state->title_menu = on;
+}
+
+bool dsi_subtext_menu_only_below(double y) noexcept {
+    return g_state && g_state->title_menu && !g_state->dialogue_on_top && y < kTitleCopyrightY;
 }
 
 bool dsi_subtext_is_face(int sprite) noexcept {
@@ -750,6 +764,8 @@ bool dsi_subtext_sprite(int, unsigned, double, double, double, double, double) n
 bool dsi_subtext_bottom_only() noexcept { return false; }
 bool dsi_subtext_dialogue_shown() noexcept { return false; }
 bool dsi_subtext_is_face(int) noexcept { return false; }
+void dsi_subtext_set_title_menu(bool) noexcept {}
+bool dsi_subtext_menu_only_below(double) noexcept { return false; }
 void dsi_subtext_present() noexcept {}
 bool dsi_subtext_active() noexcept {
     return false;

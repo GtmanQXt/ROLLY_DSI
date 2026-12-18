@@ -101,3 +101,9 @@ spr_face* se copian abajo y no se dibujan arriba.
 Arriba el retrato se escondía solo si en el paso anterior había un texto en pantalla.
 Entre páginas del diálogo hay un paso sin texto, y el retrato aparecía arriba un instante.
 Ahora los retratos (spr_face* y obj_face*) nunca se dibujan arriba en modo "solo abajo".
+
+## v45: menú de título solo abajo
+
+En room_intromenu el texto del menú (y las pantallas de instrucciones y de nombre) se
+dibuja solo en la pantalla de abajo, hasta 2x de tamaño. La línea del copyright (y >= 220)
+queda solo arriba y no cuenta para el tamaño de abajo. Con dialogos-arriba.txt no cambia nada.

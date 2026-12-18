@@ -3910,6 +3910,9 @@ void GameAssets::draw_text(Canvas &canvas,
             dsi_subtext_menu_letter(font, ch, x + mx * sx, y + my * sy, static_cast<int>(color & 0xFFFFFF), sx, sy);
             mx += f.glyphs[ch].shift;
         }
+        // The title menu shows only on the lower screen.
+        if (dsi_subtext_menu_only_below(y))
+            return;
     }
 #endif
 
