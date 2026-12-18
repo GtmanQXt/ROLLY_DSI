@@ -152,6 +152,9 @@ The full history of the port is in the git log (`DSi ...` commits).
 
 ## Credits
 
+Rolly DS is developed and maintained by **[GtmanQXt](https://github.com/GtmanQXt)**. The people and
+projects below are credited for their work; they are not maintainers of this repository.
+
 * **[reGML](https://github.com/TimGoTheCreator/reGML)** by **TimGoTheCreator (Tymofiy Zakharchuk)**:
   the GameMaker runner Rolly DS is built on, including its experimental DSi branch. Rolly DS is a fork
   of reGML. Its original README is in [docs/reGML-README.md](docs/reGML-README.md).
