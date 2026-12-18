@@ -193,3 +193,21 @@ jugador junto al hoyo: 34.7 ms por frame antes, 27.1 después (la consola marcab
   llamada por palabra (unas 4000 por frame en esta sala).
 - Queda: alarmas (12 lecturas dispersas por instancia, ~0.7 ms), eventos (685/frame),
   colisiones (238/frame), dibujo de ~350 tiles visibles.
+
+## v52: colisiones solo con lo cercano
+
+Misma sala (room_tundra7), simulador: 27.1 ms (v51) → 22.5 ms. 360 frames de prueba
+(patear la bola, caminar, chocar con paredes) salen idénticos píxel a píxel a v51.
+
+- Los scripts de la bola de nieve (obj_rollsnow) son poco (~0.65 ms); el coste es el motor
+  recorriendo ~200 instancias, casi todas sólidos sin código (75 obj_golfedge, 42
+  obj_solidsmall...).
+- Eventos de colisión: con pocas fuentes (paso "brute force") cada fuente probaba todas las
+  instancias (238 collides/frame). Ahora toma candidatos de la rejilla espacial que ya usa
+  place_meeting (spatial_order = índice en collision_instances), en el mismo orden. Si un
+  evento cambia la geometría, el resto se prueba entero como antes; si un candidato no cuadra,
+  pasa al recorrido completo.
+- Alarmas: se saltan instancias de objetos sin ningún evento (ni heredado): no tienen alarma
+  que disparar ni código propio que las lea.
+- Tile: campos usados al dibujar juntos al principio del struct; con tiles_generation sin
+  cambios no se vuelven a comparar x, y, escala.

@@ -497,28 +497,35 @@ struct Background {
     bool foreground = false;
 };
 struct Tile {
-    int id = -1, element_id = -1;
-    int cell_x = -1, cell_y = -1;
-    double x = 0, y = 0;
-    int source_x = 0, source_y = 0, width = 0, height = 0, depth = 0;
-    double sx = 1, sy = 1;
-    unsigned color = 0xffffffff;
-    int layer_id = -1;
-    std::uint32_t transform = 0;
-    std::uint32_t tile_data = 0;
-    std::uint32_t tileset_index = 0;
-    bool modern_tileset = false, sprite_tile = false, visible = true;
-    // Integer bounds in room pixels, so the draw loop can skip offscreen tiles without
-    // floating point (soft-float on the DSi). Recomputed when x, y, size or scale change.
-    mutable bool cull_ready = false;
-    mutable int cull_width = 0, cull_height = 0;
-    mutable std::uint64_t cull_x_bits = 0, cull_y_bits = 0, cull_sx_bits = 0, cull_sy_bits = 0;
-    mutable int cull_x0 = 0, cull_y0 = 0, cull_x1 = 0, cull_y1 = 0;
-    // Whole-pixel position at scale 1, which lets the DSi draw the tile with integer math.
-    mutable bool cull_plain = false;
+    // Hot fields first, together: the draw loop reads these for every tile each frame
+    // (a few cache lines on the DSi instead of one per scattered field).
 #if REGML_DSI
     mutable GameAssets::DsiTileFast dsi_fast;
 #endif
+    // Integer bounds in room pixels, so the draw loop can skip offscreen tiles without
+    // floating point (soft-float on the DSi). Recomputed when x, y, size or scale change.
+    mutable int cull_x0 = 0, cull_y0 = 0, cull_x1 = 0, cull_y1 = 0;
+    int id = -1, layer_id = -1;
+    int source_x = 0, source_y = 0, width = 0, height = 0;
+    unsigned color = 0xffffffff;
+    std::uint32_t transform = 0;
+    // tiles_generation when the bounds were last checked: unchanged means no tile function
+    // ran since, so x, y, size and scale need no new comparison.
+    mutable std::uint32_t cull_generation = 0;
+    bool modern_tileset = false, sprite_tile = false, visible = true;
+    mutable bool cull_ready = false;
+    // Whole-pixel position at scale 1, which lets the DSi draw the tile with integer math.
+    mutable bool cull_plain = false;
+    // Cold fields.
+    int element_id = -1;
+    int cell_x = -1, cell_y = -1;
+    int depth = 0;
+    double x = 0, y = 0;
+    double sx = 1, sy = 1;
+    std::uint32_t tile_data = 0;
+    std::uint32_t tileset_index = 0;
+    mutable int cull_width = 0, cull_height = 0;
+    mutable std::uint64_t cull_x_bits = 0, cull_y_bits = 0, cull_sx_bits = 0, cull_sy_bits = 0;
 };
 struct Room {
     std::size_t source_offset = 0;
@@ -2344,6 +2351,7 @@ struct GameSession::Impl {
     bool object_instance_index_dirty = true;
     std::unordered_map<std::uint64_t, std::vector<Instance *>> spatial_grid;
     std::vector<Instance *> spatial_large_instances, spatial_query_candidates;
+    std::vector<std::size_t> tick_spatial_targets;
     std::uint32_t spatial_query_generation = 0;
     bool spatial_grid_built = false;
     std::vector<InstancePtr> tick_instances;
@@ -18194,6 +18202,12 @@ struct GameSession::Impl {
             }
             for (auto &i : snapshot)
                 if (i->alive && !i->deactivated) {
+                    // An object with no events at all (walls, edges: most instances in many
+                    // rooms) has no alarm event to fire, and its own code cannot read its
+                    // alarms. Skipping it saves 12 scattered variable reads per instance.
+                    if (i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
+                        objects[static_cast<std::size_t>(i->object)].event_owners.empty())
+                        continue;
                     auto &cv = i->ensure_cached_vars();
                     for (int a = 0; a < 12; ++a) {
                         auto &v = *cv.alarm[static_cast<std::size_t>(a)];
@@ -18541,6 +18555,52 @@ struct GameSession::Impl {
                         snapshot_objects();
                         collision_objects_taken = true;
                     }
+                    // Only the instances near the source can touch it: take them from the
+                    // spatial grid place_meeting uses (an instance's spatial_order is its index
+                    // here), in the same ascending order. Anything unexpected (a candidate that
+                    // is not where it should be, no grid) takes the full pass below.
+                    if (const auto source_box = bounds(*i);
+                        source_box.valid && collect_spatial_candidates(source_box)) {
+                        tick_spatial_targets.clear();
+                        bool mapped = true;
+                        for (const auto *candidate : spatial_query_candidates) {
+                            const auto index = candidate->spatial_order;
+                            if (index >= collision_instances.size() || collision_instances[index].get() != candidate) {
+                                mapped = false;
+                                break;
+                            }
+                            tick_spatial_targets.push_back(index);
+                        }
+                        if (mapped) {
+                            for (const auto target_index : tick_spatial_targets) {
+                                if (target_index < tick_collision_objects.size()) {
+                                    const int o = tick_collision_objects[target_index];
+                                    if (o < 0 || static_cast<std::size_t>(o) >= objects.size())
+                                        continue;
+                                    const auto target_object = static_cast<std::size_t>(o);
+                                    if (tick_collision_route_stamps[target_object] != route_generation) {
+                                        tick_collision_routes[target_object] = collision_event(i->object, o);
+                                        tick_collision_route_stamps[target_object] = route_generation;
+                                    }
+                                    if (tick_collision_routes[target_object].source < 0)
+                                        continue;
+                                }
+                                const auto [collided, geometry_changed] = process_pair(target_index, true);
+                                if (!collided)
+                                    continue;
+                                snapshot_objects();
+                                if (geometry_changed) {
+                                    // The candidates are stale: the rest in instance order,
+                                    // without the route cache, as the full pass does.
+                                    for (std::size_t remaining = target_index + 1;
+                                         remaining < collision_instances.size(); ++remaining)
+                                        process_pair(remaining, false);
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     bool use_route_cache = true;
                     for (std::size_t target_index = 0; target_index < collision_instances.size();
                          ++target_index) {
@@ -18820,6 +18880,10 @@ struct GameSession::Impl {
                 ensure_tile_cull();
                 if (!tile_cull.usable)
                     return false;
+                if (t.cull_ready && t.cull_generation == tiles_generation)
+                    return t.cull_x1 <= tile_cull.x0 || t.cull_x0 >= tile_cull.x1 || t.cull_y1 <= tile_cull.y0 ||
+                           t.cull_y0 >= tile_cull.y1;
+                t.cull_generation = tiles_generation;
                 const auto xb = std::bit_cast<std::uint64_t>(t.x), yb = std::bit_cast<std::uint64_t>(t.y),
                            sxb = std::bit_cast<std::uint64_t>(t.sx), syb = std::bit_cast<std::uint64_t>(t.sy);
                 if (!t.cull_ready || t.cull_x_bits != xb || t.cull_y_bits != yb || t.cull_sx_bits != sxb ||
