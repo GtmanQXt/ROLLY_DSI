@@ -107,7 +107,10 @@ struct DsiRamRegion {
 std::unordered_map<std::uint64_t, DsiRamRegion> s_dsi_ram_regions;
 #if REGML_BLOCKSDS
 // The sprites the lower screen's battle window draws (in software), until the window goes.
+// When RAM runs short the memory guard empties it (GameAssets::release_memory).
 constexpr std::size_t kDsiBattleTexelBytes = 384U * 1024U;
+// Regions bigger than this are kept point-sampled (see dsi_battle_texels).
+constexpr std::size_t kDsiBattleTexelLarge = 192U * 1024U;
 // Texels of the sprites drawn on the lower screen during attacks. When full, the ones used
 // longest ago go (a full clear made Asriel's attacks reread their sprites from the SD each step).
 struct DsiBattleTexels {
@@ -2069,6 +2072,11 @@ void GameAssets::release_memory() noexcept {
 #if REGML_DSI
     dsi_texpack_ram_cache_clear();
 #endif
+#if REGML_BLOCKSDS
+    // Only saves reads from the SD: refilled as the sprites are drawn again.
+    s_dsi_battle_texels.clear();
+    s_dsi_battle_texel_bytes = 0;
+#endif
     evict_cpu_caches();
 }
 void GameAssets::evict_cpu_caches() noexcept {
@@ -2949,13 +2957,13 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
     const auto key = image_cache_key(r);
     auto found = s_dsi_battle_texels.find(key);
     if (found == s_dsi_battle_texels.end()) {
-        // A region too big for half the cache (Asriel's 1280 by 480 background) keeps every
+        // A region over kDsiBattleTexelLarge (Asriel's 1280 by 480 background) keeps every
         // step-th texel of every step-th row: read whole, it pushed out everything else and was
         // read again from the SD every frame.
         int step = 1;
         while (static_cast<std::size_t>((r.w + step - 1) / step) * ((r.h + step - 1) / step) *
                    sizeof(std::uint16_t) >
-               kDsiBattleTexelBytes / 2)
+               kDsiBattleTexelLarge)
             ++step;
         const int kw = (r.w + step - 1) / step, kh = (r.h + step - 1) / step;
         std::vector<std::uint16_t> texels;

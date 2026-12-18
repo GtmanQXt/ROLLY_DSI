@@ -670,6 +670,13 @@ struct Instance {
     bool spatial_large = false, frame_visible = false;
     VariableStore vars;
     CachedVars cached_vars;
+    // A native event's own variables, found by name once (see Impl::native_slots): a by-name
+    // lookup was about 4 us on the DSi, and a bullet's native makes several a frame.
+    struct NativeSlots {
+        std::uint32_t serial = 0;
+        const void *owner = nullptr;
+        std::array<Value *, 6> at{};
+    } native_slots;
     // GameSession::Impl::bounds's last result, [0] for the mask and [1] for the full sprite,
     // with the inputs it came from (valid while generation matches the session's).
     struct BoundsSlot {
@@ -678,8 +685,15 @@ struct Instance {
         std::uint32_t key[10] = {};
         double left = 0, right = 0, top = 0, bottom = 0;
         bool valid = false;
+        // The last rotated angle (degrees) with its cos and sin: a bullet that moves keeps its
+        // angle (std::cos and std::sin cost about 15 microseconds each on the DSi).
+        double trig[3] = {0, 1, 0};
     };
     mutable BoundsSlot bounds_slots[2];
+    // The motion step's last hspeed/vspeed (bits) and the speed and direction worked out from them:
+    // a bullet that keeps its velocity skips the square root and atan2 (soft float on the DSi).
+    std::uint64_t motion_in[2] = {~0ULL, ~0ULL};
+    double motion_out[2] = {0, 0};
     std::vector<SpatialCellMembership> spatial_cells;
 
     CachedVars &ensure_cached_vars() {
@@ -2352,6 +2366,55 @@ struct GameSession::Impl {
     std::unordered_map<std::uint64_t, std::vector<Instance *>> spatial_grid;
     std::vector<Instance *> spatial_large_instances, spatial_query_candidates;
     std::vector<std::size_t> tick_spatial_targets;
+    // Few-targets collision pass: the instances some source object has a collision event with.
+    std::vector<std::size_t> tick_few_targets;
+    std::vector<int> tick_few_sources, tick_few_objects;
+    // Fills tick_few_targets (ascending). False when there are too many targets for the pass to pay.
+    bool collect_few_collision_targets(std::size_t limit) {
+        tick_few_targets.clear();
+        tick_few_sources.clear();
+        tick_few_objects.clear();
+        for (const auto &t : collision_instances) {
+            if (!t->alive || t->object < 0 || static_cast<std::size_t>(t->object) >= objects.size())
+                continue;
+            if (objects[static_cast<std::size_t>(t->object)].has_collision_events &&
+                std::find(tick_few_sources.begin(), tick_few_sources.end(), t->object) == tick_few_sources.end())
+                tick_few_sources.push_back(t->object);
+        }
+        if (tick_few_sources.size() > 8)
+            return false;
+        // tick_few_objects: objects seen, each followed by 1 (a target) or 0.
+        for (std::size_t k = 0; k < collision_instances.size(); ++k) {
+            const auto &t = collision_instances[k];
+            if (!t->alive || t->object < 0 || static_cast<std::size_t>(t->object) >= objects.size())
+                continue;
+            t->ensure_cached_vars(); // as the grid's rebuild does for every instance it takes
+            int verdict = -1;
+            for (std::size_t m = 0; m + 1 < tick_few_objects.size(); m += 2)
+                if (tick_few_objects[m] == t->object) {
+                    verdict = tick_few_objects[m + 1];
+                    break;
+                }
+            if (verdict < 0) {
+                verdict = 0;
+                for (const int source : tick_few_sources)
+                    if (collision_event(source, t->object).source >= 0) {
+                        verdict = 1;
+                        break;
+                    }
+                if (tick_few_objects.size() >= 128)
+                    return false;
+                tick_few_objects.push_back(t->object);
+                tick_few_objects.push_back(verdict);
+            }
+            if (verdict) {
+                tick_few_targets.push_back(k);
+                if (tick_few_targets.size() > limit)
+                    return false;
+            }
+        }
+        return true;
+    }
     std::uint32_t spatial_query_generation = 0;
     bool spatial_grid_built = false;
     std::vector<InstancePtr> tick_instances;
@@ -4394,7 +4457,7 @@ struct GameSession::Impl {
             slot.key[5] == key[5] && slot.key[6] == key[6] && slot.key[7] == key[7] && slot.key[8] == key[8] &&
             slot.key[9] == key[9])
             return {slot.left, slot.right, slot.top, slot.bottom, slot.valid};
-        const auto result = bounds_compute(assets.sprite(id), x, y, sx, sy, angle, full_sprite);
+        const auto result = bounds_compute(assets.sprite(id), x, y, sx, sy, angle, full_sprite, slot.trig);
         slot.generation = bounds_generation;
         slot.id = id;
         for (int k = 0; k < 10; ++k)
@@ -4407,16 +4470,29 @@ struct GameSession::Impl {
         return result;
     }
     static Bounds bounds_compute(const GameAssets::Sprite &s, double x, double y, double sx, double sy,
-                                 double angle, bool full_sprite) {
+                                 double angle, bool full_sprite, double *trig = nullptr) {
         const int left = full_sprite ? 0 : s.left, right = full_sprite ? s.width : s.right + 1,
                   top = full_sprite ? 0 : s.top, bottom = full_sprite ? s.height : s.bottom + 1;
-        const double a = angle * 3.141592653589793 / 180;
-        if (a == 0) {
-            const double x1 = x + (left - s.ox) * sx, x2 = x + (right - s.ox) * sx,
-                         y1 = y + (top - s.oy) * sy, y2 = y + (bottom - s.oy) * sy;
-            return {std::min(x1, x2), std::max(x1, x2), std::min(y1, y2), std::max(y1, y2), true};
+        double c, sn;
+        if (trig && angle != 0 && trig[0] == angle) {
+            // Kept only for an angle whose radians are not 0 (the division below costs 4 us).
+            c = trig[1];
+            sn = trig[2];
+        } else {
+            const double a = angle * 3.141592653589793 / 180;
+            if (a == 0) {
+                const double x1 = x + (left - s.ox) * sx, x2 = x + (right - s.ox) * sx,
+                             y1 = y + (top - s.oy) * sy, y2 = y + (bottom - s.oy) * sy;
+                return {std::min(x1, x2), std::max(x1, x2), std::min(y1, y2), std::max(y1, y2), true};
+            }
+            c = std::cos(a);
+            sn = std::sin(a);
+            if (trig) {
+                trig[0] = angle;
+                trig[1] = c;
+                trig[2] = sn;
+            }
         }
-        const double c = std::cos(a), sn = std::sin(a);
         Bounds out{INFINITY, -INFINITY, INFINITY, -INFINITY, true};
         for (double px : {double(left - s.ox), double(right - s.ox)})
             for (double py : {double(top - s.oy), double(bottom - s.oy)}) {
@@ -4452,14 +4528,21 @@ struct GameSession::Impl {
                      sy = value_number(i.cached_or(i.cached_vars.image_yscale, "image_yscale"));
         if (sx == 0 || sy == 0)
             return mask;
-        const double angle = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle")) * 3.141592653589793 / 180;
+        const double degrees = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle"));
         mask.sprite = &sprite;
         mask.x = x;
         mask.y = y;
         mask.sx = sx;
         mask.sy = sy;
-        mask.c = angle == 0 ? 1 : std::cos(angle);
-        mask.sn = angle == 0 ? 0 : std::sin(angle);
+        if (degrees != 0 && i.bounds_slots[0].trig[0] == degrees) {
+            // The bounds' cos and sin of the same angle (kept only when its radians are not 0).
+            mask.c = i.bounds_slots[0].trig[1];
+            mask.sn = i.bounds_slots[0].trig[2];
+        } else {
+            const double angle = degrees * 3.141592653589793 / 180;
+            mask.c = angle == 0 ? 1 : std::cos(angle);
+            mask.sn = angle == 0 ? 0 : std::sin(angle);
+        }
         if (sprite.precise && sprite.mask_count != 0) {
             const double frame = value_number(i.cached_or(i.cached_vars.image_index, "image_index"));
             const auto count = static_cast<double>(sprite.mask_count);
@@ -4686,12 +4769,71 @@ struct GameSession::Impl {
             insert_spatial_instance(*instance);
         spatial_grid_built = true;
     }
+    // The grid's answer without the grid: the instances whose cells meet the query's, and the
+    // large ones, in instance order. Battles destroy bullets every frame, which drops the grid,
+    // and then often ask once: building it for that was 6 ms a frame on the DSi.
+    std::size_t spatial_brute_frame = ~std::size_t{0};
+    int spatial_brute_queries = 0;
+    bool collect_spatial_brute(const Bounds &box, const Bounds *additional_box) {
+        std::int32_t ranges[2][4] = {};
+        bool used[2] = {false, false};
+        const Bounds *boxes[2] = {&box, additional_box};
+        for (int b = 0; b < 2; ++b) {
+            if (!boxes[b] || !boxes[b]->valid)
+                continue;
+            std::size_t cell_count = 0;
+            if (!collision_cell_range(*boxes[b], ranges[b][0], ranges[b][1], ranges[b][2], ranges[b][3]) ||
+                !collision_cell_count(ranges[b][0], ranges[b][1], ranges[b][2], ranges[b][3], cell_count))
+                return false;
+            used[b] = true;
+        }
+        for (std::size_t index = 0; index < instances.size(); ++index) {
+            auto &instance = *instances[index];
+            instance.spatial_order = index;
+            if (!instance.alive)
+                continue;
+            const int sprite = collision_sprite(instance);
+            if (sprite < 0)
+                continue;
+            bool take = false;
+            if (!assets.sprite_exists(sprite)) {
+                take = used[0] || used[1];
+            } else {
+                const auto own = bounds(instance);
+                if (!own.valid)
+                    continue;
+                std::int32_t left = 0, right = 0, top = 0, bottom = 0;
+                std::size_t cell_count = 0;
+                if (!collision_cell_range(own, left, right, top, bottom) ||
+                    !collision_cell_count(left, right, top, bottom, cell_count)) {
+                    take = used[0] || used[1];
+                } else {
+                    for (int b = 0; b < 2 && !take; ++b)
+                        take = used[b] && left <= ranges[b][1] && ranges[b][0] <= right && top <= ranges[b][3] &&
+                               ranges[b][2] <= bottom;
+                }
+            }
+            if (take)
+                spatial_query_candidates.push_back(&instance);
+        }
+        return true;
+    }
     bool collect_spatial_candidates(const Bounds &box, const Bounds *additional_box = nullptr) {
         spatial_query_candidates.clear();
         if (gmrt_project || instances.size() < 48)
             return false;
-        if (!spatial_grid_built)
+        if (!spatial_grid_built) {
+            if (spatial_brute_frame != frame) {
+                spatial_brute_frame = frame;
+                spatial_brute_queries = 0;
+            }
+            // A few queries a frame are cheaper this way; more and the grid pays for itself.
+            if (spatial_brute_queries < 3) {
+                ++spatial_brute_queries;
+                return collect_spatial_brute(box, additional_box);
+            }
             rebuild_spatial_grid();
+        }
         if (++spatial_query_generation == 0) {
             for (const auto &instance : instances)
                 instance->spatial_query_generation = 0;
@@ -5294,7 +5436,7 @@ struct GameSession::Impl {
 #if REGML_DSI
         for (const auto entry : event_code->code) {
             try {
-                if (native_event(entry, inst))
+                if (native_event(entry, inst, other))
                     continue;
                 execute(entry, inst, {}, other);
             } catch (const std::bad_alloc &) {
@@ -5309,7 +5451,7 @@ struct GameSession::Impl {
         }
 #else
         for (const auto entry : event_code->code)
-            if (!native_event(entry, inst))
+            if (!native_event(entry, inst, other))
                 execute(entry, inst, {}, other);
 #endif
     }
@@ -5745,6 +5887,8 @@ struct GameSession::Impl {
         native_gettext_code = detect_native_script("gml_Script_scr_gettext", 0xaa63953bbb489feeULL, "gettext");
         native_strangetangle_code =
             detect_native_script("gml_Object_obj_strangetangle_Draw_0", 0xaebf48d649d55b51ULL, "strangetangle");
+        native_ratingsmaster_code =
+            detect_native_script("gml_Object_obj_ratingsmaster_Draw_0", 0xc9275300b901532eULL, "ratingsmaster");
         native_border_code =
             detect_native_script("gml_Script_draw_self_border_true", 0x31258553f02ec25bULL, "border");
         native_cfire_code = detect_native_script("gml_Object_obj_cfire_Step_0", 0xea7215c015887a7dULL, "cfire");
@@ -6146,6 +6290,31 @@ struct GameSession::Impl {
         }
         return native_fire_engine_clear;
     }
+    // The instance's variables named in names (a static array: its address says whose they
+    // are), or nullptr when one is missing. Valid while the store has erased nothing.
+    template <std::size_t N>
+    static Value *const *native_slots(Instance &instance, const std::array<std::string_view, N> &names) {
+        static_assert(N <= 6);
+        auto &slots = instance.native_slots;
+        if (slots.owner == &names && slots.serial == instance.vars.serial())
+            return slots.at.data();
+        for (std::size_t k = 0; k < N; ++k) {
+            const auto found = instance.vars.find(names[k]);
+            if (found == instance.vars.end()) {
+                slots.owner = nullptr;
+                return nullptr;
+            }
+            slots.at[k] = &found->second;
+        }
+        slots.owner = &names;
+        slots.serial = instance.vars.serial();
+        return slots.at.data();
+    }
+    // note_instance_geometry_write for a native's own instance, without finding it by store.
+    void native_geometry_write(Instance &instance) {
+        note_collision_geometry_change();
+        update_spatial_instance(instance);
+    }
     // collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1), as the
     // built-in does it: whether a live heart, not this one, has a box that overlaps.
     bool native_touches_heart(const InstancePtr &self) {
@@ -6175,24 +6344,24 @@ struct GameSession::Impl {
     [[gnu::noinline]] bool native_cfire_step(const InstancePtr &self) {
         if (!native_fire_engine_ok())
             return false;
-        auto &vars = self->vars;
-        const auto r_it = vars.find("r"), rs_it = vars.find("rspeed"), ang_it = vars.find("ang"),
-                   as_it = vars.find("angspeed"), cx_it = vars.find("centerx"), cy_it = vars.find("centery");
-        if (r_it == vars.end() || rs_it == vars.end() || ang_it == vars.end() || as_it == vars.end() ||
-            cx_it == vars.end() || cy_it == vars.end() || !native_plain(r_it->second) ||
-            !native_plain(rs_it->second) || !native_plain(ang_it->second) || !native_plain(as_it->second) ||
-            !native_plain(cx_it->second) || !native_plain(cy_it->second))
+        static constexpr std::array<std::string_view, 6> kNames{"r", "rspeed", "ang", "angspeed", "centerx", "centery"};
+        Value *const *v = native_slots(*self, kNames);
+        if (!v)
             return false;
+        for (std::size_t k = 0; k < kNames.size(); ++k)
+            if (!native_plain(*v[k]))
+                return false;
         auto &cv = self->ensure_cached_vars();
-        r_it->second = value_number(r_it->second) - value_number(rs_it->second);
-        ang_it->second = value_number(ang_it->second) + value_number(as_it->second);
-        if (native_compare(r_it->second, Value{0.5}, 2))
+        Value &r_value = *v[0], &ang_value = *v[2];
+        r_value = value_number(r_value) - value_number(*v[1]);
+        ang_value = value_number(ang_value) + value_number(*v[3]);
+        if (native_compare(r_value, Value{0.5}, 2))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
-        const double r = value_number(r_it->second), rad = value_number(ang_it->second) * 3.141592653589793 / 180;
-        *cv.x = value_number(cx_it->second) + r * std::cos(rad);
-        note_instance_geometry_write(&vars, "x");
-        *cv.y = value_number(cy_it->second) + -r * std::sin(rad);
-        note_instance_geometry_write(&vars, "y");
+        const double r = value_number(r_value), rad = value_number(ang_value) * 3.141592653589793 / 180;
+        *cv.x = value_number(*v[4]) + r * std::cos(rad);
+        native_geometry_write(*self);
+        *cv.y = value_number(*v[5]) + -r * std::sin(rad);
+        native_geometry_write(*self);
         if (native_touches_heart(self)) {
             const std::array<Value, 1> user{Value{std::int32_t{0}}};
             call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
@@ -6225,20 +6394,19 @@ struct GameSession::Impl {
     [[gnu::noinline]] bool native_sinefire_step(const InstancePtr &self) {
         if (!native_fire_engine_ok())
             return false;
-        auto &vars = self->vars;
-        const auto s_it = vars.find("s"), sv_it = vars.find("sv"), sf_it = vars.find("sf");
+        static constexpr std::array<std::string_view, 3> kNames{"s", "sv", "sf"};
+        Value *const *v = native_slots(*self, kNames);
         const auto height = engine.find("room_height");
-        if (s_it == vars.end() || sv_it == vars.end() || sf_it == vars.end() || height == engine.end() ||
-            !native_plain(s_it->second) || !native_plain(sv_it->second) || !native_plain(sf_it->second) ||
+        if (!v || height == engine.end() || !native_plain(*v[0]) || !native_plain(*v[1]) || !native_plain(*v[2]) ||
             !native_plain(height->second))
             return false;
         auto &cv = self->ensure_cached_vars();
         if (!native_plain(*cv.x) || !native_plain(*cv.y))
             return false;
-        native_add_int(s_it->second, 1);
-        const Value wave = native_arith('/', s_it->second, sv_it->second);
-        *cv.x = value_number(*cv.x) + std::sin(value_number(wave)) * value_number(sf_it->second);
-        note_instance_geometry_write(&vars, "x");
+        native_add_int(*v[0], 1);
+        const Value wave = native_arith('/', *v[0], *v[1]);
+        *cv.x = value_number(*cv.x) + std::sin(value_number(wave)) * value_number(*v[2]);
+        native_geometry_write(*self);
         Value limit = height->second;
         native_add_int(limit, 100);
         if (native_compare(*cv.y, limit, 6))
@@ -6253,35 +6421,34 @@ struct GameSession::Impl {
     [[gnu::noinline]] bool native_orangeparticle_step(const InstancePtr &self) {
         if (!native_fire_engine_ok())
             return false;
-        auto &vars = self->vars;
-        const auto goal_it = vars.find("goalsize"), size_it = vars.find("size"), siner_it = vars.find("siner"),
-                   gg_it = vars.find("gg"), rr_it = vars.find("rr"), vv_it = vars.find("vv");
-        if (goal_it == vars.end() || size_it == vars.end() || siner_it == vars.end() || gg_it == vars.end() ||
-            rr_it == vars.end() || vv_it == vars.end() || !native_plain(goal_it->second) ||
-            !native_plain(size_it->second) || !native_plain(siner_it->second) || !native_plain(gg_it->second) ||
-            !native_plain(rr_it->second) || !native_plain(vv_it->second))
+        static constexpr std::array<std::string_view, 6> kNames{"goalsize", "size", "siner", "gg", "rr", "vv"};
+        Value *const *v = native_slots(*self, kNames);
+        if (!v)
             return false;
+        for (std::size_t k = 0; k < kNames.size(); ++k)
+            if (!native_plain(*v[k]))
+                return false;
         auto &cv = self->ensure_cached_vars();
         if (!native_plain(*cv.x) || !native_plain(*cv.y) || !native_plain(*cv.image_alpha))
             return false;
-        Value &size = size_it->second;
-        if (native_compare(goal_it->second, Value{value_number(size) + 0.1}, 6))
+        Value &goal = *v[0], &size = *v[1], &siner = *v[2];
+        if (native_compare(goal, Value{value_number(size) + 0.1}, 6))
             size = value_number(size) + 0.03;
-        if (native_compare(goal_it->second, Value{value_number(size) - 0.1}, 1))
+        if (native_compare(goal, Value{value_number(size) - 0.1}, 1))
             size = value_number(size) - 0.03;
         *cv.image_xscale = size;
-        note_instance_geometry_write(&vars, "image_xscale");
+        native_geometry_write(*self);
         *cv.image_yscale = size;
-        note_instance_geometry_write(&vars, "image_yscale");
+        native_geometry_write(*self);
         *cv.image_alpha = value_number(*cv.image_alpha) - 0.01;
         if (native_compare(*cv.image_alpha, Value{0.01}, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
-        native_add_int(siner_it->second, 1);
-        const double phase = value_number(native_arith('/', siner_it->second, gg_it->second));
-        *cv.x = value_number(*cv.x) + std::sin(phase) * value_number(rr_it->second);
-        note_instance_geometry_write(&vars, "x");
-        *cv.y = value_number(*cv.y) + std::cos(phase) * value_number(vv_it->second);
-        note_instance_geometry_write(&vars, "y");
+        native_add_int(siner, 1);
+        const double phase = value_number(native_arith('/', siner, *v[3]));
+        *cv.x = value_number(*cv.x) + std::sin(phase) * value_number(*v[4]);
+        native_geometry_write(*self);
+        *cv.y = value_number(*cv.y) + std::cos(phase) * value_number(*v[5]);
+        native_geometry_write(*self);
         return true;
     }
     // draw_self_border_true(offx, offy): the bones and blasters inside the battle box, cut at it.
@@ -6549,6 +6716,279 @@ struct GameSession::Impl {
         vars["siner"] = std::move(siner);
         vars["w"] = w;
         vars["h"] = h;
+        return true;
+    }
+    // obj_ratingsmaster (Mettaton EX's ratings meter) Draw, a third of that fight's frame in bytecode:
+    //   scr_setfont(2); draw_set_color(c_white); siner += 1
+    //   if (active == 1) { the "RATINGS" text, six lines rq[i] with rq_v[i] (rq_s[i] slides them in and
+    //     fades them out), the axes and the ratings graph rp[0..9] (rpy[i] = rp[i] * 0.0075) }
+    //   then the checkhp/boastmode/heel/novel_armor/timeloss logic with event_user(0) and event_user(1).
+    // Everything is read and checked before the first draw; anything unusual goes back to the bytecode.
+    // Builtins and scripts go through call_with_target, exactly as the bytecode calls them.
+    int native_ratingsmaster_code = -1;
+    std::array<CallTarget, 11> native_rm_t{};
+    static const Value *native_array_at(const Value &base, int k) {
+        const auto *array = std::get_if<ArrayPtr>(&base);
+        if (!array || !*array)
+            return nullptr;
+        const auto length = (*array)->row_lengths.find(0);
+        if (length == (*array)->row_lengths.end() || k >= length->second)
+            return nullptr;
+        return (*array)->elements.find(k);
+    }
+    // base[k] = value, as pop.v on an array element: a missing or non-array variable becomes an array,
+    // a shared array is copied first.
+    static void native_array_write(Value &base, int k, Value value) {
+        auto *array = std::get_if<ArrayPtr>(&base);
+        if (!array || !*array) {
+            base = ArrayPtr(new ArrayValue);
+            array = std::get_if<ArrayPtr>(&base);
+        }
+        if (array->use_count() > 1)
+            *array = ArrayPtr(new ArrayValue(**array));
+        (*array)->elements[k] = std::move(value);
+        auto &length = (*array)->row_lengths[0];
+        length = std::max<std::int32_t>(length, k + 1);
+    }
+    [[gnu::noinline]] bool native_ratingsmaster_draw(const InstancePtr &self, const InstancePtr &other) {
+        static constexpr std::string_view kNames[] = {
+            "siner", "active", "i", "rq_v", "thisv", "rq_s", "rq", "rpy", "rp", "ratingsy", "checkhp", "curtype",
+            "boastmode", "heel", "o_ob", "timeloss", "o_o", "novel_armor", "ratings", "language", "hp",
+            "turntimer", "mnfight", "myfight", "turns", "xx", "slim", "vpos", "linespace", "scale_x", "swidth",
+            "spos"};
+        for (const auto name : kNames)
+            if (engine.contains(name))
+                return false;
+        const auto number_kind = [](const Value &value) { return value.index() == 0 || value.index() == 1; };
+        auto &vars = self->vars;
+        const auto has = [&](const VariableStore &store, std::string_view name, bool numeric) {
+            const auto found = store.find(name);
+            return found != store.end() && (numeric ? number_kind(found->second) : native_plain(found->second));
+        };
+        if (!has(vars, "siner", true) || !has(vars, "active", false) || !has(vars, "checkhp", false) ||
+            !has(vars, "boastmode", false) || !has(vars, "heel", false) || !has(vars, "novel_armor", false) ||
+            !has(vars, "timeloss", true) || !has(vars, "o_o", true) || !has(vars, "o_ob", false) ||
+            !has(globals, "hp", false) || !has(globals, "turntimer", false) || !has(globals, "mnfight", false) ||
+            !has(globals, "myfight", false) || !has(globals, "ratings", true))
+            return false;
+        const auto language = globals.find("language");
+        if (language == globals.end() || !value_is_string(language->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!number_kind(*cv.x) || !number_kind(*cv.y))
+            return false;
+        const bool active = native_compare(vars.find("active")->second, Value{std::int32_t{1}}, 3);
+        const bool ja = value_string_view(language->second) == "ja";
+        std::array<const Value *, 6> rq_v{}, rq_s{}, rq{};
+        std::array<double, 10> rp{};
+        if (active) {
+            const auto rq_v_it = vars.find("rq_v"), rq_s_it = vars.find("rq_s"), rq_it = vars.find("rq"),
+                       rp_it = vars.find("rp");
+            if (rq_v_it == vars.end() || rq_s_it == vars.end() || rq_it == vars.end() || rp_it == vars.end())
+                return false;
+            for (int k = 0; k < 6; ++k) {
+                rq_v[k] = native_array_at(rq_v_it->second, k);
+                rq_s[k] = native_array_at(rq_s_it->second, k);
+                rq[k] = native_array_at(rq_it->second, k);
+                if (!rq_v[k] || !rq_s[k] || !rq[k] || !number_kind(*rq_v[k]) || !number_kind(*rq_s[k]) ||
+                    !value_is_string(*rq[k]))
+                    return false;
+                // rq_s[k] grows; a value making rq_s * 2 + 1 zero would divide by zero in the bytecode.
+                if (value_number(*rq_s[k]) + (k + 2) / 2.0 == -0.5)
+                    return false;
+            }
+            for (int k = 0; k < 10; ++k) {
+                const Value *p = native_array_at(rp_it->second, k);
+                if (!p || !number_kind(*p))
+                    return false;
+                rp[static_cast<std::size_t>(k)] = value_number(*p);
+            }
+        }
+        // From here on the script's effects happen, in its order.
+        enum { t_font, t_color, t_alpha, t_gettext, t_string, t_text_tr, t_text, t_width, t_line_w, t_line, t_user };
+        static constexpr std::string_view kCalls[] = {"scr_setfont", "draw_set_color", "draw_set_alpha", "scr_gettext",
+                                                      "string", "draw_text_transformed", "draw_text", "string_width",
+                                                      "draw_line_width", "draw_line", "event_user"};
+        const auto call = [&](int t, std::span<const Value> args) {
+            return call_with_target(native_rm_t[static_cast<std::size_t>(t)], kCalls[t], args, self, other);
+        };
+        const auto color = [&](std::int32_t c) {
+            const std::array<Value, 1> a{Value{c}};
+            call(t_color, a);
+        };
+        {
+            const std::array<Value, 1> a{Value{std::int32_t{2}}};
+            call(t_font, a);
+        }
+        color(16777215);
+        {
+            Value siner = vars.find("siner")->second;
+            native_add_int(siner, 1);
+            vars["siner"] = std::move(siner);
+        }
+        if (active) {
+            const double x = value_number(*cv.x), y = value_number(*cv.y);
+            const double siner = value_number(vars.find("siner")->second);
+            double xx = x + 20;
+            if (ja)
+                xx -= 30;
+            {
+                const std::array<Value, 1> rating{globals.find("ratings")->second};
+                Value rating_text = call(t_string, rating);
+                const std::array<Value, 2> gettext_args{Value{PackageString{"mett_ratings"}}, std::move(rating_text)};
+                Value title = call(t_gettext, gettext_args);
+                const double s = std::sin(siner / 4.0), c = std::cos(siner / 4.0);
+                const std::array<Value, 6> a{xx + s, y + c, std::move(title), 2 - s * 0.05, 2 - c * 0.05,
+                                             Value{std::int32_t{0}}};
+                call(t_text_tr, a);
+            }
+            const std::int32_t slim = ja ? 40 : 60, vpos = ja ? 150 : 130, linespace = ja ? 15 : 12;
+            Value thisv;
+            std::array<double, 6> new_s{};
+            for (int k = 0; k < 6; ++k) {
+                const std::array<Value, 1> v{*rq_v[k]};
+                if (native_compare(*rq_v[k], Value{std::int32_t{0}}, 5)) {
+                    Value s = call(t_string, v);
+                    thisv = GmlString{std::string("+") + std::string(value_string_view(s))};
+                    color(65280);
+                } else {
+                    thisv = call(t_string, v);
+                    color(255);
+                }
+                const double sk = value_number(*rq_s[k]) + 1 * ((k + 2) / 2.0);
+                new_s[static_cast<std::size_t>(k)] = sk;
+                if (sk > 120) {
+                    const std::array<Value, 1> a{(170 - sk) / 50.0};
+                    call(t_alpha, a);
+                }
+                const std::array<Value, 1> text_arg{*rq[k]};
+                const Value swidth = call(t_width, text_arg);
+                Value scale_x{std::int32_t{1}};
+                if (native_compare(swidth, Value{std::int32_t{vpos - slim}}, 6))
+                    scale_x = static_cast<double>(vpos - slim) / value_number(swidth);
+                const double spos = std::nearbyint(vpos - value_number(swidth) * value_number(scale_x));
+                double xk = 0;
+                if (sk < 10)
+                    xk = std::cos(sk) * 21 / (sk * 2 + 1);
+                const double line_y = y + 140 + k * linespace;
+                const std::array<Value, 6> a{x + spos + xk, line_y, *rq[k], scale_x, Value{std::int32_t{1}},
+                                             Value{std::int32_t{0}}};
+                call(t_text_tr, a);
+                const std::array<Value, 3> b{x + vpos + xk, line_y, thisv};
+                call(t_text, b);
+                const std::array<Value, 1> one{Value{std::int32_t{1}}};
+                call(t_alpha, one);
+            }
+            {
+                Value &array = vars["rq_s"];
+                for (int k = 0; k < 6; ++k)
+                    native_array_write(array, k, new_s[static_cast<std::size_t>(k)]);
+            }
+            vars["thisv"] = std::move(thisv);
+            const Value three{std::int32_t{3}};
+            color(16777215);
+            {
+                const std::array<Value, 5> a{x + 10, y + 40, x + 10, y + 130, three};
+                call(t_line_w, a);
+            }
+            color(16777215);
+            {
+                const std::array<Value, 5> a{x + 10, y + 130, x + 180, y + 130, three};
+                call(t_line_w, a);
+            }
+            color(65535);
+            {
+                const std::array<Value, 4> a{x + 10, y + 55, x + 180, y + 55};
+                call(t_line, a);
+            }
+            const double ratingsy = value_number(globals.find("ratings")->second) * 0.0075;
+            vars["ratingsy"] = ratingsy;
+            color(16776960);
+            {
+                const std::array<Value, 4> a{x + 10, y + 130 - ratingsy, x + 180, y + 130 - ratingsy};
+                call(t_line, a);
+            }
+            for (int k = 0; k < 9; ++k) {
+                color(16711935);
+                const double a0 = rp[static_cast<std::size_t>(k)] * 0.0075, a1 = rp[static_cast<std::size_t>(k + 1)] * 0.0075;
+                {
+                    Value &array = vars["rpy"];
+                    native_array_write(array, k, a0);
+                    native_array_write(array, k + 1, a1);
+                }
+                const std::array<Value, 5> a{x + 10 + k * 20, y + 130 - a0, x + 30 + k * 20, y + 130 - a1,
+                                             Value{std::int32_t{2}}};
+                call(t_line_w, a);
+            }
+            vars["i"] = std::int32_t{9};
+        }
+        // The game logic. event_user can change anything, so every read goes back to the variables.
+        const auto get = [&](VariableStore &store, std::string_view name) -> Value {
+            const auto found = store.find(name);
+            return found == store.end() ? Value{std::monostate{}} : found->second;
+        };
+        const auto eq = [&](const Value &value, std::int32_t k) { return native_compare(value, Value{k}, 3); };
+        const auto user = [&](std::int32_t k) {
+            const std::array<Value, 1> a{Value{k}};
+            call(t_user, a);
+        };
+        const auto add_global_ratings = [&](std::int32_t step) {
+            Value value = get(globals, "ratings");
+            native_add_int(value, step);
+            globals["ratings"] = std::move(value);
+        };
+        if (native_compare(get(vars, "checkhp"), get(globals, "hp"), 6)) {
+            vars["curtype"] = std::int32_t{1};
+            if (eq(get(vars, "boastmode"), 1)) {
+                vars["curtype"] = std::int32_t{2};
+                vars["boastmode"] = std::int32_t{0};
+            }
+            if (eq(get(vars, "heel"), 1))
+                vars["curtype"] = std::int32_t{3};
+            user(0);
+        }
+        vars["checkhp"] = get(globals, "hp");
+        if (eq(get(vars, "boastmode"), 1)) {
+            if (native_compare(get(globals, "turntimer"), Value{std::int32_t{0}}, 6) && eq(get(globals, "mnfight"), 2)) {
+                vars["o_ob"] = std::int32_t{eq(get(vars, "o_ob"), 0) ? 1 : 0};
+                if (eq(get(vars, "o_ob"), 0))
+                    add_global_ratings(1);
+                if (eq(get(vars, "o_ob"), 1))
+                    add_global_ratings(2);
+                if (first_target(404, self, other)) {
+                    const Instance *host = first_target_for_variable(404, self, other);
+                    if (host) {
+                        const auto turns = host->vars.find("turns");
+                        if (turns != host->vars.end() && native_compare(turns->second, Value{std::int32_t{20}}, 5))
+                            add_global_ratings(2);
+                    }
+                }
+            }
+            if (eq(get(globals, "myfight"), 0) && eq(get(globals, "mnfight"), 0))
+                vars["boastmode"] = std::int32_t{0};
+            if (first_target(410, self, other))
+                vars["boastmode"] = std::int32_t{0};
+        }
+        if (eq(get(vars, "heel"), 1) && eq(get(globals, "myfight"), 0) && eq(get(globals, "mnfight"), 0))
+            vars["heel"] = std::int32_t{0};
+        user(1);
+        if (eq(get(vars, "novel_armor"), 1)) {
+            vars["curtype"] = std::int32_t{6};
+            user(0);
+            vars["novel_armor"] = std::int32_t{0};
+        }
+        if (eq(get(globals, "mnfight"), 0) && eq(get(globals, "myfight"), 0)) {
+            Value timeloss = get(vars, "timeloss");
+            native_add_int(timeloss, 1);
+            vars["timeloss"] = timeloss;
+            Value o_o = get(vars, "o_o");
+            native_add_int(o_o, 1);
+            if (native_compare(o_o, Value{std::int32_t{3}}, 6))
+                o_o = std::int32_t{0};
+            vars["o_o"] = o_o;
+            if (native_compare(timeloss, Value{std::int32_t{4000}}, 1) && eq(o_o, 0))
+                add_global_ratings(-1);
+        }
         return true;
     }
     int native_antiwaver_code = -1;
@@ -7058,7 +7498,7 @@ struct GameSession::Impl {
                dsi_battle_objects[static_cast<std::size_t>(object)] != 0;
     }
 #endif
-    [[gnu::noinline]] bool native_event(int code, const InstancePtr &self) {
+    [[gnu::noinline]] bool native_event(int code, const InstancePtr &self, const InstancePtr &other) {
 #if REGML_BLOCKSDS
         if (dsi_dialoguer_draw_code == -2) {
             const auto found = code_ids.find("gml_Object_obj_dialoguer_Draw_0");
@@ -7105,6 +7545,8 @@ struct GameSession::Impl {
             return native_ultimabullet_draw(self);
         if (code == native_strangetangle_code)
             return native_strangetangle_draw(self);
+        if (code == native_ratingsmaster_code)
+            return native_ratingsmaster_draw(self, other);
         return false;
     }
     // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
@@ -19149,9 +19591,19 @@ struct GameSession::Impl {
                     }
                     store_double(*cv.hspeed, h);
                     store_double(*cv.vspeed, v);
-                    store_double(*cv.speed, h == 0 && v == 0 ? 0.0 : gml_length(h, v));
-                    if (h != 0 || v != 0)
-                        store_double(*cv.direction, gml_direction(-v, h));
+                    if (h == 0 && v == 0) {
+                        store_double(*cv.speed, 0.0);
+                    } else {
+                        const auto hb = std::bit_cast<std::uint64_t>(h), vb = std::bit_cast<std::uint64_t>(v);
+                        if (i->motion_in[0] != hb || i->motion_in[1] != vb) {
+                            i->motion_out[0] = gml_length(h, v);
+                            i->motion_out[1] = gml_direction(-v, h);
+                            i->motion_in[0] = hb;
+                            i->motion_in[1] = vb;
+                        }
+                        store_double(*cv.speed, i->motion_out[0]);
+                        store_double(*cv.direction, i->motion_out[1]);
+                    }
                     const auto *path_integer = std::get_if<std::int32_t>(&*cv.path_index);
                     const int path_id = path_integer ? *path_integer : number(*cv.path_index);
                     if (path_id >= 0) {
@@ -19300,11 +19752,19 @@ struct GameSession::Impl {
                     ++collision_source_count;
             const bool collision_brute_force = collision_source_count * collision_instances.size() <= 4096;
             bool collision_objects_taken = false;
+            // Many sources and few targets (Mettaton's lightning: up to 180 bolts, each with a
+            // collision event on the one heart): each source tests only the instances whose object
+            // some source has an event with, in ascending order, instead of building the grid of
+            // every instance. The others can't collide (process_pair skips them by route), so the
+            // visits and their order are the grid path's. The list is taken again after any event.
+            int few_targets = collision_brute_force ? 0 : -1; // -1 to take, 1 taken, 0 not used
             for (const auto &i : collision_instances) {
                 if (!i->alive || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
-                if (!collision_brute_force) {
+                if (few_targets < 0)
+                    few_targets = collect_few_collision_targets(16) ? 1 : 0;
+                if (!collision_brute_force && few_targets == 0) {
                     if (collision_grid_dirty)
                         rebuild_collision_grid();
                     if (collision_target_instance_count == 0)
@@ -19427,6 +19887,23 @@ struct GameSession::Impl {
                     return {true, geometry_changed};
                 };
 
+                if (few_targets == 1) {
+                    for (std::size_t n = 0; n < tick_few_targets.size(); ++n) {
+                        const auto target_index = tick_few_targets[n];
+                        const auto [collided, geometry_changed] = process_pair(target_index, true);
+                        if (!collided)
+                            continue;
+                        // Objects or geometry can have changed: the rest in instance order, as
+                        // the grid path visits them (without the route cache after a geometry
+                        // change), and the list again for the next source.
+                        few_targets = -1;
+                        for (std::size_t remaining = target_index + 1; remaining < collision_instances.size();
+                             ++remaining)
+                            process_pair(remaining, !geometry_changed);
+                        break;
+                    }
+                    continue;
+                }
                 if (collision_brute_force) {
                     // Like the grid path: after an event changes geometry, the rest is
                     // checked without the per-object route cache.

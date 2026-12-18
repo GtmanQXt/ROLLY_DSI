@@ -892,7 +892,20 @@ Box battle_box_compute(double x, double y, double ww, double wh, double angle) n
     if (angle == 0)
         return {battle_x(std::min(x, x + ww)), battle_y(std::min(y, y + wh)), battle_x(std::max(x, x + ww)),
                 battle_y(std::max(y, y + wh))};
-    const double rad = angle * 3.141592653589793 / 180.0, c = std::cos(rad), s = std::sin(rad);
+    // cos and sin by angle in degrees: a turn's rotated bullets keep their angles, and the
+    // division to radians alone costs 4 us in soft float.
+    struct AngleTrig {
+        double angle, c, s;
+    };
+    static AngleTrig cache[256];
+    std::uint64_t bits;
+    std::memcpy(&bits, &angle, sizeof bits);
+    auto &slot = cache[((static_cast<std::uint32_t>(bits) ^ static_cast<std::uint32_t>(bits >> 32)) * 2654435761u) >> 24];
+    if (slot.angle != angle) {
+        const double rad = angle * 3.141592653589793 / 180.0;
+        slot = {angle, std::cos(rad), std::sin(rad)};
+    }
+    const double c = slot.c, s = slot.s;
     const double xx[] = {x, x + ww * c, x + wh * s, x + ww * c + wh * s};
     const double yy[] = {y, y - ww * s, y + wh * c, y - ww * s + wh * c};
     return {battle_x(*std::min_element(xx, xx + 4)), battle_y(*std::min_element(yy, yy + 4)),
@@ -1036,17 +1049,14 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
         std::int32_t v = static_cast<std::int32_t>(std::floor(py * kv));
         const auto du = static_cast<std::int32_t>(inv * ku), dv = static_cast<std::int32_t>(inv * kv);
         const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
-        // The pixel columns whose texel column is inside the texture, found once (u only grows).
+        // The pixel columns whose texel column is inside the texture, found once.
         int first = left, last = right;
-        if (du > 0) {
-            if (static_cast<std::int64_t>(u0) >= static_cast<std::int64_t>(limit_u))
+        if (du != 0) {
+            int k0 = 0, k1 = right - left;
+            if (!battle_span(u0, du, limit_u, k0, k1))
                 return;
-            if (u0 < 0)
-                first = left + static_cast<int>((-static_cast<std::int64_t>(u0) + du - 1) / du);
-            last = static_cast<int>(
-                std::min<std::int64_t>(right, left + (static_cast<std::int64_t>(limit_u) - 1 - u0) / du + 1));
-            if (first >= last)
-                return;
+            first = left + k0;
+            last = left + k1;
         }
         const std::int32_t u_first = u0 + (first - left) * du;
         for (int dy = top; dy < bottom; ++dy, v += dv) {
@@ -1055,7 +1065,7 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
             const unsigned short *row = texels + (v >> 16) * stride;
             std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
             std::int32_t u = u_first;
-            if (du > 0) {
+            if (du != 0) {
                 std::uint8_t *o = out + first;
                 std::uint8_t *const end = out + last;
                 for (; o < end; ++o, u += du) {
@@ -1122,7 +1132,7 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
             }
         }
     };
-    if (angle == 0 && du_dx > 0 && dv_dx == 0 && du_dy == 0) {
+    if (angle == 0 && du_dx != 0 && dv_dx == 0 && du_dy == 0) {
         // Not turned (Asriel's rainbow strips, faded or tinted bullets): the texel column of each
         // pixel column is the same on every row, so the columns inside the texture are found
         // once, and the colour goes through three small tables instead of a tint per pixel.
@@ -1133,14 +1143,11 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
             lut_g[k] = static_cast<std::uint8_t>((g >> 2) << 2);
             lut_b[k] = static_cast<std::uint8_t>(bl >> 3);
         }
-        int first = left, last = right; // pixel columns whose u is in [0, limit_u)
-        if (row_u < 0)
-            first = left + static_cast<int>((-static_cast<std::int64_t>(row_u) + du_dx - 1) / du_dx);
-        if (static_cast<std::int64_t>(row_u) >= static_cast<std::int64_t>(limit_u))
+        // Pixel columns whose u is in [0, limit_u); u falls along the row when mirrored.
+        int k0 = 0, k1 = right - left;
+        if (!battle_span(row_u, du_dx, limit_u, k0, k1))
             return;
-        last = std::min<std::int64_t>(right, left + (static_cast<std::int64_t>(limit_u) - 1 - row_u) / du_dx + 1);
-        if (first >= last)
-            return;
+        const int first = left + k0, last = left + k1;
         std::uint8_t *const buf = g_battle.buf.data();
         std::int32_t v = row_v;
         const std::int32_t u_first = row_u + (first - left) * du_dx;
@@ -1440,7 +1447,8 @@ extern "C" double __real_sin(double);
 extern "C" double __real_cos(double);
 namespace {
 struct TrigMemo {
-    static constexpr unsigned kSlots = 128;
+    // 512: Mettaton's lightning turn has up to 180 bullets, each at its own angle.
+    static constexpr unsigned kBits = 9, kSlots = 1u << kBits;
     std::uint64_t key[kSlots]{};
     double value[kSlots]{};
     constexpr explicit TrigMemo(double at_zero) {
@@ -1453,7 +1461,7 @@ struct TrigMemo {
         std::uint64_t bits;
         std::memcpy(&bits, &x, sizeof bits);
         const auto mixed = static_cast<std::uint32_t>(bits) ^ static_cast<std::uint32_t>(bits >> 32);
-        const unsigned slot = (mixed * 2654435761u) >> 25;
+        const unsigned slot = (mixed * 2654435761u) >> (32 - kBits);
         if (key[slot] == bits)
             return value[slot];
         const double result = F(x);

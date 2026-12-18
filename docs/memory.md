@@ -286,3 +286,32 @@ Glyde 135 40 → 35, 133 47 → 42, 68 39 → 36, 128 35 → 31, 79 35 → 32, 6
   (cada bala movida la actualizaba: 101 subió de 83 a 100 ms).
 - Pendiente: el motor por instancia (Asgore y Asriel tienen ~300 balas), dibujar muchos
   sprites, el arranque del combate (~300 ms un frame).
+
+## v56: Mettaton EX y balas giradas
+
+Simulador DSi, mismos combates (2500 frames, promedio en ms, v55 → v56):
+Mettaton EX 81 51 → 43 (su turno de rayos, con 180 balas: 111 → 97), Asriel 255 87 → 76,
+Asgore 101 83 → 75, Asgore 100 61 → 57, pájaro 83 41 → 36, Asriel final 256 46 → 45,
+Toriel/Asgore falsos 90 42 → 41. Recorrido de prueba (Loox): 18.3 → 17.9 ms de media,
+frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
+
+- obj_ratingsmaster Draw nativo (el medidor de ratings de Mettaton EX, un tercio de su
+  frame): todo se lee y comprueba antes del primer dibujo; builtins y scripts por
+  call_with_target, como el bytecode. native_event recibe ahora `other` (event_user lo pasa).
+- Colisiones con muchas fuentes y pocos objetivos (los 180 rayos contra el corazón): cada
+  fuente prueba solo las instancias cuyo objeto tiene evento con alguna fuente, en orden,
+  sin construir la rejilla de todas. Como la rejilla, prepara las variables en caché de cada
+  instancia (sin eso, el combate de Sans 95 cambiaba).
+- Cajas de sprites girados: cada instancia guarda el seno y coseno de su último ángulo (en
+  grados: la división a radianes cuesta 4 us); la caja de la pantalla de abajo tiene una
+  tabla de 256 ángulos. La memoria de sin/cos pasa de 128 a 512 entradas.
+- Velocidad y dirección del paso de movimiento: por instancia, el último hspeed/vspeed y su
+  resultado (raíz y atan2 solo cuando cambian).
+- native_slots (punteros a variables por instancia, según serial()), rejilla espacial por
+  fuerza bruta en las 3 primeras consultas de un frame, tiras espejadas de Asriel por la ruta
+  rápida, y la caché de texeles de combate se vacía cuando falta memoria.
+- Probado y descartado: sin/cos de fdlibm (1 ulp distinto en el 2.9% de las llamadas),
+  caché de texeles de 640 KB (sin ganancia).
+- Comprobado: capturas iguales al binario anterior en 16 combates (900/1500/2300 frames),
+  nativo igual al bytecode, pantalla de abajo igual byte a byte (1671 capturas), 8/8 tests.
+- Pendiente: Asgore y Asriel siguen 2.5-3 veces por encima de 28 ms (cientos de balas).
