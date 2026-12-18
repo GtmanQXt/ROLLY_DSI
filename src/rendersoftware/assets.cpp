@@ -105,6 +105,12 @@ struct DsiRamRegion {
     std::list<std::uint64_t>::iterator lru;
 };
 std::unordered_map<std::uint64_t, DsiRamRegion> s_dsi_ram_regions;
+#if REGML_BLOCKSDS
+// The sprites the lower screen's battle window draws (in software), until the window goes.
+constexpr std::size_t kDsiBattleTexelBytes = 192U * 1024U;
+std::unordered_map<std::uint64_t, std::vector<std::uint16_t>> s_dsi_battle_texels;
+std::size_t s_dsi_battle_texel_bytes = 0;
+#endif
 std::list<std::uint64_t> s_dsi_ram_lru;
 std::size_t s_dsi_ram_bytes = 0;
 void dsi_texpack_ram_cache_clear() noexcept {
@@ -2804,6 +2810,36 @@ void GameAssets::blit(Canvas &canvas,
                       double angle,
                       unsigned color,
                       double alpha) {
+#if REGML_BLOCKSDS
+    // The battle box, the heart and the bullets during a battle's attacks: drawn on the lower
+    // screen instead, when they fall in its window.
+    if (dsi_battle_routing && r.w > 0 && r.h > 0 && dsi_battle_covers(x, y, r.tw * sx, r.th * sy, angle)) {
+        const auto key = image_cache_key(r);
+        auto found = s_dsi_battle_texels.find(key);
+        if (found == s_dsi_battle_texels.end()) {
+            std::vector<std::uint16_t> texels;
+            if (!read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, texels))
+                return;
+            const std::size_t bytes = texels.size() * sizeof(std::uint16_t);
+            if (s_dsi_battle_texel_bytes + bytes > kDsiBattleTexelBytes) {
+                s_dsi_battle_texels.clear();
+                s_dsi_battle_texel_bytes = 0;
+            }
+            try {
+                found = s_dsi_battle_texels.emplace(key, std::move(texels)).first;
+                s_dsi_battle_texel_bytes += bytes;
+            } catch (const std::bad_alloc &) {
+                return;
+            }
+        }
+        dsi_battle_blit(found->second.data(), r.w, r.h, x, y, r.tw * sx, r.th * sy, angle, color, alpha);
+        return;
+    }
+    if (!dsi_battle_on() && !s_dsi_battle_texels.empty()) {
+        s_dsi_battle_texels.clear();
+        s_dsi_battle_texel_bytes = 0;
+    }
+#endif
     const double render_scale = canvas.render_scale();
     x = ((x - view_x_) * view_sx_ + port_x_) * render_scale;
     y = ((y - view_y_) * view_sy_ + port_y_) * render_scale;

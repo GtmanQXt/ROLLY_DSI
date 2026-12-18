@@ -115,6 +115,7 @@ struct State {
     bool fallback_seen = false;  // a bytecode writer drew menu text this step
     bool had_fallback = false;   // ... in the last step
     bool had_writer = false;      // a text writer drew in the last step
+    bool force_redraw = false;    // the battle window came or went: redraw the text in full
     std::vector<std::uint32_t> font_offsets;
     std::vector<Font> fonts;
     std::vector<FaceSprite> faces;
@@ -238,6 +239,28 @@ struct State {
 };
 
 State *g_state = nullptr;
+
+// The battle window: BG2, an 8-bit bitmap at the start of VRAM C (48 KB; the console moved to
+// 48-64 KB for it) under the text on BG3. Its palette is 3-3-2 RGB, so palette index 0 is black.
+constexpr double kBattleScale = 0.6;
+struct Battle {
+    bool on = false;
+    bool drawn = false; // set this step: copy the buffer at present
+    double cx = 0, cy = 0;
+    double sy = 96; // where cy shows: lower while a text box is up, so it does not cover the box
+    std::vector<std::uint8_t> buf; // 256x192 palette indices, drawn in RAM and copied at present
+    // Rows drawn this step, and those the screen still shows from the last copy: only they are
+    // cleared and copied.
+    int top = 192, bottom = 0;
+    int shown_top = 0, shown_bottom = 192;
+    std::array<std::uint16_t, 256> saved_palette{};
+};
+Battle g_battle;
+
+// The text frame's inside is opaque over the battle window, transparent otherwise.
+std::uint16_t text_background() noexcept {
+    return g_battle.on ? 0x8000 : 0;
+}
 
 void fill(int x, int y, int w, int h, std::uint16_t color) noexcept {
     auto *px = screen();
@@ -484,6 +507,8 @@ void redraw(State &s) {
     s.face_rects.clear();
     if (s.writers.empty())
         return;
+    if (g_battle.on)
+        fill(0, 0, kWidth, s.box_bottom, text_background());
     draw_faces(s, s.placements[0], s.writers[0]);
     for (std::size_t wi = 0; wi < s.writers.size(); ++wi)
         if (s.writers[wi].menu && wi < s.placements.size())
@@ -565,6 +590,8 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
         return;
     }
     // Lower screen: the console keeps its text layer on top, the dialogue bitmap goes under it.
+    // Its map moves from 44 KB to 62 KB, which leaves the first 48 KB of VRAM C to the battle window.
+    consoleInit(nullptr, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 3, false, true);
     consoleClear();
     consoleSetWindow(nullptr, 0, kConsoleFirstRow, 32, 24 - kConsoleFirstRow);
     REG_BG3CNT_SUB = static_cast<std::uint16_t>(BG_BMP16_256x256 | BG_BMP_BASE(kBitmapBase) | BG_PRIORITY(3));
@@ -634,6 +661,9 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
         s->letters.size() >= 2048)
         return;
     if (s->title_menu && y >= kTitleCopyrightY)
+        return;
+    // The battle's status line and menus stay above while the battle window is below.
+    if (g_battle.on && !dsi_subtext_fallback_writer)
         return;
     if (dsi_subtext_fallback_writer)
         s->fallback_seen = true;
@@ -705,20 +735,34 @@ void dsi_subtext_present() noexcept {
     auto *s = g_state;
     if (!s)
         return;
+    if (g_battle.on && g_battle.drawn && !g_battle.buf.empty()) {
+        g_battle.drawn = false;
+        auto &b = g_battle;
+        const int top = std::min(b.top, b.shown_top), bottom = std::max(b.bottom, b.shown_bottom);
+        if (top < bottom) {
+            const auto *src = b.buf.data() + top * kWidth;
+            const auto bytes = static_cast<std::uint32_t>((bottom - top) * kWidth);
+            DC_FlushRange(src, bytes);
+            dmaCopyWords(3, src, reinterpret_cast<std::uint8_t *>(BG_BMP_RAM_SUB(0)) + top * kWidth, bytes);
+        }
+        b.shown_top = b.top;
+        b.shown_bottom = b.bottom;
+    }
     // Portraits only show with a text writer on screen.
     s->had_fallback = s->fallback_seen;
     s->fallback_seen = false;
     s->had_writer = std::any_of(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
     if (s->writers.empty())
         s->face_draws.clear();
-    if (s->letters == s->shown_letters && s->face_draws == s->shown_faces && s->icons == s->shown_icons)
+    if (!s->force_redraw && s->letters == s->shown_letters && s->face_draws == s->shown_faces &&
+        s->icons == s->shown_icons)
         return;
     try {
         // Menu text goes below the dialogue.
         std::stable_partition(s->writers.begin(), s->writers.end(), [](const Writer &w) { return !w.menu; });
         lay_out(*s);
         // A new line can make the frame taller without moving the text: redraw it all then.
-        const bool typing = s->placements == s->shown_placements && s->box_bottom == s->shown_box_bottom &&
+        const bool typing = !s->force_redraw && s->placements == s->shown_placements && s->box_bottom == s->shown_box_bottom &&
                             !s->writers.empty() && s->icons == s->shown_icons &&
                             s->letters.size() >= s->shown_letters.size() &&
                             std::equal(s->shown_letters.begin(), s->shown_letters.end(), s->letters.begin());
@@ -726,7 +770,7 @@ void dsi_subtext_present() noexcept {
             // Only the new letters, and the portrait when it changed (its mouth moves).
             if (!(s->face_draws == s->shown_faces)) {
                 for (const auto &r : s->face_rects)
-                    fill(std::max(r.x, kBorder), std::max(r.y, kBorder), r.w, r.h, 0);
+                    fill(std::max(r.x, kBorder), std::max(r.y, kBorder), r.w, r.h, text_background());
                 s->face_rects.clear();
                 draw_faces(*s, s->placements[0], s->writers[0]);
             }
@@ -742,6 +786,7 @@ void dsi_subtext_present() noexcept {
         s->shown_icons = s->icons;
         s->shown_placements = s->placements;
         s->shown_box_bottom = s->box_bottom;
+        s->force_redraw = false;
     } catch (const std::bad_alloc &) {
     }
 }
@@ -750,9 +795,186 @@ bool dsi_subtext_active() noexcept {
     return g_state != nullptr;
 }
 
+bool dsi_battle_routing = false;
+
+namespace {
+// The lower screen's usual layout: text rows 0-127 over the console's last 8 rows.
+void text_layout() noexcept {
+    REG_BG3CNT_SUB = static_cast<std::uint16_t>(BG_BMP16_256x256 | BG_BMP_BASE(kBitmapBase) | BG_PRIORITY(3));
+    REG_WIN0H_SUB = 0 << 8 | 255;
+    REG_WIN0V_SUB = static_cast<std::uint16_t>(kRows << 8 | 192);
+    REG_WININ_SUB = 1 << 0;
+    REG_WINOUT_SUB = 1 << 0 | 1 << 3;
+    REG_DISPCNT_SUB = MODE_5_2D | DISPLAY_BG0_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_WIN0_ON;
+}
+// The battle layout: the battle window fills the screen, the text (rows 0-127) over it.
+void battle_layout() noexcept {
+    REG_BG2CNT_SUB = static_cast<std::uint16_t>(BG_BMP8_256x256 | BG_BMP_BASE(0) | BG_PRIORITY(1));
+    REG_BG2PA_SUB = 1 << 8;
+    REG_BG2PB_SUB = 0;
+    REG_BG2PC_SUB = 0;
+    REG_BG2PD_SUB = 1 << 8;
+    REG_BG2X_SUB = 0;
+    REG_BG2Y_SUB = 0;
+    REG_BG3CNT_SUB = static_cast<std::uint16_t>(BG_BMP16_256x256 | BG_BMP_BASE(kBitmapBase) | BG_PRIORITY(0));
+    // Window 0 (rows 0-127) shows the text over the battle; below it only the battle (BG3's
+    // rows past 127 would read past the end of VRAM C).
+    REG_WIN0H_SUB = 0 << 8 | 255;
+    REG_WIN0V_SUB = static_cast<std::uint16_t>(0 << 8 | kRows);
+    REG_WININ_SUB = 1 << 2 | 1 << 3;
+    REG_WINOUT_SUB = 1 << 2;
+    REG_DISPCNT_SUB = MODE_5_2D | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_WIN0_ON;
+}
+// Room units to lower-screen pixels.
+double battle_x(double x) noexcept {
+    return (x - g_battle.cx) * kBattleScale + kWidth / 2.0;
+}
+double battle_y(double y) noexcept {
+    return (y - g_battle.cy) * kBattleScale + g_battle.sy;
+}
+struct Box {
+    double left, top, right, bottom;
+};
+Box battle_box(double x, double y, double ww, double wh, double angle) noexcept {
+    if (angle == 0)
+        return {battle_x(std::min(x, x + ww)), battle_y(std::min(y, y + wh)), battle_x(std::max(x, x + ww)),
+                battle_y(std::max(y, y + wh))};
+    const double rad = angle * 3.141592653589793 / 180.0, c = std::cos(rad), s = std::sin(rad);
+    const double xx[] = {x, x + ww * c, x + wh * s, x + ww * c + wh * s};
+    const double yy[] = {y, y - ww * s, y + wh * c, y - ww * s + wh * c};
+    return {battle_x(*std::min_element(xx, xx + 4)), battle_y(*std::min_element(yy, yy + 4)),
+            battle_x(*std::max_element(xx, xx + 4)), battle_y(*std::max_element(yy, yy + 4))};
+}
+} // namespace
+
+void dsi_battle_set(bool on, double left, double top, double right, double bottom) noexcept {
+    auto *s = g_state;
+    if (!s || s->dialogue_on_top)
+        on = false;
+    if (on && !g_battle.on) {
+        try {
+            g_battle.buf.assign(static_cast<std::size_t>(kWidth) * 192, 0);
+        } catch (const std::bad_alloc &) {
+            return;
+        }
+        for (int i = 0; i < 256; ++i) {
+            g_battle.saved_palette[static_cast<std::size_t>(i)] = BG_PALETTE_SUB[i];
+            const int r = (i >> 5) & 7, g = (i >> 2) & 7, b = i & 3;
+            BG_PALETTE_SUB[i] = static_cast<std::uint16_t>(RGB15(r * 31 / 7, g * 31 / 7, b * 31 / 3));
+        }
+        g_battle.on = true;
+        g_battle.top = 192;
+        g_battle.bottom = 0;
+        g_battle.shown_top = 0;
+        g_battle.shown_bottom = 192;
+        battle_layout();
+        s->force_redraw = true;
+    } else if (!on && g_battle.on) {
+        g_battle.on = false;
+        std::vector<std::uint8_t>().swap(g_battle.buf);
+        for (int i = 0; i < 256; ++i)
+            BG_PALETTE_SUB[i] = g_battle.saved_palette[static_cast<std::size_t>(i)];
+        text_layout();
+        s->force_redraw = true;
+    }
+    if (!g_battle.on)
+        return;
+    if (!std::isfinite(left + top + right + bottom))
+        left = right = 320, top = bottom = 320;
+    g_battle.cx = std::round((left + right) / 2);
+    g_battle.cy = std::round((top + bottom) / 2);
+    // Below the text box (enemy speech) when one is up, as long as the box still fits.
+    const double half = (bottom - top) / 2 * kBattleScale;
+    g_battle.sy = 96;
+    if (s->shown_box_bottom > 0)
+        g_battle.sy = std::round(std::max(96.0, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
+    // The rows drawn last step (the buffer is all black but for them).
+    if (g_battle.top < g_battle.bottom)
+        std::memset(g_battle.buf.data() + g_battle.top * kWidth, 0,
+                    static_cast<std::size_t>((g_battle.bottom - g_battle.top) * kWidth));
+    g_battle.top = 192;
+    g_battle.bottom = 0;
+    g_battle.drawn = true;
+}
+
+bool dsi_battle_on() noexcept {
+    return g_battle.on;
+}
+
+bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept {
+    if (!g_battle.on || !std::isfinite(x + y + world_w + world_h + angle))
+        return false;
+    const auto b = battle_box(x, y, world_w, world_h, angle);
+    return b.right > 0 && b.bottom > 0 && b.left < kWidth && b.top < 192;
+}
+
+void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
+                     double world_h, double angle, unsigned tint, double alpha) noexcept {
+    if (!g_battle.on || g_battle.buf.empty() || !texels || w <= 0 || h <= 0 || !(alpha > 0.25) ||
+        !std::isfinite(x + y + world_w + world_h + angle) || std::fabs(world_w) < 1e-6 ||
+        std::fabs(world_h) < 1e-6)
+        return;
+    const auto b = battle_box(x, y, world_w, world_h, angle);
+    const int left = std::max(0, static_cast<int>(std::floor(b.left)));
+    const int top = std::max(0, static_cast<int>(std::floor(b.top)));
+    const int right = std::min(kWidth, static_cast<int>(std::ceil(b.right)));
+    const int bottom = std::min(192, static_cast<int>(std::ceil(b.bottom)));
+    if (left >= right || top >= bottom)
+        return;
+    g_battle.top = std::min(g_battle.top, top);
+    g_battle.bottom = std::max(g_battle.bottom, bottom);
+    double c = 1, sn = 0;
+    if (angle != 0) {
+        const double rad = angle * 3.141592653589793 / 180.0;
+        c = std::cos(rad);
+        sn = std::sin(rad);
+    }
+    // Texel coordinates (16.16) of a pixel's centre, and their steps along a row and a column.
+    const double inv = 1.0 / kBattleScale;
+    const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
+    const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
+    const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
+    std::int32_t row_u = static_cast<std::int32_t>(std::floor((px * c - py * sn) * ku));
+    std::int32_t row_v = static_cast<std::int32_t>(std::floor((px * sn + py * c) * kv));
+    const auto du_dx = static_cast<std::int32_t>(c * inv * ku), du_dy = static_cast<std::int32_t>(-sn * inv * ku);
+    const auto dv_dx = static_cast<std::int32_t>(sn * inv * kv), dv_dy = static_cast<std::int32_t>(c * inv * kv);
+    const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
+    // GameMaker's colour is 0xBBGGRR; a white tint changes nothing.
+    const bool tinted = (tint & 0xFFFFFF) != 0xFFFFFF;
+    const unsigned tr = (tint & 0xFF) + 1, tg = ((tint >> 8) & 0xFF) + 1, tb = ((tint >> 16) & 0xFF) + 1;
+    // Half-faded sprites (fading bullets, blasters) draw every other pixel.
+    const bool dither = alpha < 0.75;
+    for (int dy = top; dy < bottom; ++dy, row_u += du_dy, row_v += dv_dy) {
+        std::int32_t u = row_u, v = row_v;
+        std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
+        for (int dx = left; dx < right; ++dx, u += du_dx, v += dv_dx) {
+            if (static_cast<std::uint32_t>(u) >= limit_u || static_cast<std::uint32_t>(v) >= limit_v)
+                continue;
+            if (dither && ((dx ^ dy) & 1))
+                continue;
+            unsigned t = texels[(v >> 16) * w + (u >> 16)];
+            if (!(t & 0x8000))
+                continue;
+            unsigned r = t & 31, g = (t >> 5) & 31, bl = (t >> 10) & 31;
+            if (tinted) {
+                r = r * tr >> 8;
+                g = g * tg >> 8;
+                bl = bl * tb >> 8;
+            }
+            out[dx] = static_cast<std::uint8_t>(((r >> 2) << 5) | ((g >> 2) << 2) | (bl >> 3));
+        }
+    }
+}
+
 void dsi_subtext_release_console() noexcept {
     if (!g_state)
         return;
+    if (g_battle.on) {
+        for (int i = 0; i < 256; ++i)
+            BG_PALETTE_SUB[i] = g_battle.saved_palette[static_cast<std::size_t>(i)];
+        g_battle.on = false;
+        std::vector<std::uint8_t>().swap(g_battle.buf);
+    }
     REG_DISPCNT_SUB = MODE_0_2D | DISPLAY_BG0_ACTIVE;
     consoleSetWindow(nullptr, 0, 0, 32, 24);
     consoleClear();
@@ -782,5 +1004,11 @@ bool dsi_subtext_active() noexcept {
     return false;
 }
 void dsi_subtext_release_console() noexcept {}
+void dsi_battle_set(bool, double, double, double, double) noexcept {}
+bool dsi_battle_on() noexcept { return false; }
+bool dsi_battle_routing = false;
+bool dsi_battle_covers(double, double, double, double, double) noexcept { return false; }
+void dsi_battle_blit(const unsigned short *, int, int, double, double, double, double, double, unsigned,
+                     double) noexcept {}
 } // namespace regml
 #endif

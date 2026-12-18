@@ -115,3 +115,21 @@ escritor nativo sino por el bytecode, que usa draw_text: salían arriba como tex
 Ahora native_writer_draw marca dsi_subtext_fallback_writer y ese texto (y el corazón de las
 opciones) solo se dibuja abajo. Abajo el retrato cuenta en el tamaño del primer texto también
 cuando es texto de menú, así no tapa ni borra las primeras letras.
+
+## v47: cuadro de combate abajo
+
+Mientras el cuadro de la batalla mide como mucho 430x330 (fase de ataque; el de los menús
+mide ~575 de ancho), el cuadro, el corazón y las balas se dibujan en la pantalla de abajo a
+0.6 de su tamaño (arriba eran 0.4), centrados en el cuadro: una ventana de 427x320 unidades.
+Arriba siguen los enemigos (hijos de obj_monsterparent), los botones, el fondo, el HUD
+(obj_hpname) y los textos. Un sprite de otro objeto que no cae en la ventana se queda arriba.
+
+- game.cpp dsi_battle_frame: busca obj_lborder/rborder/uborder/dborder y obj_battlecontroller,
+  decide la fase y marca dsi_battle_routing mientras dibuja cada instancia que va abajo.
+- assets.cpp GameAssets::blit: con dsi_battle_routing y el sprite en la ventana, lee sus
+  texeles RGB5A1 del texpack (caché propia de 192 KB) y llama a dsi_battle_blit.
+- subtext.cpp: BG2 del motor sub es un bitmap de 8 bits (paleta RGB 3-3-2) en VRAM C 0-48 KB;
+  la consola se movió a 48-64 KB (mapa en 62 KB). Se dibuja en RAM y se copia por DMA 3 solo
+  las filas tocadas. El texto (BG3) va encima con fondo opaco; mientras hay texto el combate
+  baja para que no tape el cuadro. La línea de estado (texto de menú) no va abajo en esa fase.
+- Coste en el simulador: ~1-2 ms por paso en la fase de ataque.

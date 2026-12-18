@@ -53,4 +53,19 @@ bool dsi_subtext_active() noexcept;
 // Gives the whole lower screen back to the console (error messages).
 void dsi_subtext_release_console() noexcept;
 
+// The battle box on the lower screen. While a battle's box is small enough (its attack phase),
+// the box, the heart and the bullets are drawn below, 0.6 times their room size (the upper screen
+// shows them at 0.4), around the box (left, top, right, bottom in room units); enemy speech shows
+// above it. Called once a step before the instances draw; on = false gives the screen back to the text.
+void dsi_battle_set(bool on, double left, double top, double right, double bottom) noexcept;
+bool dsi_battle_on() noexcept;
+// Set while an instance that belongs below (not an enemy, the menu or a text) draws.
+extern bool dsi_battle_routing;
+// Whether a sprite drawn at room (x, y), world_w by world_h, turned by angle degrees, shows in
+// the lower window (so it is drawn there and not above).
+bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept;
+// Draws such a sprite below: texels is w by h RGB5A1 (bit 15 opaque), tint GameMaker's 0xBBGGRR.
+void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
+                     double world_h, double angle, unsigned tint, double alpha) noexcept;
+
 } // namespace regml

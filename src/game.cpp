@@ -5990,6 +5990,65 @@ struct GameSession::Impl {
                dsi_portrait_objects[static_cast<std::size_t>(object)] != 0;
     }
 #endif
+#if REGML_BLOCKSDS
+    // The battle box on the lower screen (see dsi_battle_set): on while a battle's box is
+    // attack-sized. The box, the heart and the bullets go below; enemies, the buttons, the
+    // battle's menus and texts stay above.
+    std::vector<std::uint8_t> dsi_battle_objects; // 1: drawn below during attacks
+    std::array<int, 5> dsi_battle_ids{}; // obj_lborder, obj_rborder, obj_uborder, obj_dborder, obj_battlecontroller
+    [[gnu::noinline]] void dsi_battle_frame() {
+        if (dsi_battle_objects.size() != objects.size()) {
+            dsi_battle_objects.assign(objects.size(), 0);
+            dsi_battle_ids.fill(-1);
+            const auto id_of = [&](std::string_view name) {
+                for (std::size_t o = 0; o < objects.size(); ++o)
+                    if (objects[o].name == name)
+                        return static_cast<int>(o);
+                return -1;
+            };
+            dsi_battle_ids = {id_of("obj_lborder"), id_of("obj_rborder"), id_of("obj_uborder"),
+                              id_of("obj_dborder"), id_of("obj_battlecontroller")};
+            const int monster = id_of("obj_monsterparent"), button = id_of("obj_btparent");
+            for (std::size_t o = 0; o < objects.size(); ++o) {
+                bool above = false;
+                // An enemy or a button, at any depth of parents.
+                int p = static_cast<int>(o);
+                for (int depth = 0; p >= 0 && depth < 16; ++depth) {
+                    if (p == monster || p == button) {
+                        above = true;
+                        break;
+                    }
+                    p = objects[static_cast<std::size_t>(p)].parent;
+                }
+                const std::string_view name = objects[o].name;
+                if (name == "obj_battlebg" || name == "obj_battlecontroller" || name == "obj_anybt" ||
+                    name == "obj_slice" || name == "obj_hpname" || name.starts_with("obj_dmg") || name.starts_with("obj_blcon") ||
+                    name.starts_with("obj_battleblcon") || name.starts_with("obj_face") ||
+                    name.starts_with("obj_dialoguer") || name.find("writer") != std::string_view::npos)
+                    above = true;
+                dsi_battle_objects[o] = above ? 0 : 1;
+            }
+        }
+        std::array<InstancePtr, 5> found;
+        for (std::size_t k = 0; k < found.size(); ++k) {
+            if (dsi_battle_ids[k] < 0 || !(found[k] = find_first_alive_exact_object(dsi_battle_ids[k]))) {
+                dsi_battle_set(false, 0, 0, 0, 0);
+                return;
+            }
+        }
+        const double left = value_number(*found[0]->ensure_cached_vars().x);
+        const double right = value_number(*found[1]->ensure_cached_vars().x);
+        const double top = value_number(*found[2]->ensure_cached_vars().y);
+        const double bottom = value_number(*found[3]->ensure_cached_vars().y);
+        // The menus' box is about 575 wide; the window below is 427 by 320 room units.
+        const bool attack = right - left > 0 && right - left <= 430 && bottom - top > 0 && bottom - top <= 330;
+        dsi_battle_set(attack, left, top, right, bottom);
+    }
+    bool dsi_battle_below(int object) const {
+        return object >= 0 && static_cast<std::size_t>(object) < dsi_battle_objects.size() &&
+               dsi_battle_objects[static_cast<std::size_t>(object)] != 0;
+    }
+#endif
     [[gnu::noinline]] bool native_event(int code, const InstancePtr &self) {
 #if REGML_BLOCKSDS
         if (dsi_dialoguer_draw_code == -2) {
@@ -18929,6 +18988,9 @@ struct GameSession::Impl {
             draw_object_times.clear();
             if (profile_tick_timing)
                 draw_object_times.reserve(draw_entries.size());
+#if REGML_BLOCKSDS
+            dsi_battle_frame();
+#endif
             for (auto &entry : draw_entries) {
                 const auto &i = snapshot[entry.order];
                 if (i->alive && !i->deactivated && i->frame_visible) {
@@ -18948,6 +19010,9 @@ struct GameSession::Impl {
                     draw_world_before(entry.depth);
                     const auto object_draw_start =
                         profile_tick_timing ? ProfileClock::now() : ProfileClock::time_point{};
+#if REGML_BLOCKSDS
+                    dsi_battle_routing = dsi_battle_on() && dsi_battle_below(i->object);
+#endif
                     int animated_sprite = -1;
                     double old_index = 0;
                     if (objects[static_cast<std::size_t>(i->object)].draw_owner >= 0) {
@@ -18973,6 +19038,9 @@ struct GameSession::Impl {
                                                static_cast<unsigned>(uint32_number(*cv.image_blend)),
                                                value_number(*cv.image_alpha));
                     }
+#if REGML_BLOCKSDS
+                    dsi_battle_routing = false;
+#endif
                     const int animated_object = i->object;
                     const double image_speed = value_number(*cv.image_speed);
                     if (animated_sprite >= 0 && image_speed != 0) {
