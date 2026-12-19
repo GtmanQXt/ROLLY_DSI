@@ -427,7 +427,10 @@ void apply_matrices() noexcept {
     // Express the orthographic bounds in kCoordScale-divided units (1/128th of a pixel)
     // so glOrthof32's 20.12 fixed-point reciprocal keeps full precision for 640x480.
     const int ortho_w = std::max(1, (s_viewport_w << 12) / kCoordScale);
-    const int ortho_h = std::max(1, (s_viewport_h << 12) / kCoordScale);
+    // A hair under the full height (about half a screen pixel), so the polygons that reach the
+    // bottom edge also cover the screen's last row: the console left it to the rear plane (the
+    // room colour, a yellow line under Snowdin's town).
+    const int ortho_h = std::max(1, (s_viewport_h << 12) / kCoordScale - std::max(1, (s_viewport_h << 12) / kCoordScale / 384));
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrthof32(0, ortho_w, ortho_h, 0, inttof32(-1), inttof32(1));
@@ -941,10 +944,6 @@ void dsi_gpu_box(double x, double y, double width, double height, std::uint32_t 
     }
     ensure_hw_initialized();
     const Color4 c = unpack_argb(rgba);
-    if (s_frame_draw_calls == 0 && cx0 <= 0.0f && cy0 <= 0.0f &&
-        cx1 >= fvw && cy1 >= fvh && c.a == 255) {
-        glClearColor(c.r >> 3, c.g >> 3, c.b >> 3, 31);
-    }
     bool visible = false;
     const std::uint32_t fmt = make_poly_fmt(c.a, visible);
     if (!visible) {
