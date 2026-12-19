@@ -400,3 +400,23 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
 - Comprobado: capturas iguales a v58 en salas de Snowdin (puente, pueblo,
   hielo, bolitas, xoxo), Waterfall, Hotland y Ruinas; 17 grupos de combate
   iguales; hostcheck 8/8; Loox 17,3 ms.
+
+## v61: fondos de sala (GameMaker 1.4) y texturas que no caben
+
+- Los ocho fondos de sala de GameMaker 1.4 ya existen como background_visible,
+  background_index, background_x/y, background_htiled/vtiled,
+  background_hspeed/vspeed, background_alpha y background_blend (claves
+  "nombre[n]" del motor, puestas al entrar en la sala). Se dibujan en mosaico
+  sobre la vista, se mueven con su velocidad y respetan alpha. Antes solo se
+  dibujaban los activados en la sala, sin mosaico, e ignorando lo que cambia
+  el código: el cielo de Snowdin (obj_backgrounder_tundra, bg_tb) salía del
+  color de la sala (amarillo). 15 salas cambian (bosques de Snowdin, castillo
+  de Waterfall, muros de Hotland, panorama del castillo, casa de los
+  hermanos con background_alpha); las otras 321 salen igual.
+- GPU: si una textura no cabe en la VRAM (aunque haya bytes libres, en
+  trozos), se vuelve a intentar a la mitad de tamaño en vez de fallar y
+  leerse otra vez de la SD cada frame (x=600 en la consola). La textura
+  reducida queda marcada (vram_limited) para no pedir agrandarse.
+  upload_rgb5a1_texture ya no deja de reintentar en 128 KB.
+- Simulador: pueblo 38,0 → 39,2 ms (dibuja el cielo); combates iguales a
+  v60; Loox 17,9 ms. Papyrus (grupo 27) 17,9 ms de media en el simulador.

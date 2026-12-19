@@ -42,6 +42,9 @@ struct CachedTexture {
     // Largest size, in screen pixels (of the 256x192 output), the whole image has been drawn at; 0 = not seen yet.
     int need_w = 0, need_h = 0;
     bool resize_pending = false;
+    // Uploaded smaller than wanted because VRAM was short: not enlarged again (it would fail and
+    // be read every frame).
+    bool vram_limited = false;
     // The frame its draw size was last measured in. Not last_used_frame: a texture uploaded this
     // frame counts as used, and one evicted before the frame ends would never learn its size.
     std::size_t measured_frame = 0;
@@ -539,7 +542,7 @@ void evict_one_lru() noexcept {
 // True when the texture's size no longer suits how big the image shows: it holds at least twice
 // the texels needed, or fewer than the screen shows and a bigger texture is allowed.
 [[nodiscard]] bool wants_resize(const CachedTexture &tex) noexcept {
-    if (tex.need_w <= 0 || tex.need_h <= 0)
+    if (tex.need_w <= 0 || tex.need_h <= 0 || tex.vram_limited)
         return false;
     int want_w = 0, want_h = 0, want_used_w = 0, want_used_h = 0;
     choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h);
@@ -636,7 +639,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
     const std::size_t total_src = pixels.size();
     static std::vector<std::uint16_t> buf;
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
         int used_w = 0, used_h = 0;
         choose_used_size(width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h);
         const bool soft = (used_w < width || used_h < height) && (strong_shrink(width, cap_w) || strong_shrink(height, cap_h));
@@ -721,7 +724,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
             out_bytes = tex_bytes;
             return true;
         }
-        if (tex_bytes <= 128 * 1024 || (tex_w <= 8 && tex_h <= 8)) {
+        if (tex_w <= 8 && tex_h <= 8) {
             break;
         }
         if (tex_w >= tex_h && tex_w > 8) {
@@ -1310,6 +1313,8 @@ void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
     std::size_t bytes = 0;
     int cap_w = 0, cap_h = 0;
     size_hint(key, cap_w, cap_h);
+    int want_tex_w = 0, want_tex_h = 0;
+    choose_tex_size(width, height, cap_w, cap_h, want_tex_w, want_tex_h);
     if (!upload_rgb5a1_texture(pixels, stride, left, top, width, height, gl_id, tex_w, tex_h, used_w, used_h, bytes,
                                cap_w, cap_h)) {
         return;
@@ -1320,6 +1325,7 @@ void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
         key, CachedTexture{gl_id, tex_w, tex_h, width, height, used_w, used_h, bytes, s_frame_seq, s_tex_lru.begin()});
     placed.first->second.need_w = cap_w;
     placed.first->second.need_h = cap_h;
+    placed.first->second.vram_limited = tex_w != want_tex_w || tex_h != want_tex_h;
     s_tex_vram_bytes += bytes;
 }
 
@@ -1341,6 +1347,7 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     size_hint(key, cap_w, cap_h);
     int tex_w = 0, tex_h = 0;
     choose_tex_size(width, height, cap_w, cap_h, tex_w, tex_h);
+    const int first_tex_w = tex_w, first_tex_h = tex_h;
 
     int gl_id = 0;
     glGenTextures(1, &gl_id);
@@ -1350,51 +1357,61 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     s_bound_gl_id = gl_id;
     glBindTexture(0, gl_id);
 
-    int used_w = 0, used_h = 0;
-    choose_used_size(width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h);
     const bool soft = strong_shrink(width, cap_w) || strong_shrink(height, cap_h);
-    const std::size_t tex_bytes =
-        static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * sizeof(std::uint16_t);
-
-    while (!s_tex_lru.empty() &&
-           (s_tex_cache.size() >= kMaxCachedTextures || s_tex_vram_bytes + tex_bytes > kMaxTexVramBytes)) {
-        if (!evict_one_stale_lru()) {
-            evict_one_lru();
-        }
-    }
-
-    const std::uint16_t *upload_ptr = pixels.data();
+    int used_w = 0, used_h = 0;
+    std::size_t tex_bytes = 0;
     static std::vector<std::uint16_t> pad_buf;
-    if (used_w != tex_w || used_h != tex_h || used_w != width || used_h != height) {
-        pad_buf.assign(static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h), 0u);
-        const bool resample_x = (used_w != width);
-        const bool resample_y = (used_h != height);
-        const bool soft_shrink = soft && (resample_x || resample_y);
-        if (soft_shrink)
-            shrink_soft_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
-        if (!soft_shrink && !resample_x && !resample_y) {
-            for (int dy = 0; dy < used_h; ++dy)
-                std::copy_n(pixels.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(width), used_w,
-                            pad_buf.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w));
-        } else if (!soft_shrink) {
-            shrink_box_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
+    // Out of VRAM even after the stale textures went (it can be in pieces): try again at half
+    // the size, as upload_rgb5a1_texture does, rather than fail and read it again every frame.
+    for (;;) {
+        choose_used_size(width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h);
+        tex_bytes = static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * sizeof(std::uint16_t);
+        while (!s_tex_lru.empty() &&
+               (s_tex_cache.size() >= kMaxCachedTextures || s_tex_vram_bytes + tex_bytes > kMaxTexVramBytes)) {
+            if (!evict_one_stale_lru()) {
+                evict_one_lru();
+            }
         }
-        upload_ptr = pad_buf.data();
+        const std::uint16_t *upload_ptr = pixels.data();
+        if (used_w != tex_w || used_h != tex_h || used_w != width || used_h != height) {
+            pad_buf.assign(static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h), 0u);
+            const bool resample_x = (used_w != width);
+            const bool resample_y = (used_h != height);
+            const bool soft_shrink = soft && (resample_x || resample_y);
+            if (soft_shrink)
+                shrink_soft_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
+            if (!soft_shrink && !resample_x && !resample_y) {
+                for (int dy = 0; dy < used_h; ++dy)
+                    std::copy_n(pixels.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(width), used_w,
+                                pad_buf.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(tex_w));
+            } else if (!soft_shrink) {
+                shrink_box_rgb5a1(pixels.data(), width, height, used_w, used_h, tex_w, pad_buf.data());
+            }
+            upload_ptr = pad_buf.data();
+        }
+        const int size_x = to_ds_tex_size_enum(tex_w);
+        const int size_y = to_ds_tex_size_enum(tex_h);
+        DC_FlushRange(const_cast<std::uint16_t *>(upload_ptr), tex_bytes);
+        int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
+        // Out of VRAM: only textures unused for two frames may go (see upload_rgb5a1_texture).
+        while (ok == 0 && evict_one_stale_lru())
+            ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
+        if (ok != 0)
+            break;
+        if (tex_w <= 8 && tex_h <= 8) {
+            trim_staging(pad_buf);
+            ++g_dsi_stat_upload_fails;
+            glDeleteTextures(1, &gl_id);
+            return;
+        }
+        if (tex_w >= tex_h && tex_w > 8)
+            tex_w >>= 1;
+        else if (tex_h > 8)
+            tex_h >>= 1;
+        else
+            tex_w >>= 1;
     }
-
-    const int size_x = to_ds_tex_size_enum(tex_w);
-    const int size_y = to_ds_tex_size_enum(tex_h);
-    DC_FlushRange(const_cast<std::uint16_t *>(upload_ptr), tex_bytes);
-    int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-    // Out of VRAM: only textures unused for two frames may go (see upload_rgb5a1_texture).
-    while (ok == 0 && evict_one_stale_lru())
-        ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
     trim_staging(pad_buf);
-    if (ok == 0) {
-        ++g_dsi_stat_upload_fails;
-        glDeleteTextures(1, &gl_id);
-        return;
-    }
     ++g_dsi_stat_uploads;
 
     s_tex_lru.push_front(key);
@@ -1402,6 +1419,7 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         key, CachedTexture{gl_id, tex_w, tex_h, width, height, used_w, used_h, tex_bytes, s_frame_seq, s_tex_lru.begin()});
     placed.first->second.need_w = cap_w;
     placed.first->second.need_h = cap_h;
+    placed.first->second.vram_limited = tex_w != first_tex_w || tex_h != first_tex_h;
     s_tex_vram_bytes += tex_bytes;
 }
 

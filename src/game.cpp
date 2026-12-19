@@ -495,6 +495,9 @@ struct RoomLayer {
 struct Background {
     int id = -1, x = 0, y = 0;
     bool foreground = false;
+    // GameMaker 1.4 room background slot (all eight are kept; visible is the room's "enabled").
+    bool visible = true, htiled = false, vtiled = false, stretch = false;
+    int hspeed = 0, vspeed = 0;
 };
 struct Tile {
     // Hot fields first, together: the draw loop reads these for every tile each frame
@@ -4254,8 +4257,18 @@ struct GameSession::Impl {
         }
         for (auto q : list(r.u32(40), *ro)) {
             const auto b = record(q, *ro, 40);
-            if (b.i32(0) && b.i32(8) >= 0)
-                room.backgrounds.push_back({b.i32(8), b.i32(12), b.i32(16), b.i32(4) != 0});
+            Background slot;
+            slot.visible = b.i32(0) != 0;
+            slot.foreground = b.i32(4) != 0;
+            slot.id = b.i32(8);
+            slot.x = b.i32(12);
+            slot.y = b.i32(16);
+            slot.htiled = b.i32(20) != 0;
+            slot.vtiled = b.i32(24) != 0;
+            slot.hspeed = b.i32(28);
+            slot.vspeed = b.i32(32);
+            slot.stretch = b.i32(36) != 0;
+            room.backgrounds.push_back(slot);
         }
         for (auto q : list(r.u32(52), *ro)) {
             const auto t = record(q, *ro, 48);
@@ -4880,6 +4893,106 @@ struct GameSession::Impl {
         }
         remove_spatial_instance(instance);
         insert_spatial_instance(instance);
+    }
+    // "background_visible[3]" and the other per-slot names, made once.
+    static const std::array<std::string, 12> &legacy_background_keys(int slot) {
+        static const std::array<std::array<std::string, 12>, 8> keys = [] {
+            static constexpr std::array<const char *, 12> fields{
+                "background_visible", "background_foreground", "background_index", "background_x",
+                "background_y",       "background_htiled",     "background_vtiled", "background_hspeed",
+                "background_vspeed",  "background_alpha",      "background_blend",  "__background_stretch"};
+            std::array<std::array<std::string, 12>, 8> out;
+            for (int s = 0; s < 8; ++s)
+                for (std::size_t f = 0; f < fields.size(); ++f)
+                    out[static_cast<std::size_t>(s)][f] = std::string(fields[f]) + "[" + std::to_string(s) + "]";
+            return out;
+        }();
+        return keys[static_cast<std::size_t>(slot)];
+    }
+    // GameMaker moves each visible background by its speed once a step.
+    void move_legacy_backgrounds() {
+        for (int slot = 0; slot < 8; ++slot) {
+            if (!(legacy_backgrounds_visible >> slot & 1u))
+                continue;
+            const auto &k = legacy_background_keys(slot);
+            for (int axis = 0; axis < 2; ++axis) {
+                const auto speed = engine.find(k[7 + axis]);
+                if (speed == engine.end())
+                    continue;
+                const double v = value_number(speed->second);
+                if (v == 0)
+                    continue;
+                auto &pos = engine[k[3 + axis]];
+                pos = value_number(pos) + v;
+            }
+        }
+    }
+    // Visible slots found by the back pass (which also moves them), for the front pass.
+    std::uint8_t legacy_backgrounds_visible = 0;
+    void draw_legacy_backgrounds(Canvas &target, bool foreground) {
+        if (!foreground) {
+            legacy_backgrounds_visible = 0;
+            for (int slot = 0; slot < 8; ++slot) {
+                const auto visible = engine.find(legacy_background_keys(slot)[0]);
+                if (visible != engine.end() && value_number(visible->second) != 0)
+                    legacy_backgrounds_visible |= static_cast<std::uint8_t>(1u << slot);
+            }
+            if (legacy_backgrounds_visible)
+                move_legacy_backgrounds();
+        }
+        if (!legacy_backgrounds_visible)
+            return;
+        for (int slot = 0; slot < 8; ++slot) {
+            if (!(legacy_backgrounds_visible >> slot & 1u))
+                continue;
+            const auto &k = legacy_background_keys(slot);
+            const auto number_at = [&](const std::string &key, double fallback) {
+                const auto found = engine.find(key);
+                return found == engine.end() ? fallback : value_number(found->second);
+            };
+            if ((number_at(k[1], 0) != 0) != foreground)
+                continue;
+            const int id = static_cast<int>(number_at(k[2], -1));
+            if (id < 0)
+                continue;
+            const auto [w, h] = assets.background_size(id);
+            if (w <= 0 || h <= 0)
+                continue;
+            const double alpha = number_at(k[9], 1);
+            const auto blend = static_cast<unsigned>(number_at(k[10], 0xffffff));
+            const double room_w = number_at("room_width", 0), room_h = number_at("room_height", 0);
+            if (number_at(k[11], 0) != 0) {
+                assets.draw_background_stretched(target, id, 0, 0, room_w, room_h);
+                continue;
+            }
+            double vx = 0, vy = 0, vw = room_w, vh = room_h;
+            if (number_at("view_enabled", 0) != 0) {
+                vx = number_at("view_xview[0]", 0);
+                vy = number_at("view_yview[0]", 0);
+                vw = number_at("view_wview[0]", room_w);
+                vh = number_at("view_hview[0]", room_h);
+            }
+            const double bx = number_at(k[3], 0), by = number_at(k[4], 0);
+            const bool htiled = number_at(k[5], 0) != 0, vtiled = number_at(k[6], 0) != 0;
+            double x0 = bx, y0 = by;
+            if (htiled)
+                x0 = bx - std::ceil((bx - vx) / w) * w;
+            if (vtiled)
+                y0 = by - std::ceil((by - vy) / h) * h;
+            const bool plain = alpha >= 1 && blend == 0xffffff;
+            for (double yy = y0; vtiled ? yy < vy + vh : yy == y0; yy += h) {
+                for (double xx = x0; htiled ? xx < vx + vw : xx == x0; xx += w) {
+                    if (plain)
+                        assets.draw_background(target, id, xx, yy);
+                    else
+                        assets.draw_background_part_ext(target, id, 0, 0, w, h, xx, yy, 1, 1, blend, alpha);
+                    if (!htiled)
+                        break;
+                }
+                if (!vtiled)
+                    break;
+            }
+        }
     }
     void rebuild_spatial_grid() {
         spatial_grid_built = false;
@@ -5828,6 +5941,26 @@ struct GameSession::Impl {
         engine["room_persistent"] = std::int32_t{room.persistent};
         for (const auto &[key, value] : room.views)
             engine[key] = value;
+        // The eight background slots of a GameMaker 1.4 room, as the background_* arrays.
+        for (int slot = 0; slot < 8; ++slot) {
+            Background b;
+            b.visible = false;
+            if (static_cast<std::size_t>(slot) < room.backgrounds.size())
+                b = room.backgrounds[static_cast<std::size_t>(slot)];
+            const auto &k = legacy_background_keys(slot);
+            engine[k[0]] = std::int32_t{b.visible && b.id >= 0};
+            engine[k[1]] = std::int32_t{b.foreground};
+            engine[k[2]] = std::int32_t{b.id};
+            engine[k[3]] = std::int32_t{b.x};
+            engine[k[4]] = std::int32_t{b.y};
+            engine[k[5]] = std::int32_t{b.htiled};
+            engine[k[6]] = std::int32_t{b.vtiled};
+            engine[k[7]] = std::int32_t{b.hspeed};
+            engine[k[8]] = std::int32_t{b.vspeed};
+            engine[k[9]] = std::int32_t{1};
+            engine[k[10]] = std::int32_t{0xffffff};
+            engine[k[11]] = std::int32_t{b.stretch};
+        }
         for (int view = 0; view < 8; ++view) {
             const auto suffix = "[" + std::to_string(view) + "]";
             engine["view_camera" + suffix] = std::int32_t{view};
@@ -20850,6 +20983,7 @@ struct GameSession::Impl {
                 layer.x += layer.hspeed;
                 layer.y += layer.vspeed;
             }
+
             if (profile_tick_timing) {
                 const auto now = ProfileClock::now();
                 last_draw_phases_ms[1] =
@@ -20860,9 +20994,8 @@ struct GameSession::Impl {
             auto &bg_canvas = (surface_target != 0 && surfaces.contains(surface_target))
                                   ? surfaces.at(surface_target)
                                   : canvas;
-            for (const auto &b : room.backgrounds)
-                if (!b.foreground)
-                    assets.draw_background(bg_canvas, b.id, b.x, b.y);
+            if (!room.backgrounds.empty())
+                draw_legacy_backgrounds(bg_canvas, false);
             // View rectangle in room pixels, widened by a margin, for the integer tile test.
             struct TileCull {
                 std::uint32_t view_generation = 0;
@@ -21461,9 +21594,8 @@ struct GameSession::Impl {
             draw_world_before(std::numeric_limits<double>::lowest());
             while (layer_visual < layer_visuals.size())
                 profile_layer_visual(layer_visuals[layer_visual++]);
-            for (const auto &b : room.backgrounds)
-                if (b.foreground)
-                    assets.draw_background(bg_canvas, b.id, b.x, b.y);
+            if (!room.backgrounds.empty())
+                draw_legacy_backgrounds(bg_canvas, true);
             if (profile_tick_timing)
                 last_draw_depth_visual_ms +=
                     std::chrono::duration<double, std::milli>(ProfileClock::now() - trailing_visual_start)
