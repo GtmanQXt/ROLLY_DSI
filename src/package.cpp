@@ -266,6 +266,38 @@ std::size_t Package::list_count(const Chunk &c, LoadLimits limits) const {
         throw Error(ErrorKind::malformed, "resource pointer table is truncated", c.data_offset);
     return count;
 }
+// Text is drawn a byte at a time with fonts of up to 256 glyphs, and the string built-ins count
+// bytes. A string whose characters are all U+00FF or below (Spanish: á, é, ñ, ¿, ¡) is stored as
+// Latin-1, one byte a character; anything else (Japanese) stays UTF-8 as it was.
+// Returns the new length; the text stays NUL-terminated.
+static std::size_t latin1_from_utf8(char *text, std::size_t length) noexcept {
+    std::size_t i = 0;
+    while (i < length && static_cast<unsigned char>(text[i]) < 0x80)
+        ++i;
+    if (i == length)
+        return length;
+    for (std::size_t k = i; k < length; ++k) {
+        const auto b = static_cast<unsigned char>(text[k]);
+        if (b < 0x80)
+            continue;
+        if ((b != 0xC2 && b != 0xC3) || k + 1 >= length ||
+            (static_cast<unsigned char>(text[k + 1]) & 0xC0) != 0x80)
+            return length;
+        ++k;
+    }
+    std::size_t out = i;
+    for (std::size_t k = i; k < length; ++k) {
+        const auto b = static_cast<unsigned char>(text[k]);
+        if (b < 0x80) {
+            text[out++] = static_cast<char>(b);
+        } else {
+            text[out++] = static_cast<char>(((b & 0x03) << 6) | (static_cast<unsigned char>(text[k + 1]) & 0x3F));
+            ++k;
+        }
+    }
+    text[out] = '\0';
+    return out;
+}
 void Package::parse_strings(const Chunk &c, LoadLimits limits) {
     const auto count = list_count(c, limits);
     const auto records_start = c.data_offset + 4 + 4 * count;
@@ -363,11 +395,12 @@ void Package::parse_strings(const Chunk &c, LoadLimits limits) {
         string_data_offsets_.resize(count);
         std::size_t write_pos = 0;
         for (const auto idx : string_lookup_) {
-            const auto &record = strings_[idx];
+            auto &record = strings_[idx];
             string_data_offsets_[idx] = write_pos;
             const auto len_with_nul = static_cast<std::size_t>(record.length) + 1;
             read_window(static_cast<std::size_t>(record.record_offset) + 4,
                         reinterpret_cast<std::uint8_t *>(string_data_.data() + write_pos), len_with_nul);
+            record.length = static_cast<std::uint32_t>(latin1_from_utf8(string_data_.data() + write_pos, record.length));
             write_pos += len_with_nul;
         }
         return;
@@ -423,12 +456,14 @@ void Package::parse_strings(const Chunk &c, LoadLimits limits) {
     if (bytes_.empty()) {
         string_data_.reserve(compact_size);
         string_data_offsets_.reserve(count);
-        for (const auto &record : strings_) {
+        for (auto &record : strings_) {
             const auto local = static_cast<std::size_t>(record.record_offset) - c.data_offset;
-            string_data_offsets_.push_back(string_data_.size());
+            const auto at = string_data_.size();
+            string_data_offsets_.push_back(at);
             const auto contents = data.slice(local + 4, static_cast<std::size_t>(record.length) + 1).bytes();
             string_data_.insert(string_data_.end(), reinterpret_cast<const char *>(contents.data()),
                                 reinterpret_cast<const char *>(contents.data() + contents.size()));
+            record.length = static_cast<std::uint32_t>(latin1_from_utf8(string_data_.data() + at, record.length));
         }
     }
 }
@@ -637,6 +672,17 @@ const char *Package::load_string_page(std::size_t index) const {
             throw Error(ErrorKind::malformed, "STRG string changed on disk", r.record_offset);
         lazy.text[i] = text;
     }
+    // Strings that share a record are converted once (they are next to each other here).
+    auto &records = const_cast<std::vector<StringRecord> &>(strings_);
+    for (std::size_t p = first; p <= last; ++p) {
+        const auto i = string_lookup_[p];
+        if (p > first && strings_[string_lookup_[p - 1]].record_offset == strings_[i].record_offset) {
+            records[i].length = strings_[string_lookup_[p - 1]].length;
+            continue;
+        }
+        records[i].length = static_cast<std::uint32_t>(
+            latin1_from_utf8(const_cast<char *>(lazy.text[i]), static_cast<std::size_t>(strings_[i].length)));
+    }
     lazy.loaded_bytes += bytes;
     g_lazy_string_bytes = lazy.slab_bytes;
     ++lazy.loaded_pages;
@@ -652,6 +698,7 @@ void Package::read_string(std::size_t index, std::string &out) const {
         out.resize(record.length);
         read_into(static_cast<std::size_t>(record.record_offset) + 4,
                   std::span<std::uint8_t>(reinterpret_cast<std::uint8_t *>(out.data()), out.size()));
+        out.resize(latin1_from_utf8(out.data(), out.size()));
         return;
     }
 #endif

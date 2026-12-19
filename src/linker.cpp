@@ -391,12 +391,12 @@ LinkedPackage link_legacy_package(const Package &package,
                         throw Error(ErrorKind::malformed, "invalid reference chain displacement",
                                     address + 4);
                     address += next;
-                } else {
-                    const auto string_id = next & 0xffffffU;
-                    if (version != 17 && (string_id >= package.strings().size() ||
-                                          package.string_at(string_id) != symbol.name))
-                        throw Error(ErrorKind::malformed,
-                                    "reference chain terminal name does not match symbol", address + 4);
+                } else if (version != 17 && (next & 0xffffffU) >= package.strings().size()) {
+                    // The last link holds the name's string index. GameMaker's own runner never
+                    // reads it and a modded file may leave it naming another string (the Spanish
+                    // patch's keyboard_lastkey names string 0), so only one past the table is refused.
+                    throw Error(ErrorKind::malformed, "reference chain terminal name does not match symbol",
+                                address + 4);
                 }
             }
         }

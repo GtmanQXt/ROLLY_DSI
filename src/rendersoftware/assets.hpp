@@ -56,6 +56,11 @@ class GameAssets {
                sprites_[static_cast<std::size_t>(id)].valid;
     }
     [[nodiscard]] std::string_view sprite_name(int id) const { return sprite(id).name; }
+    [[nodiscard]] std::size_t font_count() const noexcept { return fonts_.size(); }
+    [[nodiscard]] std::string_view font_name(int id) const {
+        return id < 0 || static_cast<std::size_t>(id) >= fonts_.size() ? std::string_view{}
+                                                                         : fonts_[static_cast<std::size_t>(id)].name;
+    }
     [[nodiscard]] std::array<double, 8> sprite_uvs(int id, double frame);
     void texture_texel_size(int id, double frame, double &width, double &height);
     int duplicate_sprite(int id);
@@ -267,6 +272,7 @@ class GameAssets {
     };
     static_assert(sizeof(Glyph) <= 16, "font glyph metadata should stay compact");
     struct Font {
+        std::string_view name;
         std::size_t region = 0;
         int size = 0;
         std::array<Glyph, 256> glyphs{};

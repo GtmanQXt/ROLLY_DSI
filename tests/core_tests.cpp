@@ -421,11 +421,11 @@ int main(int argc, char **argv) {
                            linked.programs[0].instruction_at(offset),
                        "compact program resolves instruction boundaries");
              }
-             patch(f.bytes, f.blob + 8, 0xa0000000);
+             patch(f.bytes, f.blob + 8, 0xa0ffffff);
              error_is(regml::ErrorKind::malformed,
                       [&] { (void)regml::link_legacy_package(regml::Package::from_bytes(f.bytes)); });
              patch(f.bytes, f.blob + 8, 0xa0000008);
-             patch(f.bytes, f.blob + 16, 0xa0000000);
+             patch(f.bytes, f.blob + 16, 0xa0ffffff);
              error_is(regml::ErrorKind::malformed,
                       [&] { (void)regml::link_legacy_package(regml::Package::from_bytes(f.bytes)); });
              patch(f.bytes, f.blob + 16, 0xa0000001);
@@ -460,7 +460,7 @@ int main(int argc, char **argv) {
              const auto package = regml::Package::from_bytes(f.bytes);
              check(lazy_linked.program(package, 0).instructions[0].symbol_id == 0,
                    "lazy decode restores resolved function symbol");
-             patch(f.bytes, f.blob + 4, 2);
+             patch(f.bytes, f.blob + 4, 0xffffff);
              error_is(regml::ErrorKind::malformed,
                       [&] { (void)regml::link_legacy_package(regml::Package::from_bytes(f.bytes)); });
          }},

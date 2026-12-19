@@ -508,3 +508,26 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   echaba texturas y algunos frames subian de 20 a 31 ms. Descartada.
 - Medidas (simulador): room_fire_lasers1/fire7 42.7 -> 35.5 ms; Loox 16.4 -> 16.3 ms de media,
   9 frames sobre 28 ms (antes 10), sin crash. Las 336 salas dan el mismo dibujo que v61.
+
+## v66: parche en espanol (UTES 1.1)
+
+El parche de Undertale-Spanish (xdelta sobre el data.win de Steam 1.08) ahora carga y se juega:
+- El enlazador ya no rechaza una cadena de referencias cuyo ultimo eslabon nombra otra cadena
+  (el runner de GameMaker no lo lee; el parche deja keyboard_lastkey apuntando a la cadena 0).
+  Solo se rechaza un indice fuera de la tabla.
+- font_get_name; asset_get_index encuentra fuentes y scripts (el parche busca textdata_es y
+  fnt_*_es por nombre) y guarda las respuestas (scr_setfont lo pide por cada letra: 700 ms por
+  frame en la DSi sin la cache).
+- Textos en Latin-1: una cadena cuyos caracteres son todos <= U+00FF (a, e, n con tilde, signos
+  de apertura) se guarda con un byte por letra al leerla del data.win, asi las fuentes de 256
+  glifos y las funciones de cadenas (que cuentan bytes) funcionan. El japones sigue en UTF-8.
+- La tabla de textos (textdata_*) admite indices de mas de 16 bits (el parche tiene 79.155
+  cadenas) y textdata_es; scr_gettext nativo lee text_data_<idioma>.
+- Los nativos se reconocen tambien por un hash "canonico" (nombres de variables, funciones y
+  textos en vez de sus indices): el parche renumera todo y apagaba 37 de 40 nativos.
+  src/native_canonical.inc tiene los del juego original (REGML_NATIVE_CANON=1 los imprime).
+- Pendiente: el escritor de dialogos del parche cambia el espaciado de letras; el nativo solo
+  copia el ingles, asi que en espanol el dialogo corre en bytecode (~48 ms de media en el
+  simulador frente a 16 ms en ingles).
+- Los miembros nuevos de Impl van al final: uno al principio movia los desplazamientos que usa
+  el interprete y el ITCM se pasaba por 80 bytes.

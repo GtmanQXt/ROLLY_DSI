@@ -861,6 +861,7 @@ GameAssets::GameAssets(const Package &package, const std::filesystem::path &dire
     for (auto p : list(fo->data_offset, *fo)) {
         const auto r = rec(p, *fo, 44);
         Font font;
+        font.name = package.string_pointer(r.u32(0));
         const auto encoded_size = r.u32(8);
         const auto em_size = (encoded_size & 0x80000000U) != 0 ? -regml::bit_cast<float>(encoded_size)
                                                                : static_cast<float>(encoded_size);
