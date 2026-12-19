@@ -380,3 +380,23 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   8/8, Loox 17,3 ms sin cuelgues.
 - Pendiente: castle_prebarrier (scr_colorcycle), lluvia de Waterfall,
   fire_lasers1, water_redacted.
+
+## v60: sala de entrada al hielo y colisiones
+
+- Colisiones con pocos objetivos: cada objeto de origen recorre solo sus
+  propios objetivos (los de la unión con los que tiene evento, en orden).
+  Antes, si la unión pasaba de 16 se construía la rejilla de las 253
+  instancias cada frame (el jugador en room_tundra_iceentrance tiene eventos
+  con unas 36 paredes y puertas; los 56 agujeros solo con el jugador). El
+  límite sube a 96 y el veredicto por objeto usa un sello por objeto en vez
+  de una búsqueda lineal.
+- Rejilla espacial: si una instancia que se mueve sigue sobre las mismas
+  celdas, no se saca ni se vuelve a meter (las consultas ordenan por
+  instancia, así que su sitio en el cubo no importa).
+- Simulador, entrando desde room_tundra_icehole: iceentrance 42,5 → 39,1 ms
+  (instrucciones; el modelo de caché: colisiones 5,4 → 3,4 ms). El pueblo
+  sigue en ~38 ms: lo pesado ahí es dibujar ~240 tiles (3,6 ms), el bucle de
+  step (4,1 ms) y los scripts.
+- Comprobado: capturas iguales a v58 en salas de Snowdin (puente, pueblo,
+  hielo, bolitas, xoxo), Waterfall, Hotland y Ruinas; 17 grupos de combate
+  iguales; hostcheck 8/8; Loox 17,3 ms.

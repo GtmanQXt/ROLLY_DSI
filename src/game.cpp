@@ -695,6 +695,7 @@ struct Instance {
     std::uint64_t motion_in[2] = {~0ULL, ~0ULL};
     double motion_out[2] = {0, 0};
     std::vector<SpatialCellMembership> spatial_cells;
+    std::int32_t spatial_left = 0, spatial_right = -1, spatial_top = 0, spatial_bottom = -1; // the cells' range
 
     CachedVars &ensure_cached_vars() {
         if (!cached_vars.ready) {
@@ -2455,6 +2456,10 @@ struct GameSession::Impl {
         }
         if (tick_few_sources.size() > 8)
             return false;
+        if (++tick_few_generation == 0) {
+            std::fill(tick_few_stamp.begin(), tick_few_stamp.end(), 0);
+            tick_few_generation = 1;
+        }
         // tick_few_objects: objects seen, each followed by 1 (a target) or 0.
         for (std::size_t k = 0; k < collision_instances.size(); ++k) {
             const auto &t = collision_instances[k];
@@ -2462,11 +2467,13 @@ struct GameSession::Impl {
                 continue;
             t->ensure_cached_vars(); // as the grid's rebuild does for every instance it takes
             int verdict = -1;
-            for (std::size_t m = 0; m + 1 < tick_few_objects.size(); m += 2)
-                if (tick_few_objects[m] == t->object) {
-                    verdict = tick_few_objects[m + 1];
-                    break;
-                }
+            const auto ob = static_cast<std::size_t>(t->object);
+            if (tick_few_stamp.size() != objects.size()) {
+                tick_few_stamp.assign(objects.size(), 0);
+                tick_few_verdict.assign(objects.size(), 0);
+            }
+            if (tick_few_stamp[ob] == tick_few_generation)
+                verdict = tick_few_verdict[ob];
             if (verdict < 0) {
                 verdict = 0;
                 for (const int source : tick_few_sources)
@@ -2478,6 +2485,8 @@ struct GameSession::Impl {
                     return false;
                 tick_few_objects.push_back(t->object);
                 tick_few_objects.push_back(verdict);
+                tick_few_stamp[ob] = tick_few_generation;
+                tick_few_verdict[ob] = static_cast<std::uint8_t>(verdict);
             }
             if (verdict) {
                 tick_few_targets.push_back(k);
@@ -2485,7 +2494,36 @@ struct GameSession::Impl {
                     return false;
             }
         }
+        // Each source object's own targets (the union's instances it has an event with, still
+        // ascending): the player in Snowdin's ice rooms has events with three dozen walls and
+        // doors, the 56 holes there with the player alone.
+        tick_few_by_source.resize(tick_few_sources.size());
+        for (std::size_t s = 0; s < tick_few_sources.size(); ++s) {
+            auto &list = tick_few_by_source[s];
+            list.clear();
+            int last_object = -1;
+            bool last_verdict = false;
+            for (const auto k : tick_few_targets) {
+                const int o = collision_instances[k]->object;
+                if (o != last_object) {
+                    last_object = o;
+                    last_verdict = collision_event(tick_few_sources[s], o).source >= 0;
+                }
+                if (last_verdict)
+                    list.push_back(k);
+            }
+        }
         return true;
+    }
+    std::vector<std::vector<std::size_t>> tick_few_by_source;
+    std::vector<std::uint32_t> tick_few_stamp;
+    std::vector<std::uint8_t> tick_few_verdict;
+    std::uint32_t tick_few_generation = 0;
+    const std::vector<std::size_t> &few_targets_of(int object) const {
+        for (std::size_t s = 0; s < tick_few_sources.size(); ++s)
+            if (tick_few_sources[s] == object)
+                return tick_few_by_source[s];
+        return tick_few_targets;
     }
     std::uint32_t spatial_query_generation = 0;
     bool spatial_grid_built = false;
@@ -4817,12 +4855,29 @@ struct GameSession::Impl {
                 instance.spatial_cells.push_back({cell, bucket.size()});
                 bucket.push_back(&instance);
             }
+        instance.spatial_left = left;
+        instance.spatial_right = right;
+        instance.spatial_top = top;
+        instance.spatial_bottom = bottom;
     }
     void update_spatial_instance(Instance &instance) {
         ++instance.geometry_serial;
         if (!spatial_grid_built)
             return;
         ++spatial_frame_updates;
+        // Still over the same cells (a walk moves less than a cell a frame): nothing to redo.
+        // Queries sort what they find by instance order, so where it sits in a bucket is moot.
+        if (instance.alive && !instance.spatial_large && !instance.spatial_cells.empty()) {
+            const int sprite = collision_sprite(instance);
+            if (sprite >= 0 && assets.sprite_exists(sprite)) {
+                const auto box = bounds(instance);
+                std::int32_t left = 0, right = 0, top = 0, bottom = 0;
+                if (box.valid && collision_cell_range(box, left, right, top, bottom) &&
+                    left == instance.spatial_left && right == instance.spatial_right &&
+                    top == instance.spatial_top && bottom == instance.spatial_bottom)
+                    return;
+            }
+        }
         remove_spatial_instance(instance);
         insert_spatial_instance(instance);
     }
@@ -20355,7 +20410,7 @@ struct GameSession::Impl {
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
                 if (few_targets < 0)
-                    few_targets = collect_few_collision_targets(16) ? 1 : 0;
+                    few_targets = collect_few_collision_targets(96) ? 1 : 0;
                 if (!collision_brute_force && few_targets == 0) {
                     if (collision_grid_dirty)
                         rebuild_collision_grid();
@@ -20480,8 +20535,9 @@ struct GameSession::Impl {
                 };
 
                 if (few_targets == 1) {
-                    for (std::size_t n = 0; n < tick_few_targets.size(); ++n) {
-                        const auto target_index = tick_few_targets[n];
+                    const auto &few_list = few_targets_of(i->object);
+                    for (std::size_t n = 0; n < few_list.size(); ++n) {
+                        const auto target_index = few_list[n];
                         const auto [collided, geometry_changed] = process_pair(target_index, true);
                         if (!collided)
                             continue;
