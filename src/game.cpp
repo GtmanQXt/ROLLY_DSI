@@ -202,10 +202,28 @@ inline double quick_number(const Value &value) {
     return value_number(value);
 }
 inline void store_double(Value &slot, double value) {
-    if (auto *real = std::get_if<double>(&slot))
-        *real = value;
-    else
+    if (auto *real = std::get_if<double>(&slot)) {
+        // Unchanged bits are not written back (most instances stand still: no dirty cache line).
+        if (std::bit_cast<std::uint64_t>(*real) != std::bit_cast<std::uint64_t>(value))
+            *real = value;
+    } else {
         slot = value;
+    }
+}
+// slot = value for the plain numbers that x/y and their previous copies hold, without the
+// variant's generic copy (a visit per assignment).
+inline void copy_plain_value(Value &slot, const Value &value) {
+    if (const auto *real = std::get_if<double>(&value)) {
+        store_double(slot, *real);
+        return;
+    }
+    if (const auto *integer = std::get_if<std::int32_t>(&value)) {
+        if (auto *target = std::get_if<std::int32_t>(&slot)) {
+            *target = *integer;
+            return;
+        }
+    }
+    slot = value;
 }
 // Truncates a double to int32 without soft-float library calls when its
 // magnitude is below 2^31; returns false for anything the slow path must check.
@@ -441,6 +459,9 @@ struct Object {
     // down only then (the HTML5 runner's HandleAlarm checks pObj.REvent for each timer).
     std::uint16_t alarm_events = 0;
     bool has_outside_room_event = false;
+    // Bit (subtype - 72) for the Draw Begin/End, GUI Begin/End, Pre and Post events (72..77) and
+    // bit 6 for Draw GUI (64): the draw passes ask each visible instance about each of them.
+    std::uint8_t draw_pass_events = 0;
 };
 constexpr int event_draw = 8;
 constexpr int event_draw_normal = 0;
@@ -961,6 +982,46 @@ volatile unsigned char sim_tag_area[65536];
 static unsigned g_sim_tag = 65535;
 #endif
 struct GameSession::Impl {
+    // Whether none of keys is a global built-in, remembered while the engine store keeps the
+    // same keys: a store that drops a key gets a new serial and one that gains one grows, so
+    // the pair (serial, size) only repeats while its keys are unchanged. Each guard below hashed
+    // its names in the big engine table on every call (about 10 microseconds a name on the DSi).
+    struct EngineKeysCache {
+        std::uint32_t serial = 0;
+        std::size_t size = ~std::size_t{0};
+        bool absent = false;
+    };
+    bool engine_absent(EngineKeysCache &cache, std::initializer_list<std::string_view> keys) {
+        if (cache.serial == engine.serial() && cache.size == engine.size())
+            return cache.absent;
+        bool absent = true;
+        for (const auto key : keys)
+            if (engine.contains(key)) {
+                absent = false;
+                break;
+            }
+        cache = {engine.serial(), engine.size(), absent};
+        return absent;
+    }
+    // The engine store's value for key, or null, remembered the same way (its nodes stay put
+    // until a key is dropped, which changes the serial).
+    struct EngineRefCache {
+        std::uint32_t serial = 0;
+        std::size_t size = ~std::size_t{0};
+        Value *value = nullptr;
+    };
+    Value *engine_ref(EngineRefCache &cache, std::string_view key) {
+        if (cache.serial == engine.serial() && (cache.value || cache.size == engine.size()))
+            return cache.value;
+        const auto found = engine.find(key);
+        cache = {engine.serial(), engine.size(), found == engine.end() ? nullptr : &found->second};
+        return cache.value;
+    }
+#define REGML_ENGINE_HAS_ANY(...) \
+    (![&] { \
+        static EngineKeysCache engine_keys_cache_; \
+        return engine_absent(engine_keys_cache_, {__VA_ARGS__}); \
+    }())
     Package package;
     std::optional<GmrtProject> gmrt_project;
     LinkedPackage linked;
@@ -2179,27 +2240,41 @@ struct GameSession::Impl {
             return 7U; // mb_any
         return button >= 1 && button <= 3 ? 1U << (button - 1) : 0U;
     }
+    EngineRefCache mouse_refs[9];
     void update_mouse_state() {
         mouse_pressed = mouse_buttons & ~mouse_previous;
         mouse_released = ~mouse_buttons & mouse_previous;
         mouse_previous = mouse_buttons;
         double x = mouse_window_x, y = mouse_window_y;
-        const auto view_number = [&](const char *key, double fallback) {
-            const auto found = engine.find(key);
-            return found == engine.end() ? fallback : value_number(found->second);
+        // The engine values, found once while its keys stay the same (9 hashed lookups a frame).
+        static constexpr std::array<std::string_view, 9> keys{
+            "view_enabled", "view_visible[0]", "view_xview[0]", "view_wview[0]", "view_yview[0]",
+            "view_hview[0]", "mouse_x", "mouse_y", "mouse_button"};
+        const auto ref = [&](int k) -> Value * {
+            return engine_ref(mouse_refs[k], keys[static_cast<std::size_t>(k)]);
         };
-        if (view_number("view_enabled", 0) != 0 && view_number("view_visible[0]", 0) != 0) {
+        const auto view_number = [&](int k, double fallback) {
+            const Value *const found = ref(k);
+            return found ? value_number(*found) : fallback;
+        };
+        if (view_number(0, 0) != 0 && view_number(1, 0) != 0) {
             const double window_w = std::max(1.0, static_cast<double>(render_width));
             const double window_h = std::max(1.0, static_cast<double>(render_height));
-            x = view_number("view_xview[0]", 0) + x * view_number("view_wview[0]", window_w) / window_w;
-            y = view_number("view_yview[0]", 0) + y * view_number("view_hview[0]", window_h) / window_h;
+            x = view_number(2, 0) + x * view_number(3, window_w) / window_w;
+            y = view_number(4, 0) + y * view_number(5, window_h) / window_h;
         }
-        engine["mouse_x"] = x;
-        engine["mouse_y"] = y;
+        const auto set = [&](int k, Value value) {
+            if (Value *const slot = ref(k))
+                *slot = std::move(value);
+            else
+                engine[keys[static_cast<std::size_t>(k)]] = std::move(value);
+        };
+        set(6, x);
+        set(7, y);
         const auto button_number = [](unsigned bits) {
             return std::int32_t{(bits & 1U) ? 1 : (bits & 2U) ? 2 : (bits & 4U) ? 3 : 0};
         };
-        engine["mouse_button"] = button_number(mouse_buttons);
+        set(8, button_number(mouse_buttons));
         if (mouse_pressed)
             engine["mouse_lastbutton"] = button_number(mouse_pressed);
     }
@@ -3752,6 +3827,12 @@ struct GameSession::Impl {
                 if (find_event_owner(object, {2, alarm}) >= 0)
                     object.alarm_events |= static_cast<std::uint16_t>(1u << alarm);
             object.has_outside_room_event = find_event_owner(object, {7, 0}) >= 0;
+            object.draw_pass_events = 0;
+            for (int sub = 72; sub <= 77; ++sub)
+                if (find_event_owner(object, {8, sub}) >= 0)
+                    object.draw_pass_events |= static_cast<std::uint8_t>(1u << (sub - 72));
+            if (find_event_owner(object, {8, 64}) >= 0)
+                object.draw_pass_events |= 1u << 6;
             object.draw_owner = find_event_owner(object, {8, 0});
         }
         rooms.resize(project.rooms().size());
@@ -3981,6 +4062,12 @@ struct GameSession::Impl {
                 if (find_event_owner(object, {2, alarm}) >= 0)
                     object.alarm_events |= static_cast<std::uint16_t>(1u << alarm);
             object.has_outside_room_event = find_event_owner(object, {7, 0}) >= 0;
+            object.draw_pass_events = 0;
+            for (int sub = 72; sub <= 77; ++sub)
+                if (find_event_owner(object, {8, sub}) >= 0)
+                    object.draw_pass_events |= static_cast<std::uint8_t>(1u << (sub - 72));
+            if (find_event_owner(object, {8, 64}) >= 0)
+                object.draw_pass_events |= 1u << 6;
             object.draw_owner = find_event_owner(object, {8, 0});
         }
 #if REGML_DSI
@@ -4580,6 +4667,7 @@ struct GameSession::Impl {
         std::vector<std::uint64_t> bits;
         std::uint32_t view_generation = 0;
         bool marked = false;
+        int marked_rect[4] = {0, 0, 0, 0}; // the rectangle the bits were marked for
     } tile_grid;
     void build_tile_grid(const std::vector<Tile> &tiles) {
         auto &g = tile_grid;
@@ -4653,6 +4741,14 @@ struct GameSession::Impl {
     // Marks the tiles that can show in the cull rectangle [x0, x1) x [y0, y1).
     void mark_tile_grid(int x0, int y0, int x1, int y1) {
         auto &g = tile_grid;
+        // The same view as last frame (standing still): the bits still hold.
+        if (g.marked && g.marked_rect[0] == x0 && g.marked_rect[1] == y0 && g.marked_rect[2] == x1 &&
+            g.marked_rect[3] == y1)
+            return;
+        g.marked_rect[0] = x0;
+        g.marked_rect[1] = y0;
+        g.marked_rect[2] = x1;
+        g.marked_rect[3] = y1;
         std::fill(g.bits.begin(), g.bits.end(), 0);
         const auto set = [&](std::uint32_t k) { g.bits[k >> 6] |= std::uint64_t{1} << (k & 63); };
         for (const auto k : g.always)
@@ -4685,7 +4781,11 @@ struct GameSession::Impl {
                 return count;
             word = bits[w];
         }
-        return std::min(count, (w << 6) + static_cast<std::size_t>(__builtin_ctzll(word)));
+        // Two 32-bit counts: the ARM9 has no 64-bit one (__builtin_ctzll is a library call).
+        const auto low = static_cast<std::uint32_t>(word);
+        const unsigned bit = low ? static_cast<unsigned>(__builtin_ctz(low))
+                                 : 32u + static_cast<unsigned>(__builtin_ctz(static_cast<std::uint32_t>(word >> 32)));
+        return std::min(count, (w << 6) + bit);
     }
     void bounds_memo_clear() {
         if (++bounds_generation == 0)
@@ -5030,46 +5130,6 @@ struct GameSession::Impl {
         remove_spatial_instance(instance);
         insert_spatial_instance(instance);
     }
-    // Whether none of keys is a global built-in, remembered while the engine store keeps the
-    // same keys: a store that drops a key gets a new serial and one that gains one grows, so
-    // the pair (serial, size) only repeats while its keys are unchanged. Each guard below hashed
-    // its names in the big engine table on every call (about 10 microseconds a name on the DSi).
-    struct EngineKeysCache {
-        std::uint32_t serial = 0;
-        std::size_t size = ~std::size_t{0};
-        bool absent = false;
-    };
-    bool engine_absent(EngineKeysCache &cache, std::initializer_list<std::string_view> keys) {
-        if (cache.serial == engine.serial() && cache.size == engine.size())
-            return cache.absent;
-        bool absent = true;
-        for (const auto key : keys)
-            if (engine.contains(key)) {
-                absent = false;
-                break;
-            }
-        cache = {engine.serial(), engine.size(), absent};
-        return absent;
-    }
-    // The engine store's value for key, or null, remembered the same way (its nodes stay put
-    // until a key is dropped, which changes the serial).
-    struct EngineRefCache {
-        std::uint32_t serial = 0;
-        std::size_t size = ~std::size_t{0};
-        Value *value = nullptr;
-    };
-    Value *engine_ref(EngineRefCache &cache, std::string_view key) {
-        if (cache.serial == engine.serial() && (cache.value || cache.size == engine.size()))
-            return cache.value;
-        const auto found = engine.find(key);
-        cache = {engine.serial(), engine.size(), found == engine.end() ? nullptr : &found->second};
-        return cache.value;
-    }
-#define REGML_ENGINE_HAS_ANY(...) \
-    (![&] { \
-        static EngineKeysCache engine_keys_cache_; \
-        return engine_absent(engine_keys_cache_, {__VA_ARGS__}); \
-    }())
     // "background_visible[3]" and the other per-slot names, made once.
     static const std::array<std::string, 12> &legacy_background_keys(int slot) {
         static const std::array<std::array<std::string, 12>, 8> keys = [] {
@@ -5819,6 +5879,13 @@ struct GameSession::Impl {
     bool has_step_event(const Instance &i, int subtype) const noexcept {
         return i.object >= 0 && static_cast<std::size_t>(i.object) < objects.size() &&
                objects[static_cast<std::size_t>(i.object)].step_owners[static_cast<std::size_t>(subtype)] >= 0;
+    }
+    // has_event for the draw passes, from the object's precomputed bits.
+    bool has_draw_pass_event(const Instance &i, int subtype) const noexcept {
+        if (i.object < 0 || static_cast<std::size_t>(i.object) >= objects.size())
+            return false;
+        const int bit = subtype == event_draw_gui ? 6 : subtype - 72;
+        return objects[static_cast<std::size_t>(i.object)].draw_pass_events >> bit & 1u;
     }
     // Whether event(i, type, subtype) would find code to run (the same lookup it makes).
     bool has_event(const Instance &i, int type, int subtype) const {
@@ -8342,6 +8409,11 @@ struct GameSession::Impl {
             detect_native_scripts();
         if (code < 0)
             return false;
+        // Codes found to have no native version skip the chain below (some 40 compares, on
+        // every event). Codes are only ever detected once and then only switched off, so a
+        // code without a native stays without one.
+        if (static_cast<std::size_t>(code) < native_event_none.size() && native_event_none[static_cast<std::size_t>(code)])
+            return false;
         if (code == native_lavadraw_code)
             return native_lavawaver_draw(self);
         if (code == native_conveyor_code)
@@ -8400,8 +8472,16 @@ struct GameSession::Impl {
             return native_strangetangle_draw(self);
         if (code == native_ratingsmaster_code)
             return native_ratingsmaster_draw(self, other);
+        if (native_event_none.size() <= static_cast<std::size_t>(code) && code < (1 << 20)) {
+            // Sized once for every code entry (one byte each), not grown code by code.
+            const auto code_count = linked.shared_code ? linked.code_to_program.size() : linked.programs.size();
+            native_event_none.resize(std::max(static_cast<std::size_t>(code) + 1, code_count), 0);
+        }
+        if (static_cast<std::size_t>(code) < native_event_none.size())
+            native_event_none[static_cast<std::size_t>(code)] = 1;
         return false;
     }
+    std::vector<std::uint8_t> native_event_none;
     // Waterfall's falling water (obj_waterfall_waterfall, obj_brightwaterfall), each Draw; f = siner / 5:
     //   siner += 1; if (image_xscale == 1) draw_sprite(s0, f, x, y)
     //   if (image_xscale > 1) { draw_sprite(s1, f, x, y)
@@ -20489,8 +20569,8 @@ struct GameSession::Impl {
                 if (has_step_event(*i, 1))
                     event(i, 3, 1);
                 if (i->alive) {
-                    *cv.xprevious = *cv.x;
-                    *cv.yprevious = *cv.y;
+                    copy_plain_value(*cv.xprevious, *cv.x);
+                    copy_plain_value(*cv.yprevious, *cv.y);
                 }
             }
             for (auto &i : snapshot)
@@ -21155,7 +21235,7 @@ struct GameSession::Impl {
             allocation_stage = "pre-draw events";
             if (frame_draw_mask & 1u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_pre))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_pre))
                     event(i, event_draw, event_draw_pre);
             if (app_surface_id != 0 && surfaces.contains(app_surface_id)) {
                 surface_target = app_surface_id;
@@ -21165,7 +21245,7 @@ struct GameSession::Impl {
             allocation_stage = "draw begin events";
             if (frame_draw_mask & 2u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_begin))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_begin))
                     event(i, event_draw, event_draw_begin);
             for (auto &layer : room.layers) {
                 layer.x += layer.hspeed;
@@ -21886,7 +21966,7 @@ struct GameSession::Impl {
             allocation_stage = "draw end events";
             if (frame_draw_mask & 4u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_end))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_end))
                     event(i, event_draw, event_draw_end);
             if (app_surface_id != 0) {
                 surface_target = 0;
@@ -21899,24 +21979,24 @@ struct GameSession::Impl {
             allocation_stage = "post-draw events";
             if (frame_draw_mask & 8u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_post))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_post))
                     event(i, event_draw, event_draw_post);
             allocation_stage = "GUI draw begin events";
             gui_draw_active = true;
             update_gui_transform();
             if (frame_draw_mask & 16u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_begin))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui_begin))
                     event(i, event_draw, event_draw_gui_begin);
             allocation_stage = "GUI draw events";
             if (frame_draw_mask & 32u)
             for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui))
                     event(i, event_draw, event_draw_gui);
             allocation_stage = "GUI draw end events";
             if (frame_draw_mask & 64u)
             for (const auto &i : snapshot) {
-                if (i->alive && !i->deactivated && i->frame_visible && has_event(*i, event_draw, event_draw_gui_end))
+                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui_end))
                     event(i, event_draw, event_draw_gui_end);
             }
             gui_draw_active = false;

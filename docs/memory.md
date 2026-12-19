@@ -448,3 +448,23 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   ningún frame lo pone, el plano trasero vuelve a negro. El HUD añade
   g=polígonos/vértices (máximo del intervalo; límite 2048/6144) y l= (líneas
   de margen mínimas del búfer de líneas; 0 = rayas negras).
+
+## v63: optimización general
+
+- Pases de dibujo (pre, begin, end, post, GUI…): bits por objeto
+  (draw_pass_events) en vez de una búsqueda binaria por instancia y pase
+  (unas 340 por frame en el pueblo).
+- native_event: los códigos sin versión nativa se marcan una vez
+  (native_event_none) y se saltan la cadena de ~40 comparaciones en cada
+  evento.
+- update_mouse_state usa referencias del motor en caché (9 búsquedas menos
+  por frame).
+- store_double no reescribe un double igual (no ensucia la caché en
+  instancias quietas); xprevious/yprevious se copian sin la visita genérica
+  del variant.
+- Rejilla de tiles: no se vuelve a marcar si la vista no cambió; el ctz de 64
+  bits (llamada a librería en el ARM9) pasa a dos de 32.
+- Simulador (modelo de caché): pueblo 24,1 → 22,5 ms; entrada de hielo
+  (instrucciones) 39,7 → 32,8; combates 27/81/101/255: 17,4 / 42,5 / 74,7 /
+  74,7 (antes 17,9 / 43,2 / 76,3 / 75,6). Loox 17,2 ms. Capturas iguales en
+  336 salas y 20 pruebas de combate; hostcheck 8/8.
