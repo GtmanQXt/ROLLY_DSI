@@ -353,16 +353,31 @@ inline std::size_t ArrayPtr::use_count() const noexcept {
 }
 struct VariableStoreHash {
     using is_transparent = void;
+    // FNV-1a over the bytes, folded so the low bits (the power-of-two bucket) see the high ones.
+    // Variable names are short; libstdc++'s hash reads 4-byte words through memcpy calls, about
+    // 2500 a frame in busy rooms on the DSi.
     [[nodiscard]] std::size_t operator()(std::string_view value) const noexcept {
-        return std::hash<std::string_view>{}(value);
+        std::uint32_t hash = 2166136261u;
+        for (const char c : value)
+            hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+        return static_cast<std::size_t>(hash ^ (hash >> 15));
     }
 };
-class VariableStore : public std::unordered_map<std::string_view, Value, VariableStoreHash, std::equal_to<>> {
-    using Base = std::unordered_map<std::string_view, Value, VariableStoreHash, std::equal_to<>>;
+// The unordered_map's own table, with power-of-two buckets: a mask finds the bucket where the
+// usual prime count needs a division, a library call on the DSi's ARM9 (2 ms a frame in rainy
+// rooms, every variable lookup pays it).
+using VariableStoreTable =
+    std::_Hashtable<std::string_view, std::pair<const std::string_view, Value>,
+                    std::allocator<std::pair<const std::string_view, Value>>, std::__detail::_Select1st,
+                    std::equal_to<>, VariableStoreHash, std::__detail::_Mask_range_hashing,
+                    std::__detail::_Default_ranged_hash, std::__detail::_Power2_rehash_policy,
+                    std::__detail::_Hashtable_traits<true, false, true>>;
+class VariableStore : public VariableStoreTable {
+    using Base = VariableStoreTable;
     // callers can copy stores out of a session, so keep the shared key strings
     // around until the program exits
     static const std::string &intern(std::string_view key) {
-        static std::unordered_set<std::string, VariableStoreHash, std::equal_to<>> keys;
+        static std::unordered_set<std::string, ::regml::VariableStoreHash, std::equal_to<>> keys;
         static std::mutex keys_mutex;
         const std::lock_guard lock(keys_mutex);
         const auto found = keys.find(std::string(key));
@@ -380,7 +395,25 @@ class VariableStore : public std::unordered_map<std::string_view, Value, Variabl
 
   public:
     using Base::Base;
+    using mapped_type = Value;
     VariableStore() = default;
+    VariableStore(std::initializer_list<value_type> list) : Base(list) {}
+    template <class... Args> std::pair<iterator, bool> try_emplace(std::string_view key, Args &&...args) {
+        const auto found = this->find(key);
+        if (found != this->end())
+            return {found, false};
+        return Base::emplace(std::piecewise_construct, std::forward_as_tuple(key),
+                             std::forward_as_tuple(std::forward<Args>(args)...));
+    }
+    template <class V> std::pair<iterator, bool> insert_or_assign(std::string_view key, V &&value) {
+        const auto found = this->find(key);
+        if (found != this->end()) {
+            found->second = std::forward<V>(value);
+            return {found, false};
+        }
+        return Base::emplace(key, std::forward<V>(value));
+    }
+    [[nodiscard]] bool contains(std::string_view key) const { return this->find(key) != this->end(); }
     VariableStore(const VariableStore &other) : Base(other) {}
     VariableStore(VariableStore &&other) noexcept : Base(std::move(static_cast<Base &>(other))) { other.touch(); }
     VariableStore &operator=(const VariableStore &other) {

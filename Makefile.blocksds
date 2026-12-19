@@ -55,7 +55,7 @@ $(BUILD)/%.o: %.cpp
 # mul64_itcm.cpp and dcmp_itcm.cpp, which replace libgcc's). The linker script places every object
 # whose name contains .itcm in ITCM. Under 1 KB of ITCM is left; if the link reports that
 # region `itcm' overflowed, drop _arm_muldivdf3 from this list first.
-LIBGCC_ITCM      := _arm_addsubdf3 _arm_muldivdf3 _arm_fixdfsi _arm_fixunsdfsi
+LIBGCC_ITCM      := _arm_addsubdf3 _arm_muldivdf3 _arm_fixdfsi
 LIBGCC_ITCM_OBJS := $(patsubst %,$(BUILD)/libgcc/%.itcm.o,$(LIBGCC_ITCM))
 
 $(BUILD)/libgcc/%.itcm.o:

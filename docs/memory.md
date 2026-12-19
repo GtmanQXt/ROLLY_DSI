@@ -468,3 +468,30 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   (instrucciones) 39,7 → 32,8; combates 27/81/101/255: 17,4 / 42,5 / 74,7 /
   74,7 (antes 17,9 / 43,2 / 76,3 / 75,6). Loox 17,2 ms. Capturas iguales en
   336 salas y 20 pruebas de combate; hostcheck 8/8.
+
+## v64: Cascada y lluvia
+
+- Nativos nuevos (comparados con el bytecode en capturas):
+  - obj_waterstar_bg User 0 (las estrellas del fondo de Cascada, ~70 por
+    frame): en doubles con las mismas comparaciones con épsilon.
+  - obj_normaldrop User 1 (la gota que cae: 3 salpicaduras y se destruye) y
+    obj_normalplink Create (dirección, velocidad, gravedad, scr_depth).
+  - Las lecturas de view_xview[i] y demás arrays del motor desde el bytecode
+    usan una caché de referencias.
+- Punteros de los nativos a las variables de cada instancia guardados en la
+  propia instancia mientras su tabla no borre nada (var_slots).
+- make(): las 44 variables de una instancia nueva van directas a la tabla
+  ya reservada (antes se construía otra tabla y se copiaba; las alarmas
+  pasaban por el internado con mutex).
+- Tablas de variables con cubetas potencia de dos (una máscara en vez de una
+  división, que en el ARM9 es una llamada a librería), hash guardado en cada
+  nodo y FNV-1a como hash (el de libstdc++ hacía memcpy por cada palabra).
+  _arm_fixunsdfsi sale del ITCM para que quepa.
+- Consulta espacial sin rejilla: una prueba barata por radio descarta las
+  instancias lejos de la consulta antes de calcular su caja.
+- Orden de dibujo con claves enteras (la profundidad como entero ordenable)
+  en vez de comparaciones de doubles.
+- Simulador (modelo de caché): room_water_waterfall3 44,9 → 25,6 ms;
+  waterfall4 con lluvia 55,1 → 44,0. Combates 27/81/101/255: 17,1 / 41,5 /
+  68,9 / 73,4. Loox 16,4 ms (10 frames > 28, antes 14). Capturas iguales en
+  336 salas y 20 pruebas de combate; hostcheck 8/8.

@@ -201,6 +201,15 @@ inline double quick_number(const Value &value) {
         return *integer;
     return value_number(value);
 }
+// fmod(fmod(x, count) + count, count), the frame wrap of image_index. For 0 <= x < count
+// (nearly every frame of an animation) the inner fmod is x and the outer one is exact
+// (x + count is in [count, 2 count), so the subtraction is exact), so the result is
+// (x + count) - count, bit for bit, without two soft-float fmod calls.
+inline double gml_wrap_frame(double x, double count) {
+    if (x >= 0 && x < count)
+        return (x + count) - count;
+    return std::fmod(std::fmod(x, count) + count, count);
+}
 inline void store_double(Value &slot, double value) {
     if (auto *real = std::get_if<double>(&slot)) {
         // Unchanged bits are not written back (most instances stand still: no dirty cache line).
@@ -703,7 +712,7 @@ struct Instance {
     struct NativeSlots {
         std::uint32_t serial = 0;
         const void *owner = nullptr;
-        std::array<Value *, 6> at{};
+        std::array<Value *, 8> at{};
     } native_slots;
     // GameSession::Impl::bounds's last result, [0] for the mask and [1] for the full sprite,
     // with the inputs it came from (valid while generation matches the session's).
@@ -2241,6 +2250,34 @@ struct GameSession::Impl {
         return button >= 1 && button <= 3 ? 1U << (button - 1) : 0U;
     }
     EngineRefCache mouse_refs[9];
+    struct ViewArrayRead {
+        int id = -1, index = -1;
+        std::string name;
+        EngineRefCache base, value;
+    };
+    std::array<ViewArrayRead, 64> view_array_reads;
+    // The engine's "name[index]" value the generic path would read, or null to take that path
+    // (kept out of execute(), which fills the DSi's ITCM).
+    [[gnu::noinline]] const Value *view_array_read(int id, int array_index) {
+        auto &entry = view_array_reads[(static_cast<std::uint32_t>(id) * 8u + static_cast<std::uint32_t>(array_index)) &
+                                       (view_array_reads.size() - 1)];
+        if (entry.id != id || entry.index != array_index) {
+            entry = {};
+            entry.id = id;
+            entry.index = array_index;
+            char digits[16];
+            const auto end = std::to_chars(digits, digits + sizeof(digits), array_index).ptr;
+            entry.name.assign(linked.variables[static_cast<std::size_t>(id)].name);
+            entry.name.push_back('[');
+            entry.name.append(digits, end);
+            entry.name.push_back(']');
+        }
+        // The generic path takes the flat key only while no array of the plain name exists in
+        // the engine store.
+        if (engine_ref(entry.base, linked.variables[static_cast<std::size_t>(id)].name))
+            return nullptr;
+        return engine_ref(entry.value, entry.name);
+    }
     void update_mouse_state() {
         mouse_pressed = mouse_buttons & ~mouse_previous;
         mouse_released = ~mouse_buttons & mouse_previous;
@@ -2619,7 +2656,14 @@ struct GameSession::Impl {
         std::size_t order;
         const Instance *instance;
         bool manual_depth = false;
+        // depth as an integer that sorts the same way (both zeros alike): the sort compares
+        // these, where the doubles were two soft-float compares a step on the DSi.
+        std::uint64_t key = 0;
     };
+    static std::uint64_t draw_depth_key(double depth) noexcept {
+        const auto bits = std::bit_cast<std::uint64_t>(depth == 0 ? 0.0 : depth);
+        return (bits >> 63) ? ~bits : bits | (std::uint64_t{1} << 63);
+    }
     struct LayerVisualEntry {
         double depth = 0;
         std::size_t layer_index = 0, element_index = 0, order = 0;
@@ -4537,41 +4581,44 @@ struct GameSession::Impl {
         auto inst = InstancePtr(new Instance());
         inst->id = p.id;
         inst->object = p.object;
-        inst->vars.reserve(48);
-        inst->vars = {{"x", p.x},
-                      {"y", p.y},
-                      {"xprevious", p.x},
-                      {"yprevious", p.y},
-                      {"xstart", p.x},
-                      {"ystart", p.y},
-                      {"id", std::int32_t{p.id}},
-                      {"object_index", std::int32_t{p.object}},
-                      {"layer", std::int32_t{p.layer}},
-                      {"sprite_index", std::int32_t{obj.sprite}},
-                      {"mask_index", std::int32_t{obj.mask}},
-                      {"visible", std::int32_t{obj.visible}},
-                      {"persistent", std::int32_t{obj.persistent}},
-                      {"solid", std::int32_t{obj.solid}},
-                      {"depth", initial_depth},
-                      {"image_index", p.image_index},
-                      {"image_speed", p.image_speed},
-                      {"image_xscale", p.sx},
-                      {"image_yscale", p.sy},
-                      {"image_angle", p.rotation},
-                      {"image_alpha", static_cast<double>((p.color >> 24) & 0xff) / 255.0},
-                      {"image_blend", static_cast<std::int32_t>(p.color & 0xffffffU)},
-                      {"hspeed", 0.0},
-                      {"vspeed", 0.0},
-                      {"speed", 0.0},
-                      {"direction", 0.0},
-                      {"friction", 0.0},
-                      {"gravity", 0.0},
-                      {"gravity_direction", 270.0},
-                      {"path_index", std::int32_t{-1}},
-                      {"path_position", 0.0},
-                      {"path_speed", 0.0}};
+        // Straight into the reserved table (assigning a list built a second table and rehashed it);
+        // the keys are literals, so they need no interning.
+        auto &vars = inst->vars;
+        vars.reserve(48);
+        vars.try_emplace(std::string_view{"x"}, p.x);
+        vars.try_emplace(std::string_view{"y"}, p.y);
+        vars.try_emplace(std::string_view{"xprevious"}, p.x);
+        vars.try_emplace(std::string_view{"yprevious"}, p.y);
+        vars.try_emplace(std::string_view{"xstart"}, p.x);
+        vars.try_emplace(std::string_view{"ystart"}, p.y);
+        vars.try_emplace(std::string_view{"id"}, std::int32_t{p.id});
+        vars.try_emplace(std::string_view{"object_index"}, std::int32_t{p.object});
+        vars.try_emplace(std::string_view{"layer"}, std::int32_t{p.layer});
+        vars.try_emplace(std::string_view{"sprite_index"}, std::int32_t{obj.sprite});
+        vars.try_emplace(std::string_view{"mask_index"}, std::int32_t{obj.mask});
+        vars.try_emplace(std::string_view{"visible"}, std::int32_t{obj.visible});
+        vars.try_emplace(std::string_view{"persistent"}, std::int32_t{obj.persistent});
+        vars.try_emplace(std::string_view{"solid"}, std::int32_t{obj.solid});
+        vars.try_emplace(std::string_view{"depth"}, initial_depth);
+        vars.try_emplace(std::string_view{"image_index"}, p.image_index);
+        vars.try_emplace(std::string_view{"image_speed"}, p.image_speed);
+        vars.try_emplace(std::string_view{"image_xscale"}, p.sx);
+        vars.try_emplace(std::string_view{"image_yscale"}, p.sy);
+        vars.try_emplace(std::string_view{"image_angle"}, p.rotation);
+        vars.try_emplace(std::string_view{"image_alpha"}, static_cast<double>((p.color >> 24) & 0xff) / 255.0);
+        vars.try_emplace(std::string_view{"image_blend"}, static_cast<std::int32_t>(p.color & 0xffffffU));
+        vars.try_emplace(std::string_view{"hspeed"}, 0.0);
+        vars.try_emplace(std::string_view{"vspeed"}, 0.0);
+        vars.try_emplace(std::string_view{"speed"}, 0.0);
+        vars.try_emplace(std::string_view{"direction"}, 0.0);
+        vars.try_emplace(std::string_view{"friction"}, 0.0);
+        vars.try_emplace(std::string_view{"gravity"}, 0.0);
+        vars.try_emplace(std::string_view{"gravity_direction"}, 270.0);
+        vars.try_emplace(std::string_view{"path_index"}, std::int32_t{-1});
+        vars.try_emplace(std::string_view{"path_position"}, 0.0);
+        vars.try_emplace(std::string_view{"path_speed"}, 0.0);
         for (const auto name : alarm_variables)
-            inst->vars[name] = std::int32_t{-1};
+            vars.try_emplace(name, std::int32_t{-1});
         instances.push_back(inst);
         inst->spatial_order = instances.size() - 1;
         register_instance_store(inst);
@@ -5293,6 +5340,26 @@ struct GameSession::Impl {
             if (!assets.sprite_exists(sprite)) {
                 take = used[0] || used[1];
             } else {
+                // A cheap test first: the box lies within R of (x, y) whatever the angle, so an
+                // instance whose reach misses every query's cells is not taken (the same answer).
+                {
+                    const auto &s = assets.sprite(sprite);
+                    const double sx = std::fabs(value_number(instance.cached_or(instance.cached_vars.image_xscale, "image_xscale"))),
+                                 sy = std::fabs(value_number(instance.cached_or(instance.cached_vars.image_yscale, "image_yscale")));
+                    const int ex = std::max(std::abs(s.left - s.ox), std::abs(s.right + 1 - s.ox)),
+                              ey = std::max(std::abs(s.top - s.oy), std::abs(s.bottom + 1 - s.oy));
+                    const double r = (sx > sy ? sx : sy) * static_cast<double>(ex + ey) + 1.0;
+                    if (r < 256.0) {
+                        const double x = value_number(instance.cached_or(instance.cached_vars.x, "x")),
+                                     y = value_number(instance.cached_or(instance.cached_vars.y, "y"));
+                        bool near = !std::isfinite(x) || !std::isfinite(y);
+                        for (int b = 0; b < 2 && !near; ++b)
+                            near = used[b] && !(x + r < ranges[b][0] * 64.0 || x - r >= (ranges[b][1] + 1) * 64.0 ||
+                                                y + r < ranges[b][2] * 64.0 || y - r >= (ranges[b][3] + 1) * 64.0);
+                        if (!near)
+                            continue;
+                    }
+                }
                 const auto own = bounds(instance);
                 if (!own.valid)
                     continue;
@@ -6446,7 +6513,13 @@ struct GameSession::Impl {
         native_stranddraw_code = detect_native_script("gml_Object_obj_spiderstrand_Draw_0", 0x81e6f0c6f5e4cb2cULL, "stranddraw");
         native_normaldrop_code = detect_native_script("gml_Object_obj_normaldrop_Step_0", 0x4428601d884d9046ULL, "normaldrop");
         native_normalplink_code = detect_native_script("gml_Object_obj_normalplink_Step_0", 0x9c30f6b062280877ULL, "normalplink");
+        native_plinkcreate_code =
+            detect_native_script("gml_Object_obj_normalplink_Create_0", 0xa4696c35835aa820ULL, "plinkcreate");
+        native_dropsplash_code =
+            detect_native_script("gml_Object_obj_normaldrop_Other_11", 0xa8ec873014347768ULL, "dropsplash");
         native_divot_code = detect_native_script("gml_Object_obj_waterdivot_test_Step_0", 0xd89b226db43847e0ULL, "divot");
+        native_waterstar_code =
+            detect_native_script("gml_Object_obj_waterstar_bg_Other_10", 0x17f9475a52aee23cULL, "waterstar");
         native_depth_code = detect_native_script("gml_Script_scr_depth", 0xa1980fb30d5769ddULL, "depth");
         native_specialtile_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_specialtile_Draw_0", 0x8c0b2c8a1b506f31ULL, "specialtile");
@@ -7078,32 +7151,140 @@ struct GameSession::Impl {
         }
         return true;
     }
+    // Waterfall's scrolling star backdrop (obj_waterstar_bg), User Event 0, run for every star
+    // each step (71 of them in room_water_waterfall3: 20 ms a frame of bytecode on the DSi):
+    //   if (f_test == 1) {
+    //     myview = view_xview[0]; myview_b = view_xview[0]
+    //     if (g_heart < 4 && x > room_width - 160) myview -= 140
+    //     g_heart += 1; gg = room_width - view_wview[0]
+    //     if (myview < 0) myview = 0
+    //     if (x < myview - 20 && myview < gg) { x += 350; xhome += 350 }
+    //     if (x > myview + 340) { x -= 350; xhome -= 350 }
+    //     if (view_xview[0] >= 0) x = xhome + round(view_xview[0] - view_xview[0] * scrollspeed)
+    //     if (view_xview[0] >= gg) x = xhome + round(gg - gg * scrollspeed) }
+    // Arithmetic gives doubles, as the bytecode's add and sub do.
+    int native_waterstar_code = -1;
+    EngineRefCache waterstar_refs[3];
+    // Pointers to an instance's own variables, kept in the instance while its store's serial holds
+    // (a store only drops nodes through clear/erase/assignment, which change the serial). Null for
+    // a variable it does not have yet. names must be a static array: its address is the owner.
+    template <std::size_t N>
+    static Value **var_slots(Instance &self, const std::array<const char *, N> &names) {
+        static_assert(N <= 8);
+        auto &slots = self.native_slots;
+        auto &vars = self.vars;
+        if (slots.owner != &names || slots.serial != vars.serial()) {
+            for (std::size_t i = 0; i < N; ++i) {
+                const auto found = vars.find(names[i]);
+                slots.at[i] = found == vars.end() ? nullptr : &found->second;
+            }
+            slots.owner = &names;
+            slots.serial = vars.serial();
+        }
+        return slots.at.data();
+    }
+    [[gnu::noinline]] bool native_waterstar_event(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("f_test", "myview", "myview_b", "g_heart", "gg", "xhome", "scrollspeed", "x"))
+            return false;
+        Value *const view_x = engine_ref(waterstar_refs[0], "view_xview[0]");
+        Value *const view_w = engine_ref(waterstar_refs[1], "view_wview[0]");
+        Value *const room_w = engine_ref(waterstar_refs[2], "room_width");
+        if (!view_x || !view_w || !room_w || !native_plain(*view_x) || !native_plain(*view_w) ||
+            !native_plain(*room_w))
+            return false;
+        auto &vars = self->vars;
+        static constexpr std::array<const char *, 7> names{"f_test", "g_heart", "xhome", "scrollspeed",
+                                                           "myview_b", "myview", "gg"};
+        Value **const slot = var_slots(*self, names);
+        for (int i = 0; i < 4; ++i)
+            if (!slot[i] || !native_plain(*slot[i]))
+                return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x))
+            return false;
+        // All plain numbers: the compares are compare_numbers, as native_compare does for them.
+        const auto cmp = [&](double a, double b, std::uint8_t kind) {
+            return compare_numbers(a, b, kind, comparison_epsilon);
+        };
+        if (!cmp(value_number(*slot[0]), 1, 3))
+            return true;
+        const double vx = value_number(*view_x);
+        Value myview = *view_x;
+        double mv = vx;
+        if (!slot[4])
+            slot[4] = &vars["myview_b"];
+        *slot[4] = *view_x;
+        const double room_width = value_number(*room_w);
+        double x = value_number(*cv.x);
+        Value &g_heart = *slot[1];
+        if (cmp(value_number(g_heart), 4, 1) && cmp(x, room_width - 160, 6)) {
+            mv = mv - 140;
+            myview = mv;
+        }
+        g_heart = value_number(g_heart) + 1;
+        const double gg = room_width - value_number(*view_w);
+        if (cmp(mv, 0, 1)) {
+            myview = std::int32_t{0};
+            mv = 0;
+        }
+        Value &xhome = *slot[2];
+        if (cmp(x, mv - 20, 1) && cmp(mv, gg, 1)) {
+            x += 350;
+            *cv.x = x;
+            native_geometry_write(*self);
+            xhome = value_number(xhome) + 350;
+        }
+        if (cmp(x, mv + 340, 6)) {
+            x -= 350;
+            *cv.x = x;
+            native_geometry_write(*self);
+            xhome = value_number(xhome) - 350;
+        }
+        if (cmp(vx, 0, 5)) {
+            x = value_number(xhome) + std::nearbyint(vx - vx * value_number(*slot[3]));
+            *cv.x = x;
+            native_geometry_write(*self);
+        }
+        if (cmp(vx, gg, 5)) {
+            x = value_number(xhome) + std::nearbyint(gg - gg * value_number(*slot[3]));
+            *cv.x = x;
+            native_geometry_write(*self);
+        }
+        if (!slot[5])
+            slot[5] = &vars["myview"];
+        *slot[5] = std::move(myview);
+        if (!slot[6])
+            slot[6] = &vars["gg"];
+        *slot[6] = gg;
+        return true;
+    }
     // Waterfall's rain (obj_normaldrop), each step:
     //   if (y > goal) event_user(1)
     //   if (dont == 0) { if (x < view_xview[0] - 40) x += 361; if (x > view_xview[0] + 360) x -= 361 }
     int native_normaldrop_code = -1, native_normalplink_code = -1;
+    EngineRefCache normaldrop_view_ref;
     [[gnu::noinline]] bool native_normaldrop_step(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("goal", "dont"))
             return false;
-        const auto view = engine.find("view_xview[0]");
-        if (view == engine.end() || !native_plain(view->second))
+        Value *const view = engine_ref(normaldrop_view_ref, "view_xview[0]");
+        if (!view || !native_plain(*view))
             return false;
-        auto &vars = self->vars;
-        const auto goal = vars.find("goal");
-        if (goal == vars.end() || !native_plain(goal->second) || vars.find("dont") == vars.end())
+        static constexpr std::array<const char *, 2> names{"goal", "dont"};
+        Value **const slots = var_slots(*self, names);
+        if (!slots[0] || !native_plain(*slots[0]) || !slots[1])
             return false;
         auto &cv = self->ensure_cached_vars();
         if (!native_plain(*cv.x) || !native_plain(*cv.y))
             return false;
-        if (native_compare(*cv.y, goal->second, 6)) {
+        if (native_compare(*cv.y, *slots[0], 6)) {
             const std::array<Value, 1> user{Value{std::int32_t{1}}};
             call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
         }
-        const auto dont = vars.find("dont");
-        if (dont == vars.end() || !native_compare(dont->second, Value{std::int32_t{0}}, 3))
+        const auto dont = self->vars.find("dont");
+        if (dont == self->vars.end() || !native_compare(dont->second, Value{std::int32_t{0}}, 3))
             return true;
         auto &x = *self->ensure_cached_vars().x;
-        const double left = value_number(view->second) - 40, right = value_number(view->second) + 360;
+        const double left = value_number(*view) - 40, right = value_number(*view) + 360;
         if (native_compare(x, Value{left}, 1)) {
             native_add_int(x, 361);
             native_geometry_write(*self);
@@ -7126,6 +7307,49 @@ struct GameSession::Impl {
         if (native_compare(alpha->second, Value{0.09}, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         return true;
+    }
+    // A raindrop landing (obj_normaldrop's User Event 1):
+    //   repeat (3) instance_create(x, y + 5, 1153); instance_destroy()
+    int native_dropsplash_code = -1;
+    CallTarget native_create_target{};
+    [[gnu::noinline]] bool native_normaldrop_splash(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("x", "y"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+        for (int k = 0; k < 3; ++k) {
+            const std::array<Value, 3> args{*cv.x, Value{value_number(*cv.y) + 5}, Value{std::int32_t{1153}}};
+            call_with_target(native_create_target, "instance_create", args, self, InstancePtr{});
+        }
+        call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        return true;
+    }
+    // The splashes' Create (obj_normalplink), three per raindrop that lands:
+    //   direction = 60 + random(60); speed = 1 + random(2); gravity_direction = 270; gravity = 0.2
+    //   image_alpha = 1; scr_depth()
+    int native_plinkcreate_code = -1;
+    [[gnu::noinline]] bool native_normalplink_create(const InstancePtr &self) {
+        if (native_depth_code < 0 || REGML_ENGINE_HAS_ANY("direction", "speed", "hspeed", "vspeed", "gravity",
+                                                          "gravity_direction", "image_alpha", "y", "depth",
+                                                          "sprite_height"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        // scr_depth's own checks first, so nothing is written unless all of it runs here.
+        if (!native_plain(*cv.y) || !native_plain(*cv.sprite_index) || !native_plain(*cv.image_yscale))
+            return false;
+        const double direction = 60 + canonical_double(random) * 60;
+        *cv.direction = direction;
+        const double speed = 1 + canonical_double(random) * 2;
+        *cv.speed = speed;
+        // What the two writes leave in hspeed and vspeed (the second redoes the first's).
+        const double rad = direction * 3.141592653589793 / 180;
+        *cv.hspeed = speed * std::cos(rad);
+        *cv.vspeed = -speed * std::sin(rad);
+        *cv.gravity_direction = std::int32_t{270};
+        *cv.gravity = 0.2;
+        *cv.image_alpha = std::int32_t{1};
+        return native_scr_depth(*self);
     }
     // Waterfall's glowing specks (obj_glowparticle_1), each step:
     //   if (ap == 0) image_alpha += 0.25; if (image_alpha > 0.6) ap = 1
@@ -8448,6 +8672,8 @@ struct GameSession::Impl {
             return native_xoxo_step(self);
         if (code == native_divot_code)
             return native_divot_step(self);
+        if (code == native_waterstar_code)
+            return native_waterstar_event(self);
         if (code == native_normaldrop_code)
             return native_normaldrop_step(self);
         if (code == native_bouncersteam_code)
@@ -8460,6 +8686,10 @@ struct GameSession::Impl {
             return native_glowparticle_step(self);
         if (code == native_normalplink_code)
             return native_normalplink_step(self);
+        if (code == native_plinkcreate_code)
+            return native_normalplink_create(self);
+        if (code == native_dropsplash_code)
+            return native_normaldrop_splash(self);
         if (code == native_specialtile_code)
             return native_specialtile_draw(self);
         if (code == native_angle_copy_code)
@@ -10369,6 +10599,15 @@ struct GameSession::Impl {
                 if (array_index < 0 || array_index >= 32000 * 32000)
                     throw Error(ErrorKind::vm, "array index out of range");
                 scope = scope_number(pop());
+                // Reading the engine's view arrays (view_xview[0] and the like, kept under
+                // "name[i]" keys): the value the generic path below finds, remembered per
+                // symbol and index while the engine store keeps its keys. Waterfall's star
+                // backdrop reads them hundreds of times a frame, each one a string built and
+                // three hashed lookups.
+                if (!writing && kind == 0 && (symbol_flags & 0x10) && array_index < 8 && scope != -9 &&
+                    scope != -5 && scope != -16 && scope != -7 && !struct_self)
+                    if (const Value *const found = view_array_read(static_cast<int>(id), array_index))
+                        return *found;
                 // Same "name[index]" text, built in place without three temporary strings.
                 char index_digits[16];
                 const auto index_end =
@@ -21539,8 +21778,7 @@ struct GameSession::Impl {
                         const double fps = value_number(engine.at("room_speed"));
                         const double advance =
                             background->speed_type == 0 ? background->speed / fps : background->speed;
-                        background->frame = std::fmod(
-                            std::fmod(background->frame + advance, frame_count) + frame_count, frame_count);
+                        background->frame = gml_wrap_frame(background->frame + advance, frame_count);
                     }
                     return;
                 }
@@ -21566,7 +21804,7 @@ struct GameSession::Impl {
                     const double fps = value_number(engine.at("room_speed"));
                     const double advance = sprite.speed_type == 0 ? sprite.speed / fps : sprite.speed;
                     sprite.frame =
-                        std::fmod(std::fmod(sprite.frame + advance, frame_count) + frame_count, frame_count);
+                        gml_wrap_frame(sprite.frame + advance, frame_count);
                 }
             };
             auto run_layer_script = [&](const Value &script, const InstancePtr &context) {
@@ -21634,8 +21872,12 @@ struct GameSession::Impl {
                     }
                     const auto &instance = snapshot[entry.order];
                     const double depth = instance_draw_depth(instance);
-                    resort_draw_order |= entry.depth != depth || entry.manual_depth != instance->manual_depth;
+                    const auto key = draw_depth_key(depth);
+                    // (a NaN depth sorts again every frame, as the double compare did)
+                    resort_draw_order |= entry.key != key || entry.manual_depth != instance->manual_depth ||
+                                         std::isnan(depth);
                     entry.depth = depth;
+                    entry.key = key;
                     entry.manual_depth = instance->manual_depth;
                 }
             }
@@ -21645,15 +21887,16 @@ struct GameSession::Impl {
                     draw_entries.reserve(snapshot.size());
                 for (std::size_t index = 0; index < snapshot.size(); ++index) {
                     const auto &instance = snapshot[index];
+                    const double depth = instance_draw_depth(instance);
                     draw_entries.push_back(
-                        {instance_draw_depth(instance), index, instance.get(), instance->manual_depth});
+                        {depth, index, instance.get(), instance->manual_depth, draw_depth_key(depth)});
                 }
                 resort_draw_order = true;
             }
             if (resort_draw_order) {
                 const auto before = [](const DrawEntry &a, const DrawEntry &b) {
-                    if (a.depth != b.depth)
-                        return a.depth > b.depth;
+                    if (a.key != b.key)
+                        return a.key > b.key;
                     if (a.manual_depth != b.manual_depth)
                         return a.manual_depth;
                     return a.order < b.order;
@@ -21861,7 +22104,7 @@ struct GameSession::Impl {
                                 number(*cv.sprite_index) == animated_sprite &&
                                 value_number(*cv.image_index) == next_index)
                                 *cv.image_index =
-                                    std::fmod(std::fmod(next_index, count) + count, count);
+                                    gml_wrap_frame(next_index, count);
                         }
                     }
                     if (draw_layer)
