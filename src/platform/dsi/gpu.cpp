@@ -70,6 +70,8 @@ v16 s_current_depth = kMinDepthV16;
 std::size_t s_frame_seq = 1;
 std::size_t s_current_frame = 0;
 std::size_t s_frame_draw_calls = 0;
+// Whether this frame set the rear plane's colour (else it goes back to black).
+bool s_rear_plane_set = false;
 std::size_t s_flush_draw_calls = 0;
 std::uint32_t s_last_texture_id = 0;
 std::vector<std::uint32_t> s_textures_used;
@@ -914,6 +916,10 @@ void dsi_gpu_begin() {
 
 void dsi_gpu_flush() {
     // Geometry commands are queued directly to GX FIFO; glFlush happens in present().
+    if (!s_rear_plane_set) {
+        glClearColor(0, 0, 0, 31);
+    }
+    s_rear_plane_set = false;
 }
 
 void dsi_gpu_presented() {
@@ -944,6 +950,15 @@ void dsi_gpu_box(double x, double y, double width, double height, std::uint32_t 
     }
     ensure_hw_initialized();
     const Color4 c = unpack_argb(rgba);
+    // The frame's first draw filling the whole screen with an opaque colour (the room colour
+    // clear) is the rear plane's job: the 3D engine paints it for free, where a polygon adds a
+    // full-width layer to every line (with many layers on a line the line buffer runs late,
+    // which shows as black stripes).
+    if (s_frame_draw_calls == 0 && cx0 <= 0.0f && cy0 <= 0.0f && cx1 >= fvw && cy1 >= fvh && c.a == 255) {
+        glClearColor(c.r >> 3, c.g >> 3, c.b >> 3, 31);
+        s_rear_plane_set = true;
+        return;
+    }
     bool visible = false;
     const std::uint32_t fmt = make_poly_fmt(c.a, visible);
     if (!visible) {
@@ -1283,6 +1298,9 @@ std::size_t g_dsi_stat_uploads = 0;
 std::size_t g_dsi_stat_upload_fails = 0;
 std::size_t g_dsi_stat_disk_reads = 0;
 std::size_t g_dsi_stat_ram_hits = 0;
+std::size_t g_dsi_stat_max_polys = 0;
+std::size_t g_dsi_stat_max_verts = 0;
+std::size_t g_dsi_stat_min_lines = 99;
 
 bool dsi_gpu_has_cached_image(std::uint64_t key) {
     return lookup_cached_tex(key) != nullptr;

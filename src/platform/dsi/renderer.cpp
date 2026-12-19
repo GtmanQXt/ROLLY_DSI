@@ -208,6 +208,15 @@ void DsiVideoWindow::tick_game(GameSession &session,
 void DsiVideoWindow::present(const Canvas &canvas) {
     (void)canvas;
     dsi_gpu_flush();
+    {
+        // The geometry engine finishes this frame's list before the counts are read.
+        while (GFX_STATUS & BIT(27)) {
+        }
+        g_dsi_stat_max_polys = std::max<std::size_t>(g_dsi_stat_max_polys, GFX_POLYGON_RAM_USAGE);
+        g_dsi_stat_max_verts = std::max<std::size_t>(g_dsi_stat_max_verts, GFX_VERTEX_RAM_USAGE);
+        // How the previous frame's drawing went (the engine draws a list during the next frame).
+        g_dsi_stat_min_lines = std::min<std::size_t>(g_dsi_stat_min_lines, GFX_RDLINES_COUNT & 0x3f);
+    }
     glFlush(GL_TRANS_MANUALSORT);
     // When the frame already took longer than its time slot, do not also sleep until VBlank:
     // the buffer swap still happens at the next VBlank, and the geometry engine stalls the

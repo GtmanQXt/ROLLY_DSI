@@ -112,6 +112,12 @@ extern std::size_t g_dsi_stat_uploads;
 extern std::size_t g_dsi_stat_upload_fails;
 extern std::size_t g_dsi_stat_disk_reads;
 extern std::size_t g_dsi_stat_ram_hits;
+// The 3D engine's limits, for the F-line: most polygons and vertices a frame used (the console
+// holds 2048 and 6144; past them shapes vanish, which flickers) and the fewest lines its line
+// buffer kept ahead while drawing (0 means lines came out late: black stripes).
+extern std::size_t g_dsi_stat_max_polys;
+extern std::size_t g_dsi_stat_max_verts;
+extern std::size_t g_dsi_stat_min_lines;
 std::uint32_t dsi_gpu_last_texture_id();
 std::vector<std::uint32_t> dsi_gpu_textures_used();
 

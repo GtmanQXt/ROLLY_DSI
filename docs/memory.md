@@ -441,3 +441,10 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
 - Simulador (pueblo, modelo de caché): 28,8 → 24,1 ms; instrucciones
   36,9 → 34,2. Loox 17,6 ms. Mismas capturas en las 336 salas y 10 combates
   iguales; hostcheck 8/8.
+- v62b/v62c (GPU): la proyección se estira medio píxel para cubrir la última
+  fila (salía una línea amarilla con el color de la sala). El primer
+  rectángulo opaco que llena la pantalla (el color de la sala) va al plano
+  trasero del 3D en vez de ser un polígono: una capa menos en cada línea. Si
+  ningún frame lo pone, el plano trasero vuelve a negro. El HUD añade
+  g=polígonos/vértices (máximo del intervalo; límite 2048/6144) y l= (líneas
+  de margen mínimas del búfer de líneas; 0 = rayas negras).
