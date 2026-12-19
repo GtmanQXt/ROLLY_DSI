@@ -4432,6 +4432,7 @@ struct GameSession::Impl {
             bounds_generation = 1;
         for (auto &instance : instances)
             instance->bounds_slots[0].generation = instance->bounds_slots[1].generation = 0;
+        collision_grid_memo_valid = false;
     }
     Bounds bounds(const Instance &i, double x, double y, bool full_sprite = false) const {
         int id = full_sprite ? -1 : number(i.cached_or(i.cached_vars.mask_index, "mask_index"));
@@ -4750,6 +4751,7 @@ struct GameSession::Impl {
         ++instance.geometry_serial;
         if (!spatial_grid_built)
             return;
+        ++spatial_frame_updates;
         remove_spatial_instance(instance);
         insert_spatial_instance(instance);
     }
@@ -4775,6 +4777,7 @@ struct GameSession::Impl {
     std::size_t spatial_brute_frame = ~std::size_t{0};
     int spatial_brute_queries = 0;
     std::size_t spatial_grid_dropped_frame = ~std::size_t{0}; // the frame whose cleanup dropped it
+    std::size_t spatial_frame_updates = 0, spatial_frame_queries = 0;
     bool collect_spatial_brute(const Bounds &box, const Bounds *additional_box) {
         std::int32_t ranges[2][4] = {};
         bool used[2] = {false, false};
@@ -4823,6 +4826,7 @@ struct GameSession::Impl {
         spatial_query_candidates.clear();
         if (gmrt_project || instances.size() < 48)
             return false;
+        ++spatial_frame_queries;
         if (spatial_brute_frame != frame) {
             spatial_brute_frame = frame;
             spatial_brute_queries = 0;
@@ -4983,6 +4987,7 @@ struct GameSession::Impl {
         const Instance *instance = nullptr;
         std::uint32_t serial = 0;
         int object = -1;
+        int id = 0; // instance ids are never reused, unlike addresses: the memo lasts across frames
         bool alive = false;
     };
     std::vector<CollisionGridMemo> collision_grid_memo;
@@ -5006,13 +5011,13 @@ struct GameSession::Impl {
             auto &footprint = next[index];
             auto &memo = collision_grid_memo[index];
             if (reuse && memo.instance == instance.get() && memo.serial == instance->geometry_serial &&
-                memo.object == instance->object && memo.alive == instance->alive) {
+                memo.object == instance->object && memo.id == instance->id && memo.alive == instance->alive) {
                 footprint = collision_grid_footprints[index];
                 if (footprint.kind != 0)
                     ++targets;
                 continue;
             }
-            memo = {instance.get(), instance->geometry_serial, instance->object, instance->alive};
+            memo = {instance.get(), instance->geometry_serial, instance->object, instance->id, instance->alive};
             footprint = CollisionGridFootprint{};
             footprint.instance = instance.get();
             if (!instance->alive || instance->object < 0 ||
@@ -5898,8 +5903,38 @@ struct GameSession::Impl {
         native_cfire_code = detect_native_script("gml_Object_obj_cfire_Step_0", 0xea7215c015887a7dULL, "cfire");
         native_butterfly_code =
             detect_native_script("gml_Object_obj_strangeman_butterfly_Step_0", 0x86bcfa73eafa5be6ULL, "butterfly");
+        native_divot_code = detect_native_script("gml_Object_obj_waterdivot_test_Step_0", 0xd89b226db43847e0ULL, "divot");
+        native_depth_code = detect_native_script("gml_Script_scr_depth", 0xa1980fb30d5769ddULL, "depth");
+        native_specialtile_code = !native_ossafe_fill_ok ? -1
+            : detect_native_script("gml_Object_obj_specialtile_Draw_0", 0x8c0b2c8a1b506f31ULL, "specialtile");
+        native_xoxo_code = detect_native_script("gml_Object_obj_xoxo_Step_0", 0xe05bc655b6524667ULL, "xoxo");
+        if (native_xoxo_code >= 0 && (objects.size() <= 1576 || objects[1576].name != "obj_mainchara" ||
+                                      objects.size() <= 978 || objects[978].name != "obj_xoxocontroller1"))
+            native_xoxo_code = -1;
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
+    }
+    // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
+    // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
+    int native_depth_code = -1;
+    [[gnu::noinline]] bool native_scr_depth(Instance &self) {
+        if (engine.contains("y") || engine.contains("depth") || engine.contains("sprite_height"))
+            return false;
+        auto &cv = self.ensure_cached_vars();
+        const auto depth = self.vars.find("depth");
+        const auto sprite = self.vars.find("sprite_index");
+        const auto yscale = self.vars.find("image_yscale");
+        if (depth == self.vars.end() || sprite == self.vars.end() || yscale == self.vars.end() ||
+            !native_plain(*cv.y) || !native_plain(sprite->second) || !native_plain(yscale->second))
+            return false;
+        const int id = number(sprite->second);
+        const double height =
+            assets.sprite_exists(id) ? static_cast<double>(assets.sprite(id).height) * value_number(yscale->second) : 0.0;
+        const double value = 50000.0 - (value_number(*cv.y) * 10.0 + height * 10.0);
+        depth->second = value;
+        note_instance_geometry_write(&self.vars, "depth");
+        self.manual_depth = true;
+        return true;
     }
     bool native_ossafe_fill_ok = false;
     int native_ossafe_code = -1;
@@ -5908,6 +5943,8 @@ struct GameSession::Impl {
                                          Value &result) {
         if (code == native_border_code)
             return self && native_border_draw(self, arguments);
+        if (code == native_depth_code)
+            return self && native_scr_depth(*self);
         if (code == native_ossafe_code)
             return native_ossafe_script(arguments);
         if (auto text = native_gettext(self, arguments)) {
@@ -5926,6 +5963,27 @@ struct GameSession::Impl {
             return false;
         native_ossafe_fill(builtin_prologue(), value_number(arguments[0]), value_number(arguments[1]),
                            value_number(arguments[2]), value_number(arguments[3]));
+        return true;
+    }
+    // obj_specialtile's Draw (Snowdin's tile puzzles, dozens of tiles):
+    //   draw_set_color(mygrey); ossafe_fill_rectangle(x, y, x + 19, y + 19)
+    int native_specialtile_code = -1;
+    [[gnu::noinline]] bool native_specialtile_draw(const InstancePtr &self) {
+        if (native_ossafe_code < 0 || engine.contains("mygrey"))
+            return false;
+        const auto grey = self->vars.find("mygrey");
+        if (grey == self->vars.end() || !native_plain(grey->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+        const auto os = engine.find("os_type");
+        if (os == engine.end() || !native_plain(os->second) || value_number(os->second) != 0)
+            return false;
+        const std::array<Value, 1> color{grey->second};
+        call_with_target(native_color_target, "draw_set_color", color, self, InstancePtr{});
+        const double x = value_number(*cv.x), y = value_number(*cv.y);
+        native_ossafe_fill(builtin_prologue(), x, y, x + 19, y + 19);
         return true;
     }
     int native_minihelix_code = -1;
@@ -6274,7 +6332,8 @@ struct GameSession::Impl {
     //   if (image_alpha < 0.01) instance_destroy(); siner += 1
     //   x = x + sin(siner / gg) * rr; y = y + cos(siner / gg) * vv
     // The bytecode took 120 and 54 ms a frame on the DSi in Asgore's fight.
-    int native_sinefire_code = -1, native_orangeparticle_code = -1, native_cfire_code = -1, native_butterfly_code = -1;
+    int native_sinefire_code = -1, native_orangeparticle_code = -1, native_cfire_code = -1, native_butterfly_code = -1,
+        native_xoxo_code = -1;
     std::size_t native_fire_engine_frame = ~std::size_t{0}, native_fire_engine_size = 0;
     bool native_fire_engine_clear = false;
     CallTarget native_destroy_target{}, native_event_user_target{};
@@ -6369,6 +6428,114 @@ struct GameSession::Impl {
         if (native_touches_heart(self)) {
             const std::array<Value, 1> user{Value{std::int32_t{0}}};
             call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
+        }
+        return true;
+    }
+    // Snowdin's X/O tiles (obj_xoxo), each step, with 978 obj_xoxocontroller1 and 1576 the player:
+    //   if (collision_rectangle(x + 10, bbox_top - 2, x + 10, bbox_bottom - 2, 1576, 0, 1) && touched == 0)
+    //   { touched = 1; if (image_index == 1) { snd_play(142); image_index = 2; 978.fvic = 0 }
+    //     if (image_index == 0) { image_index = 1; snd_play(142) } }
+    //   if (collision_rectangle(same) == 0 && touched == 1) touched = 0
+    //   if (instance_exists(978) && image_index == 1) 978.vic += 1
+    // Nothing between the two tests moves anything, so the rectangle is tested once.
+    CallTarget native_snd_target{};
+    [[gnu::noinline]] bool native_xoxo_step(const InstancePtr &self) {
+        if (engine.contains("touched") || engine.contains("vic") || engine.contains("fvic") ||
+            engine.contains("image_index"))
+            return false;
+        Instance *controller = nullptr;
+        int candidates = 0;
+        visit_target_candidates(978, [&](const InstancePtr &instance) {
+            ++candidates;
+            controller = instance.get();
+            return false;
+        });
+        if (candidates != 1 || !controller->alive || controller->deactivated || controller == self.get())
+            return false;
+        auto &vars = self->vars;
+        const auto touched_it = vars.find("touched");
+        const auto vic_it = controller->vars.find("vic");
+        if (touched_it == vars.end() || vic_it == controller->vars.end() || !native_plain(touched_it->second) ||
+            !native_plain(vic_it->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.image_index))
+            return false;
+        const auto own = bounds(*self);
+        const double x1 = value_number(*cv.x) + 10, y1 = std::floor(own.top) - 2, y2 = std::ceil(own.bottom) - 1 - 2;
+        std::int32_t hit = -4;
+        visit_target_candidates(1576, [&](const InstancePtr &instance) {
+            if (!instance->alive || instance->deactivated || instance == self)
+                return false;
+            const auto b = bounds(*instance);
+            if (!b.valid)
+                return false;
+            if (x1 >= b.left && x1 < b.right && std::max(y1, y2) >= b.top && std::min(y1, y2) < b.bottom) {
+                hit = instance->id;
+                return true;
+            }
+            return false;
+        });
+        const auto play = [&] {
+            const std::array<Value, 1> sound{Value{std::int32_t{142}}};
+            call_with_target(native_snd_target, "snd_play", sound, self, InstancePtr{});
+        };
+        const auto set_frame = [&](std::int32_t frame) {
+            *self->ensure_cached_vars().image_index = frame;
+            note_instance_geometry_write(&vars, "image_index");
+        };
+        if (value_truthy(Value{hit}) && native_compare(vars.at("touched"), Value{std::int32_t{0}}, 3)) {
+            vars.at("touched") = std::int32_t{1};
+            if (native_compare(*self->ensure_cached_vars().image_index, Value{std::int32_t{1}}, 3)) {
+                play();
+                set_frame(2);
+                controller->vars["fvic"] = std::int32_t{0};
+            }
+            if (native_compare(*self->ensure_cached_vars().image_index, Value{std::int32_t{0}}, 3)) {
+                set_frame(1);
+                play();
+            }
+        }
+        if (hit == 0 && native_compare(vars.at("touched"), Value{std::int32_t{1}}, 3))
+            vars.at("touched") = std::int32_t{0};
+        if (controller->alive && !controller->deactivated &&
+            native_compare(*self->ensure_cached_vars().image_index, Value{std::int32_t{1}}, 3)) {
+            Value &vic = controller->vars.at("vic");
+            native_add_int(vic, 1);
+        }
+        return true;
+    }
+    // Snowdin's drifting snow divots (obj_waterdivot_test), each step, outside room 82:
+    //   x = x + sin(siner / 6) * sinerfactor; siner = siner + 1
+    //   if (x > room_width) { x = -10; if (room == 68) x = 2300 }
+    int native_divot_code = -1;
+    [[gnu::noinline]] bool native_divot_step(const InstancePtr &self) {
+        if (engine.contains("siner") || engine.contains("sinerfactor"))
+            return false;
+        const auto room = engine.find("room");
+        const auto width = engine.find("room_width");
+        if (room == engine.end() || width == engine.end() || !native_plain(room->second) ||
+            !native_plain(width->second) || native_compare(room->second, Value{std::int32_t{82}}, 3))
+            return false;
+        auto &vars = self->vars;
+        const auto siner = vars.find("siner");
+        const auto factor = vars.find("sinerfactor");
+        if (siner == vars.end() || factor == vars.end() || !native_plain(siner->second) ||
+            !native_plain(factor->second))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x))
+            return false;
+        *cv.x = value_number(*cv.x) + std::sin(value_number(siner->second) / 6.0) * value_number(factor->second);
+        native_geometry_write(*self);
+        native_add_int(siner->second, 1);
+        if (native_compare(*cv.x, width->second, 6)) {
+            *cv.x = std::int32_t{-10};
+            native_geometry_write(*self);
+            if (native_compare(room->second, Value{std::int32_t{68}}, 3)) {
+                *cv.x = std::int32_t{2300};
+                native_geometry_write(*self);
+            }
         }
         return true;
     }
@@ -7541,6 +7708,12 @@ struct GameSession::Impl {
             return native_cfire_step(self);
         if (code == native_butterfly_code)
             return native_butterfly_step(self);
+        if (code == native_xoxo_code)
+            return native_xoxo_step(self);
+        if (code == native_divot_code)
+            return native_divot_step(self);
+        if (code == native_specialtile_code)
+            return native_specialtile_draw(self);
         if (code == native_angle_copy_code)
             return native_angle_copy(self);
         if (code == native_turntimer_code)
@@ -8634,7 +8807,8 @@ struct GameSession::Impl {
             if (code == native_writer_code && self && !struct_self && native_writer_draw(self, other))
                 return std::monostate{};
         }
-        if ((code == native_border_code || code == native_ossafe_code || code == native_gettext_code) &&
+        if ((code == native_border_code || code == native_ossafe_code || code == native_gettext_code ||
+             code == native_depth_code) &&
             !struct_self) {
             Value result;
             if (native_script(code, self, arguments, result))
@@ -19738,7 +19912,8 @@ struct GameSession::Impl {
             // one-step attack hitboxes created during Step can be destroyed by
             // their alarm on the following frame.
             collision_instances.assign(instances.begin(), instances.end());
-            collision_grid_memo_valid = false;
+            // The footprint memo stays valid across frames: every geometry write goes through
+            // update_spatial_instance (which bumps geometry_serial), as the spatial grid needs.
             if (tick_collision_routes.size() != objects.size()) {
                 tick_collision_routes.resize(objects.size());
                 tick_collision_route_stamps.assign(objects.size(), 0);
@@ -20904,8 +21079,18 @@ struct GameSession::Impl {
                 last_draw_ms = std::chrono::duration<double, std::milli>(now - draw_start).count();
             }
             const auto instance_count_before_cleanup = instances.size();
+            // A built spatial grid is kept: the dead leave it here and the others are numbered
+            // again (spatial_order is the index). Rebuilding it whenever something was destroyed
+            // was a few milliseconds a frame in rooms that make and destroy instances all the time.
+            // Only while it pays: battles move hundreds of bullets a frame (each move redoes its
+            // cells) and ask once or twice, and there building it again when asked is cheaper.
+            const bool keep_spatial_grid =
+                spatial_grid_built && spatial_frame_updates <= 32 + 16 * spatial_frame_queries;
+            spatial_frame_updates = spatial_frame_queries = 0;
             std::erase_if(instances, [&](const auto &i) {
                 if (!i->alive) {
+                    if (keep_spatial_grid)
+                        remove_spatial_instance(*i);
                     unregister_instance_store(i);
                     return true;
                 }
@@ -20913,8 +21098,13 @@ struct GameSession::Impl {
             });
             if (instances.size() != instance_count_before_cleanup) {
                 object_instance_index_dirty = true;
-                spatial_grid_built = false;
-                spatial_grid_dropped_frame = frame + 1;
+                if (keep_spatial_grid) {
+                    for (std::size_t index = 0; index < instances.size(); ++index)
+                        instances[index]->spatial_order = index;
+                } else {
+                    spatial_grid_built = false;
+                    spatial_grid_dropped_frame = frame + 1;
+                }
             }
             ++frame;
             engine["current_time"] = static_cast<double>(frame) * 1000.0 / value_number(engine["room_speed"]);

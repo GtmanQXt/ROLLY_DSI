@@ -330,3 +330,23 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   rejilla. Sala de bolitas andando: 29,4 → 25,0 ms de media en el simulador.
 - Combates sin cambios de comportamiento (cmpbin igual en 17 grupos,
   hostcheck 8/8 y los 6 hashes).
+
+## v58: salas de hielo, puzzles y el puente
+
+- Rejilla de colisiones: la memoria de huellas (footprints) ya no se tira en
+  cada frame; vale mientras la instancia (con su id), su geometry_serial y
+  sus sprites no cambien. room_tundra_icehole: 5,5 ms menos por frame.
+- La rejilla espacial se mantiene al destruir instancias (se quitan las
+  muertas y se renumera spatial_order) mientras compense: si en un frame se
+  movieron más de 32 + 16 × consultas instancias, se tira como antes (los
+  combates mueven cientos de balas y preguntan una o dos veces).
+- Nativos nuevos (con su hash, y la VM si algo no cuadra):
+  obj_xoxo Step (casillas X/O), obj_specialtile Draw (puzzles de casillas),
+  obj_waterdivot_test Step (nieve a la deriva del puente y el pueblo) y el
+  script scr_depth (lo llama casi todo lo que camina).
+- Simulador (andando): xoxosmall 25,4 → 18,6 ms; xoxopuzz 24,4 → 20,3;
+  icehole 59 → 19 frames de más de 28 ms; dangerbridge 31,2 → 27,0 ms
+  (339 → 3 frames de más de 28 ms); pueblo (lado de la biblioteca)
+  171 → 16 frames de más de 28 ms. Combates sin cambios.
+- Comprobado: capturas iguales al binario anterior en salas de Snowdin,
+  Waterfall, Hotland y Ruinas, y en 18 grupos de combate; hostcheck 8/8.
