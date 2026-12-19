@@ -420,3 +420,24 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   upload_rgb5a1_texture ya no deja de reintentar en 128 KB.
 - Simulador: pueblo 38,0 → 39,2 ms (dibuja el cielo); combates iguales a
   v60; Loox 17,9 ms. Papyrus (grupo 27) 17,9 ms de media en el simulador.
+
+## v62: pueblo de Snowdin más ligero
+
+- Tiles: una rejilla de celdas de 64 px por sala (las de más de 128 tiles).
+  Cada frame se marcan en un mapa de bits los tiles de las celdas que toca la
+  vista (con su propia caja) y el bucle salta de uno marcado al siguiente, en
+  el mismo orden. El pueblo tiene 1640 tiles desordenados y antes se
+  recorrían todos en trozos de 16.
+- Alarmas: como en GameMaker (HandleAlarm del runner HTML5), una alarma solo
+  cuenta hacia atrás si el objeto o un padre tiene su evento. Se precalcula
+  por objeto (alarm_events) y se saltan las 12 lecturas dispersas por
+  instancia. También has_outside_room_event precalculado.
+- Claves del motor: EngineKeysCache / EngineRefCache recuerdan si una clave
+  global existe (o su puntero) mientras el almacén no cambie (serial + size).
+  Lo usan las comprobaciones de los scripts nativos (scr_depth, divot, etc.)
+  y los fondos de sala (unas 40 búsquedas por frame menos).
+- scr_depth nativo usa las variables en caché (depth, sprite_index,
+  image_yscale) en vez de buscarlas.
+- Simulador (pueblo, modelo de caché): 28,8 → 24,1 ms; instrucciones
+  36,9 → 34,2. Loox 17,6 ms. Mismas capturas en las 336 salas y 10 combates
+  iguales; hostcheck 8/8.

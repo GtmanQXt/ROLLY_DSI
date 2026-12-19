@@ -437,6 +437,10 @@ struct Object {
     std::vector<EventOwner> event_owners;
     std::array<int, 3> step_owners{-1, -1, -1};
     int draw_owner = -1;
+    // Bit a set when the object or a parent has an Alarm a event: GameMaker counts an alarm
+    // down only then (the HTML5 runner's HandleAlarm checks pObj.REvent for each timer).
+    std::uint16_t alarm_events = 0;
+    bool has_outside_room_event = false;
 };
 constexpr int event_draw = 8;
 constexpr int event_draw_normal = 0;
@@ -3743,6 +3747,11 @@ struct GameSession::Impl {
                 object.event_owners.end());
             for (int step = 0; step < 3; ++step)
                 object.step_owners[static_cast<std::size_t>(step)] = find_event_owner(object, {3, step});
+            object.alarm_events = 0;
+            for (int alarm = 0; alarm < 12; ++alarm)
+                if (find_event_owner(object, {2, alarm}) >= 0)
+                    object.alarm_events |= static_cast<std::uint16_t>(1u << alarm);
+            object.has_outside_room_event = find_event_owner(object, {7, 0}) >= 0;
             object.draw_owner = find_event_owner(object, {8, 0});
         }
         rooms.resize(project.rooms().size());
@@ -3967,6 +3976,11 @@ struct GameSession::Impl {
                 object.event_owners.end());
             for (int step = 0; step < 3; ++step)
                 object.step_owners[static_cast<std::size_t>(step)] = find_event_owner(object, {3, step});
+            object.alarm_events = 0;
+            for (int alarm = 0; alarm < 12; ++alarm)
+                if (find_event_owner(object, {2, alarm}) >= 0)
+                    object.alarm_events |= static_cast<std::uint16_t>(1u << alarm);
+            object.has_outside_room_event = find_event_owner(object, {7, 0}) >= 0;
             object.draw_owner = find_event_owner(object, {8, 0});
         }
 #if REGML_DSI
@@ -4550,6 +4564,128 @@ struct GameSession::Impl {
         } catch (const std::bad_alloc &) {
             tile_chunks.clear();
         }
+        build_tile_grid(tiles);
+    }
+    // The room's tiles by 64-pixel cells, for the draw loop: each frame marks the tiles of the
+    // cells the view touches (and the ones that cannot be culled) in a bitmap, and the loop jumps
+    // from one marked tile to the next, in the same order. Snowdin's town has 1640 tiles in the
+    // order they were placed, so its runs were tiny and the loop walked them all every frame.
+    struct TileGrid {
+        static constexpr int kCell = 64;
+        bool usable = false;
+        int x0 = 0, y0 = 0, cols = 0, rows = 0;
+        std::vector<std::vector<std::uint32_t>> cells;
+        std::vector<std::uint32_t> always;
+        std::vector<std::array<int, 4>> boxes; // each tile's box at build time (x0, y0, x1, y1)
+        std::vector<std::uint64_t> bits;
+        std::uint32_t view_generation = 0;
+        bool marked = false;
+    } tile_grid;
+    void build_tile_grid(const std::vector<Tile> &tiles) {
+        auto &g = tile_grid;
+        g.usable = false;
+        g.marked = false;
+        g.cells.clear();
+        g.always.clear();
+        g.boxes.clear();
+        if (tiles.size() < 128 || tiles.size() >= 0xffffffffu)
+            return;
+        constexpr double limit = 1e9;
+        const auto box = [](const Tile &t, double &ax, double &ay, double &bx, double &by) {
+            const double w = t.width * t.sx, h = t.height * t.sy;
+            ax = std::min(t.x, t.x + w);
+            bx = std::max(t.x, t.x + w);
+            ay = std::min(t.y, t.y + h);
+            by = std::max(t.y, t.y + h);
+        };
+        const auto cullable = [&](const Tile &t, double ax, double ay, double bx, double by) {
+            return !t.sprite_tile && !(t.transform & (1U << 30)) && std::fabs(ax) < limit && std::fabs(bx) < limit &&
+                   std::fabs(ay) < limit && std::fabs(by) < limit;
+        };
+        double minx = INFINITY, miny = INFINITY, maxx = -INFINITY, maxy = -INFINITY;
+        for (const auto &t : tiles) {
+            double ax, ay, bx, by;
+            box(t, ax, ay, bx, by);
+            if (!cullable(t, ax, ay, bx, by))
+                continue;
+            minx = std::min(minx, ax);
+            miny = std::min(miny, ay);
+            maxx = std::max(maxx, bx);
+            maxy = std::max(maxy, by);
+        }
+        if (!(minx <= maxx && miny <= maxy))
+            return;
+        g.x0 = static_cast<int>(std::floor(minx));
+        g.y0 = static_cast<int>(std::floor(miny));
+        g.cols = (static_cast<int>(std::ceil(maxx)) - g.x0) / TileGrid::kCell + 1;
+        g.rows = (static_cast<int>(std::ceil(maxy)) - g.y0) / TileGrid::kCell + 1;
+        if (g.cols <= 0 || g.rows <= 0 || g.cols * g.rows > 8192)
+            return;
+        try {
+            g.cells.assign(static_cast<std::size_t>(g.cols) * g.rows, {});
+            g.boxes.assign(tiles.size(), {0, 0, 0, 0});
+            for (std::size_t k = 0; k < tiles.size(); ++k) {
+                const auto &t = tiles[k];
+                double ax, ay, bx, by;
+                box(t, ax, ay, bx, by);
+                if (!cullable(t, ax, ay, bx, by)) {
+                    g.always.push_back(static_cast<std::uint32_t>(k));
+                    continue;
+                }
+                g.boxes[k] = {static_cast<int>(std::floor(ax)), static_cast<int>(std::floor(ay)),
+                              static_cast<int>(std::ceil(bx)), static_cast<int>(std::ceil(by))};
+                const int c0 = (static_cast<int>(std::floor(ax)) - g.x0) / TileGrid::kCell;
+                const int c1 = std::min(g.cols - 1, (static_cast<int>(std::ceil(bx)) - g.x0) / TileGrid::kCell);
+                const int r0 = (static_cast<int>(std::floor(ay)) - g.y0) / TileGrid::kCell;
+                const int r1 = std::min(g.rows - 1, (static_cast<int>(std::ceil(by)) - g.y0) / TileGrid::kCell);
+                for (int r = r0; r <= r1; ++r)
+                    for (int c = c0; c <= c1; ++c)
+                        g.cells[static_cast<std::size_t>(r) * g.cols + c].push_back(static_cast<std::uint32_t>(k));
+            }
+            g.bits.assign((tiles.size() + 63) / 64, 0);
+            g.usable = true;
+        } catch (const std::bad_alloc &) {
+            g.cells.clear();
+            g.always.clear();
+            g.boxes.clear();
+        }
+    }
+    // Marks the tiles that can show in the cull rectangle [x0, x1) x [y0, y1).
+    void mark_tile_grid(int x0, int y0, int x1, int y1) {
+        auto &g = tile_grid;
+        std::fill(g.bits.begin(), g.bits.end(), 0);
+        const auto set = [&](std::uint32_t k) { g.bits[k >> 6] |= std::uint64_t{1} << (k & 63); };
+        for (const auto k : g.always)
+            set(k);
+        const auto cell_of = [](int v, int origin) {
+            const int d = v - origin;
+            return d >= 0 ? d / TileGrid::kCell : -((-d + TileGrid::kCell - 1) / TileGrid::kCell);
+        };
+        const int c0 = std::max(0, cell_of(x0, g.x0)), c1 = std::min(g.cols - 1, cell_of(x1, g.x0));
+        const int r0 = std::max(0, cell_of(y0, g.y0)), r1 = std::min(g.rows - 1, cell_of(y1, g.y0));
+        for (int r = r0; r <= r1; ++r)
+            for (int c = c0; c <= c1; ++c)
+                for (const auto k : g.cells[static_cast<std::size_t>(r) * g.cols + c]) {
+                    // The same test as the chunks' (a tile wholly outside the view is skipped).
+                    const auto &b = g.boxes[k];
+                    if (!(b[2] <= x0 || b[0] >= x1 || b[3] <= y0 || b[1] >= y1))
+                        set(k);
+                }
+        g.marked = true;
+    }
+    // The first marked tile at or after k (count when none).
+    std::size_t next_marked_tile(std::size_t k, std::size_t count) const {
+        const auto &bits = tile_grid.bits;
+        std::size_t w = k >> 6;
+        if (w >= bits.size())
+            return count;
+        std::uint64_t word = bits[w] & (~std::uint64_t{0} << (k & 63));
+        while (word == 0) {
+            if (++w >= bits.size())
+                return count;
+            word = bits[w];
+        }
+        return std::min(count, (w << 6) + static_cast<std::size_t>(__builtin_ctzll(word)));
     }
     void bounds_memo_clear() {
         if (++bounds_generation == 0)
@@ -4894,6 +5030,46 @@ struct GameSession::Impl {
         remove_spatial_instance(instance);
         insert_spatial_instance(instance);
     }
+    // Whether none of keys is a global built-in, remembered while the engine store keeps the
+    // same keys: a store that drops a key gets a new serial and one that gains one grows, so
+    // the pair (serial, size) only repeats while its keys are unchanged. Each guard below hashed
+    // its names in the big engine table on every call (about 10 microseconds a name on the DSi).
+    struct EngineKeysCache {
+        std::uint32_t serial = 0;
+        std::size_t size = ~std::size_t{0};
+        bool absent = false;
+    };
+    bool engine_absent(EngineKeysCache &cache, std::initializer_list<std::string_view> keys) {
+        if (cache.serial == engine.serial() && cache.size == engine.size())
+            return cache.absent;
+        bool absent = true;
+        for (const auto key : keys)
+            if (engine.contains(key)) {
+                absent = false;
+                break;
+            }
+        cache = {engine.serial(), engine.size(), absent};
+        return absent;
+    }
+    // The engine store's value for key, or null, remembered the same way (its nodes stay put
+    // until a key is dropped, which changes the serial).
+    struct EngineRefCache {
+        std::uint32_t serial = 0;
+        std::size_t size = ~std::size_t{0};
+        Value *value = nullptr;
+    };
+    Value *engine_ref(EngineRefCache &cache, std::string_view key) {
+        if (cache.serial == engine.serial() && (cache.value || cache.size == engine.size()))
+            return cache.value;
+        const auto found = engine.find(key);
+        cache = {engine.serial(), engine.size(), found == engine.end() ? nullptr : &found->second};
+        return cache.value;
+    }
+#define REGML_ENGINE_HAS_ANY(...) \
+    (![&] { \
+        static EngineKeysCache engine_keys_cache_; \
+        return engine_absent(engine_keys_cache_, {__VA_ARGS__}); \
+    }())
     // "background_visible[3]" and the other per-slot names, made once.
     static const std::array<std::string, 12> &legacy_background_keys(int slot) {
         static const std::array<std::array<std::string, 12>, 8> keys = [] {
@@ -4916,25 +5092,34 @@ struct GameSession::Impl {
                 continue;
             const auto &k = legacy_background_keys(slot);
             for (int axis = 0; axis < 2; ++axis) {
-                const auto speed = engine.find(k[7 + axis]);
-                if (speed == engine.end())
+                const Value *const speed = legacy_background_ref(slot, 7 + axis);
+                if (!speed)
                     continue;
-                const double v = value_number(speed->second);
+                const double v = value_number(*speed);
                 if (v == 0)
                     continue;
-                auto &pos = engine[k[3 + axis]];
-                pos = value_number(pos) + v;
+                Value *pos = legacy_background_ref(slot, 3 + axis);
+                if (!pos)
+                    pos = &engine[k[3 + axis]];
+                *pos = value_number(*pos) + v;
             }
         }
     }
     // Visible slots found by the back pass (which also moves them), for the front pass.
     std::uint8_t legacy_backgrounds_visible = 0;
+    // The slots' engine values, found once while the engine store keeps its keys (these were
+    // about 40 hashed lookups a frame).
+    EngineRefCache legacy_background_refs[8][12];
+    EngineRefCache legacy_view_refs[7];
+    Value *legacy_background_ref(int slot, int field) {
+        return engine_ref(legacy_background_refs[slot][field], legacy_background_keys(slot)[static_cast<std::size_t>(field)]);
+    }
     void draw_legacy_backgrounds(Canvas &target, bool foreground) {
         if (!foreground) {
             legacy_backgrounds_visible = 0;
             for (int slot = 0; slot < 8; ++slot) {
-                const auto visible = engine.find(legacy_background_keys(slot)[0]);
-                if (visible != engine.end() && value_number(visible->second) != 0)
+                const Value *const visible = legacy_background_ref(slot, 0);
+                if (visible && value_number(*visible) != 0)
                     legacy_backgrounds_visible |= static_cast<std::uint8_t>(1u << slot);
             }
             if (legacy_backgrounds_visible)
@@ -4945,35 +5130,41 @@ struct GameSession::Impl {
         for (int slot = 0; slot < 8; ++slot) {
             if (!(legacy_backgrounds_visible >> slot & 1u))
                 continue;
-            const auto &k = legacy_background_keys(slot);
-            const auto number_at = [&](const std::string &key, double fallback) {
-                const auto found = engine.find(key);
-                return found == engine.end() ? fallback : value_number(found->second);
+            const auto field_at = [&](int field, double fallback) {
+                const Value *const found = legacy_background_ref(slot, field);
+                return found ? value_number(*found) : fallback;
             };
-            if ((number_at(k[1], 0) != 0) != foreground)
+            const auto global_at = [&](int which, double fallback) {
+                static constexpr std::array<std::string_view, 7> names{
+                    "room_width", "room_height", "view_enabled", "view_xview[0]",
+                    "view_yview[0]", "view_wview[0]", "view_hview[0]"};
+                const Value *const found = engine_ref(legacy_view_refs[which], names[static_cast<std::size_t>(which)]);
+                return found ? value_number(*found) : fallback;
+            };
+            if ((field_at(1, 0) != 0) != foreground)
                 continue;
-            const int id = static_cast<int>(number_at(k[2], -1));
+            const int id = static_cast<int>(field_at(2, -1));
             if (id < 0)
                 continue;
             const auto [w, h] = assets.background_size(id);
             if (w <= 0 || h <= 0)
                 continue;
-            const double alpha = number_at(k[9], 1);
-            const auto blend = static_cast<unsigned>(number_at(k[10], 0xffffff));
-            const double room_w = number_at("room_width", 0), room_h = number_at("room_height", 0);
-            if (number_at(k[11], 0) != 0) {
+            const double alpha = field_at(9, 1);
+            const auto blend = static_cast<unsigned>(field_at(10, 0xffffff));
+            const double room_w = global_at(0, 0), room_h = global_at(1, 0);
+            if (field_at(11, 0) != 0) {
                 assets.draw_background_stretched(target, id, 0, 0, room_w, room_h);
                 continue;
             }
             double vx = 0, vy = 0, vw = room_w, vh = room_h;
-            if (number_at("view_enabled", 0) != 0) {
-                vx = number_at("view_xview[0]", 0);
-                vy = number_at("view_yview[0]", 0);
-                vw = number_at("view_wview[0]", room_w);
-                vh = number_at("view_hview[0]", room_h);
+            if (global_at(2, 0) != 0) {
+                vx = global_at(3, 0);
+                vy = global_at(4, 0);
+                vw = global_at(5, room_w);
+                vh = global_at(6, room_h);
             }
-            const double bx = number_at(k[3], 0), by = number_at(k[4], 0);
-            const bool htiled = number_at(k[5], 0) != 0, vtiled = number_at(k[6], 0) != 0;
+            const double bx = field_at(3, 0), by = field_at(4, 0);
+            const bool htiled = field_at(5, 0) != 0, vtiled = field_at(6, 0) != 0;
             double x0 = bx, y0 = by;
             if (htiled)
                 x0 = bx - std::ceil((bx - vx) / w) * w;
@@ -6203,21 +6394,17 @@ struct GameSession::Impl {
     // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
     int native_depth_code = -1;
     [[gnu::noinline]] bool native_scr_depth(Instance &self) {
-        if (engine.contains("y") || engine.contains("depth") || engine.contains("sprite_height"))
+        if (REGML_ENGINE_HAS_ANY("y", "depth", "sprite_height"))
             return false;
         auto &cv = self.ensure_cached_vars();
-        const auto depth = self.vars.find("depth");
-        const auto sprite = self.vars.find("sprite_index");
-        const auto yscale = self.vars.find("image_yscale");
-        if (depth == self.vars.end() || sprite == self.vars.end() || yscale == self.vars.end() ||
-            !native_plain(*cv.y) || !native_plain(sprite->second) || !native_plain(yscale->second))
+        if (!native_plain(*cv.y) || !native_plain(*cv.sprite_index) || !native_plain(*cv.image_yscale))
             return false;
-        const int id = number(sprite->second);
+        const int id = number(*cv.sprite_index);
         const double height =
-            assets.sprite_exists(id) ? static_cast<double>(assets.sprite(id).height) * value_number(yscale->second) : 0.0;
+            assets.sprite_exists(id) ? static_cast<double>(assets.sprite(id).height) * value_number(*cv.image_yscale) : 0.0;
         const double value = 50000.0 - (value_number(*cv.y) * 10.0 + height * 10.0);
-        depth->second = value;
-        note_instance_geometry_write(&self.vars, "depth");
+        *cv.depth = value;
+        // (depth is no collision geometry: nothing to note)
         self.manual_depth = true;
         return true;
     }
@@ -6725,8 +6912,7 @@ struct GameSession::Impl {
     // Nothing between the two tests moves anything, so the rectangle is tested once.
     CallTarget native_snd_target{};
     [[gnu::noinline]] bool native_xoxo_step(const InstancePtr &self) {
-        if (engine.contains("touched") || engine.contains("vic") || engine.contains("fvic") ||
-            engine.contains("image_index"))
+        if (REGML_ENGINE_HAS_ANY("touched", "vic", "fvic", "image_index"))
             return false;
         Instance *controller = nullptr;
         int candidates = 0;
@@ -6795,12 +6981,13 @@ struct GameSession::Impl {
     //   if (x > room_width) { x = -10; if (room == 68) x = 2300 }
     int native_divot_code = -1;
     [[gnu::noinline]] bool native_divot_step(const InstancePtr &self) {
-        if (engine.contains("siner") || engine.contains("sinerfactor"))
+        if (REGML_ENGINE_HAS_ANY("siner", "sinerfactor"))
             return false;
-        const auto room = engine.find("room");
-        const auto width = engine.find("room_width");
-        if (room == engine.end() || width == engine.end() || !native_plain(room->second) ||
-            !native_plain(width->second) || native_compare(room->second, Value{std::int32_t{82}}, 3))
+        static EngineRefCache room_cache, width_cache;
+        Value *const room_value = engine_ref(room_cache, "room");
+        Value *const width_value = engine_ref(width_cache, "room_width");
+        if (!room_value || !width_value || !native_plain(*room_value) || !native_plain(*width_value) ||
+            native_compare(*room_value, Value{std::int32_t{82}}, 3))
             return false;
         auto &vars = self->vars;
         const auto siner = vars.find("siner");
@@ -6814,10 +7001,10 @@ struct GameSession::Impl {
         *cv.x = value_number(*cv.x) + std::sin(value_number(siner->second) / 6.0) * value_number(factor->second);
         native_geometry_write(*self);
         native_add_int(siner->second, 1);
-        if (native_compare(*cv.x, width->second, 6)) {
+        if (native_compare(*cv.x, *width_value, 6)) {
             *cv.x = std::int32_t{-10};
             native_geometry_write(*self);
-            if (native_compare(room->second, Value{std::int32_t{68}}, 3)) {
+            if (native_compare(*room_value, Value{std::int32_t{68}}, 3)) {
                 *cv.x = std::int32_t{2300};
                 native_geometry_write(*self);
             }
@@ -6829,7 +7016,7 @@ struct GameSession::Impl {
     //   if (dont == 0) { if (x < view_xview[0] - 40) x += 361; if (x > view_xview[0] + 360) x -= 361 }
     int native_normaldrop_code = -1, native_normalplink_code = -1;
     [[gnu::noinline]] bool native_normaldrop_step(const InstancePtr &self) {
-        if (engine.contains("goal") || engine.contains("dont"))
+        if (REGML_ENGINE_HAS_ANY("goal", "dont"))
             return false;
         const auto view = engine.find("view_xview[0]");
         if (view == engine.end() || !native_plain(view->second))
@@ -6862,7 +7049,7 @@ struct GameSession::Impl {
     }
     // Its splashes (obj_normalplink), each step: image_alpha -= 0.08; if (image_alpha < 0.09) instance_destroy()
     [[gnu::noinline]] bool native_normalplink_step(const InstancePtr &self) {
-        if (engine.contains("image_alpha"))
+        if (REGML_ENGINE_HAS_ANY("image_alpha"))
             return false;
         const auto alpha = self->vars.find("image_alpha");
         if (alpha == self->vars.end() || !native_plain(alpha->second))
@@ -6879,8 +7066,7 @@ struct GameSession::Impl {
     //   image_alpha -= 0.01; if (image_alpha < 0.02) instance_destroy()
     int native_glowparticle_code = -1;
     [[gnu::noinline]] bool native_glowparticle_step(const InstancePtr &self) {
-        if (engine.contains("ap") || engine.contains("image_alpha") || engine.contains("direction") ||
-            engine.contains("speed"))
+        if (REGML_ENGINE_HAS_ANY("ap", "image_alpha", "direction", "speed"))
             return false;
         auto &vars = self->vars;
         const auto ap = vars.find("ap");
@@ -6910,8 +7096,7 @@ struct GameSession::Impl {
     //   if (image_alpha < 0.1) instance_destroy(); image_angle += 6
     int native_bouncersteam_code = -1;
     [[gnu::noinline]] bool native_bouncersteam_step(const InstancePtr &self) {
-        if (engine.contains("size") || engine.contains("image_alpha") || engine.contains("image_xscale") ||
-            engine.contains("image_yscale") || engine.contains("image_angle"))
+        if (REGML_ENGINE_HAS_ANY("size", "image_alpha", "image_xscale", "image_yscale", "image_angle"))
             return false;
         auto &vars = self->vars;
         const auto size = vars.find("size");
@@ -8234,7 +8419,7 @@ struct GameSession::Impl {
     // (the bytecode drew a dock's waterfall in about 38 ms a frame on the DSi)
     int native_waterfallw_code = -1, native_brightwaterfall_code = -1;
     [[gnu::noinline]] bool native_waterfall_tiles_draw(const InstancePtr &self, const std::array<int, 11> &sp) {
-        if (engine.contains("siner") || engine.contains("i") || engine.contains("j"))
+        if (REGML_ENGINE_HAS_ANY("siner", "i", "j"))
             return false;
         auto &vars = self->vars;
         const auto siner = vars.find("siner");
@@ -20310,14 +20495,17 @@ struct GameSession::Impl {
             }
             for (auto &i : snapshot)
                 if (i->alive && !i->deactivated) {
-                    // An object with no events at all (walls, edges: most instances in many
-                    // rooms) has no alarm event to fire, and its own code cannot read its
-                    // alarms. Skipping it saves 12 scattered variable reads per instance.
-                    if (i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
-                        objects[static_cast<std::size_t>(i->object)].event_owners.empty())
+                    // Only alarms with an event count down (as in GameMaker), so an object
+                    // with none skips 12 scattered variable reads.
+                    if (i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size())
+                        continue;
+                    const unsigned alarm_events = objects[static_cast<std::size_t>(i->object)].alarm_events;
+                    if (!alarm_events)
                         continue;
                     auto &cv = i->ensure_cached_vars();
                     for (int a = 0; a < 12; ++a) {
+                        if (!(alarm_events >> a & 1u))
+                            continue;
                         auto &v = *cv.alarm[static_cast<std::size_t>(a)];
                         const auto *integer = std::get_if<std::int32_t>(&v);
                         if (integer && *integer <= 0) // unset (-1) or spent: number(v) would be the same
@@ -20492,7 +20680,7 @@ struct GameSession::Impl {
                 // Only objects with an Outside Room event need the bounds test; its
                 // outside_room flag is read nowhere else.
                 if (i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
-                    find_event_owner(objects[static_cast<std::size_t>(i->object)], {7, 0}) >= 0) {
+                    objects[static_cast<std::size_t>(i->object)].has_outside_room_event) {
                     const auto &cv = i->ensure_cached_vars();
                     const auto b = bounds(*i, value_number(*cv.x), value_number(*cv.y), true);
                     const bool outside =
@@ -21337,6 +21525,12 @@ struct GameSession::Impl {
             // Runs are skipped only where tile_offscreen could cull each of their tiles.
             const bool tile_chunks_usable = tile_cull.usable && !tile_chunks.empty() &&
                                             room.layer_indices.empty() && tile_layer_offsets.empty();
+            bool tile_grid_on = tile_chunks_usable && tile_grid.usable &&
+                                tile_grid.bits.size() == (room.tiles.size() + 63) / 64;
+            if (tile_grid_on) {
+                mark_tile_grid(tile_cull.x0, tile_cull.y0, tile_cull.x1, tile_cull.y1);
+                tile_grid.view_generation = tile_cull.view_generation;
+            }
             std::size_t layer_visual = 0;
             std::size_t particle_visual = 0;
             allocation_stage = "draw-list allocation";
@@ -21465,8 +21659,24 @@ struct GameSession::Impl {
                         (particle_visual >= particle_visuals.size() ||
                          room.tiles[tile].depth >= particle_visuals[particle_visual].depth))
                     {
-                        // A whole run of this depth offscreen: skip it without reading its tiles.
-                        if (tile_chunks_usable) {
+                        // Straight to the next tile that can show (the view as it was marked).
+                        if (tile_grid_on) {
+                            ensure_tile_cull();
+                            if (tile_cull.view_generation != tile_grid.view_generation || !tile_cull.usable ||
+                                tiles_generation != tile_chunks_generation || tile_chunks_data != room.tiles.data() ||
+                                tile_chunks_size != room.tiles.size()) {
+                                tile_grid_on = false;
+                            } else {
+                                const auto next = next_marked_tile(tile, room.tiles.size());
+                                if (next != tile) {
+                                    tile = next;
+                                    continue;
+                                }
+                            }
+                        }
+                        // A whole run of this depth offscreen: skip it without reading its tiles
+                        // (the grid has culled already when it is on).
+                        if (tile_chunks_usable && !tile_grid_on) {
                             while (tile_chunk < tile_chunks.size() && tile_chunks[tile_chunk].end <= tile)
                                 ++tile_chunk;
                             if (tile_chunk < tile_chunks.size()) {
