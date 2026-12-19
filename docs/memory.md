@@ -531,3 +531,25 @@ El parche de Undertale-Spanish (xdelta sobre el data.win de Steam 1.08) ahora ca
   simulador frente a 16 ms en ingles).
 - Los miembros nuevos de Impl van al final: uno al principio movia los desplazamientos que usa
   el interprete y el ITCM se pasaba por 80 bytes.
+
+## v67: escritor nativo para el parche en espanol
+
+The Spanish patch replaces `obj_base_writer_Draw_0`, `scr_setfont` and adds
+`scr_assetGet`, so the native writer was off and every letter ran as bytecode
+(DSi sim, Ruins dialogue: avg 47.8 ms, 658 frames over 28 ms).
+
+- `detect_native_writer` accepts the patched trio by canonical hash and sets
+  `native_writer_patched`.
+- In that mode the native writer runs for any language but "ja", uses the
+  patch's letter nudge tables for fonts 8 and 9, writes `extraSpacing`,
+  `spaceToAdd`, `charDifference` and `mySpacing` as the patch does, and picks
+  the font as the patched `scr_setfont` does (`<font>_<lang>` when it exists,
+  cached).
+- It falls back to bytecode when `extraSpacing` > 0 (only Cyrillic letters raise
+  it) or when it is unset and object 155 exists with font 1 or 2.
+
+Results:
+- Spanish, natives on vs off: same screenshots.
+- DSi sim, Spanish, same run: avg 19.1 ms, 65 frames over 28 ms. The remaining
+  ones are room loads and the battle.
+- English: no change (bgcmp 336 rooms SAME, hostcheck hashes the same).

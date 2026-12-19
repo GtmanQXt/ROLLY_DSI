@@ -6493,11 +6493,98 @@ struct GameSession::Impl {
                          static_cast<unsigned long long>(newline_hash.value_or(0)));
 #endif
         // The event calls script 153 for a new line and scr_setfont for every letter.
-        if (draw_hash != 0xe190aa107391cbb8ULL || setfont_hash != 0x75602513ab308dd6ULL ||
-            newline_hash != 0x46271595f76a97afULL || scripts.size() <= 153 ||
+        if (newline_hash != 0x46271595f76a97afULL || scripts.size() <= 153 ||
             package.code_name(static_cast<std::size_t>(scripts[153])) != "gml_Script_SCR_NEWLINE")
             return;
-        native_writer_code = draw;
+        if (draw_hash == 0xe190aa107391cbb8ULL && setfont_hash == 0x75602513ab308dd6ULL) {
+            native_writer_patched = false;
+            native_writer_code = draw;
+            return;
+        }
+        // The Spanish patch's (UTES 1.1) event, scr_setfont and scr_assetGet: see native_writer_draw.
+        const auto canonical = [&](std::string_view name) -> std::uint64_t {
+            for (std::size_t i = 0; i < codes.size(); ++i)
+                if (package.code_name(i) == name)
+                    return native_canonical_hash(i);
+            return 0;
+        };
+        const auto patched_draw = canonical("gml_Object_obj_base_writer_Draw_0");
+        const auto patched_setfont = canonical("gml_Script_scr_setfont");
+        const auto patched_assetget = canonical("gml_Script_scr_assetGet");
+#if !REGML_DSI
+        if (std::getenv("REGML_NATIVE_HASHES"))
+            std::fprintf(stderr, "native hashes: patched draw=%016llx setfont=%016llx assetget=%016llx\n",
+                         static_cast<unsigned long long>(patched_draw), static_cast<unsigned long long>(patched_setfont),
+                         static_cast<unsigned long long>(patched_assetget));
+#endif
+        if (patched_draw == 0xff930f3d0539f957ULL && patched_setfont == 0x28e5822faeb1bfa9ULL &&
+            patched_assetget == 0x35da7e2706d000d1ULL) {
+            native_writer_patched = true;
+            native_writer_code = draw;
+        }
+    }
+    // asset_get_index for a package game: objects, rooms, sprites, sounds, fonts, then scripts.
+    std::int32_t asset_index_lookup(const std::string &requested) {
+        // Names are looked up again and again (the Spanish patch's scr_setfont asks for its
+        // font by name for every letter drawn), and the search below walks every object,
+        // room, sprite and sound: the answers are kept until a sprite is added.
+        if (asset_index_cache_sprites != assets.sprite_count() || asset_index_cache.size() > 1024) {
+            asset_index_cache.clear();
+            asset_index_cache_sprites = assets.sprite_count();
+        }
+        if (const auto cached = asset_index_cache.find(requested); cached != asset_index_cache.end())
+            return cached->second;
+        const auto remember = [&](std::int32_t index) {
+            asset_index_cache.emplace(requested, index);
+            return index;
+        };
+        for (std::size_t i = 0; i < objects.size(); ++i)
+            if (objects[i].name == requested)
+                return remember(static_cast<std::int32_t>(i));
+        for (std::size_t i = 0; i < rooms.size(); ++i)
+            if (rooms[i].name == requested)
+                return remember(static_cast<std::int32_t>(i));
+        for (std::size_t i = 0; i < assets.sprite_count(); ++i)
+            if (assets.sprite_name(static_cast<int>(i)) == requested)
+                return remember(static_cast<std::int32_t>(i));
+        if (const auto sound = audio.find_sound_id(requested))
+            return remember(static_cast<std::int32_t>(*sound));
+        for (std::size_t i = 0; i < assets.font_count(); ++i)
+            if (assets.font_name(static_cast<int>(i)) == requested)
+                return remember(static_cast<std::int32_t>(i));
+        // A script's index is its place in SCPT (what script_execute takes); the Spanish
+        // patch finds its texts this way (asset_get_index("textdata_es")).
+        if (const auto script = heterogeneous_find(script_names, requested); script != script_names.end())
+            for (std::size_t i = 0; i < scripts.size(); ++i)
+                if (scripts[i] == script->second)
+                    return remember(static_cast<std::int32_t>(i));
+        return remember(std::int32_t{-1});
+    }
+    bool native_writer_patched = false;
+    // The patch's scr_setfont(font) with the language not "ja": draw_set_font of the font named
+    // font_get_name(font) + "_" + language when there is one ("en": no suffix), else of the font
+    // named font_get_name(font) (scr_assetGet).
+    int patched_font_in = -2, patched_font_out = -1;
+    std::string patched_font_language;
+    void native_patched_set_font(const Value &font, std::string_view language, const InstancePtr &self,
+                                 const InstancePtr &other) {
+        const auto id = native_builtin_number(font);
+        if (!id || *id != std::floor(*id) || *id < -1 || *id > 65535) {
+            native_call(nf_scr_setfont, "scr_setfont", {font}, self, other);
+            return;
+        }
+        const int in = static_cast<int>(*id);
+        if (in != patched_font_in || language != patched_font_language ||
+            asset_index_cache_sprites != assets.sprite_count()) {
+            const std::string name(assets.font_name(in));
+            std::int32_t out = asset_index_lookup(language == "en" ? name : name + "_" + std::string(language));
+            if (out == -1)
+                out = asset_index_lookup(name);
+            patched_font_in = in;
+            patched_font_out = out;
+            patched_font_language.assign(language);
+        }
+        native_set_font(Value{std::int32_t{patched_font_out}}, self, other);
     }
 
     // scr_true_lavawaver (Hotland's lava haze): 640 draw_sprite_part calls a frame, each one
@@ -9136,7 +9223,7 @@ struct GameSession::Impl {
     // Each built-in or script the event calls keeps its resolved call target, like a call instruction.
     enum NativeFunction : std::size_t {
         nf_surface_get_width, nf_script_execute, nf_real, nf_SCR_TEXTTYPE, nf_instance_destroy, nf_draw_set_font,
-        nf_draw_set_color, nf_draw_text_transformed, nf_round, nf_random, nf_count
+        nf_draw_set_color, nf_draw_text_transformed, nf_round, nf_random, nf_scr_setfont, nf_count
     };
     std::array<CallTarget, nf_count> native_targets{};
     Value native_call(NativeFunction function, std::string_view name, std::initializer_list<Value> args,
@@ -9267,15 +9354,39 @@ struct GameSession::Impl {
         enum Slot : std::size_t {
             s_vtext, s_writingxend, s_vspacing, s_myx, s_writingx, s_myy, s_writingy, s_stringpos,
             s_originalstring, s_mycolor, s_halt, s_myfont, s_shake, s_direction, s_hspeed, s_vspeed,
-            s_htextscale, s_vtextscale, s_spacing
+            s_htextscale, s_vtextscale, s_spacing, s_extraSpacing, s_spaceToAdd, s_charDifference, s_mySpacing
         };
         native_writer_vars = {};
         const auto get = [&](Slot slot, std::string_view name) { return native_self_get(self, slot, name); };
         const auto set = [&](Slot slot, std::string_view name, Value value) {
             native_self_set(self, slot, name, std::move(value));
         };
-        if (!native_is(native_global_get("language"), "en"))
+        // The game's event: English only. The Spanish patch's: any language but "ja"; its
+        // extraSpacing only grows for letters past U+0400, which a one-byte letter never is, so
+        // with it at 0 or below the "letterx -= extraSpacing" before each letter never applies.
+        if (native_writer_patched) {
+            const Value language = native_global_get("language");
+            if (!value_is_string(language) || native_is(language, "ja"))
+                return false;
+            // A writer that has not reached the end of its first text (OBJ_NOMSCWRITER) has no
+            // extraSpacing yet: the patch reads it only after instance_exists(155) and myfont 1 or
+            // 2, so without those it is never read.
+            if (self->vars.contains("extraSpacing")) {
+                const auto extra = native_builtin_number(get(s_extraSpacing, "extraSpacing"));
+                if (!extra || !(*extra <= 0))
+                    return false;
+            } else {
+                const Value font = get(s_myfont, "myfont");
+                const Value text = get(s_originalstring, "originalstring");
+                const auto font_number = native_builtin_number(font);
+                const bool font_checked = !font_number || std::abs(*font_number - 1) < 1.5 ||
+                                          !value_is_string(text) || value_string_view(text).find("\\F") != std::string_view::npos;
+                if (font_checked && first_target(155, self, other) != nullptr)
+                    return false;
+            }
+        } else if (!native_is(native_global_get("language"), "en")) {
             return false;
+        }
         {
             const Value text = get(s_originalstring, "originalstring");
             const Value stringpos = get(s_stringpos, "stringpos");
@@ -9305,7 +9416,12 @@ struct GameSession::Impl {
             return display_scale;
         };
         const auto newline = [&] { native_call(nf_script_execute, "script_execute", {std::int32_t{153}}, self, other); };
-        const auto is_en = [&] { return native_is(native_global_get("language"), "en"); };
+        // "en" in the game's event; "not ja" in the patch's (the same letter adjustments).
+        const auto is_en = [&] {
+            const Value language = native_global_get("language");
+            return native_writer_patched ? value_is_string(language) && !native_is(language, "ja")
+                                         : native_is(language, "en");
+        };
 
         if (value_truthy(get(s_vtext, "vtext")))
             set(s_myx, "myx", native_arith('-', get(s_writingxend, "writingxend"), get(s_vspacing, "vspacing")));
@@ -9396,6 +9512,8 @@ struct GameSession::Impl {
                 // C, M, z, * and > never get here (native_writer_supported); other letters do nothing.
             } else if (ch == '&') {
                 newline();
+                if (native_writer_patched)
+                    set(s_extraSpacing, "extraSpacing", std::int32_t{0});
                 refresh();
             } else if (ch == '/') {
                 set(s_halt, "halt", std::int32_t{1});
@@ -9440,8 +9558,14 @@ struct GameSession::Impl {
                         if (myletter == letter)
                             letterx += amount;
                 }
-                // scr_setfont(myfont): with the language not "ja" it is draw_set_font(myfont).
-                native_set_font(get(s_myfont, "myfont"), self, other);
+                // scr_setfont(myfont): with the language not "ja" it is draw_set_font(myfont)
+                // (the patch's: of the font for the language, see native_patched_set_font).
+                if (native_writer_patched) {
+                    const Value language = native_global_get("language");
+                    native_patched_set_font(get(s_myfont, "myfont"), value_string_view(language), self, other);
+                } else {
+                    native_set_font(get(s_myfont, "myfont"), self, other);
+                }
                 native_set_color(get(s_mycolor, "mycolor"), self, other);
                 const double angle = value_truthy(get(s_vtext, "vtext")) ? -90 : 0;
                 const Value shake = get(s_shake, "shake");
@@ -9518,8 +9642,46 @@ struct GameSession::Impl {
                                            number(Value{letter_sx}), number(Value{letter_sy}), number(Value{angle}));
                 }
 #endif
-                letterx += value_number(get(s_spacing, "spacing"));
-                if (en) {
+                if (native_writer_patched) {
+                    // The patch's spacing: for a letter below U+0401 (every one-byte letter) it is
+                    // mySpacing = spacing, charDifference = spaceToAdd = 0, and letterx += spacing.
+                    if (compare_numbers(n, static_cast<double>(text.size()) - 2.0, 5, comparison_epsilon))
+                        set(s_extraSpacing, "extraSpacing", std::int32_t{0});
+                    set(s_spaceToAdd, "spaceToAdd", std::int32_t{0});
+                    set(s_charDifference, "charDifference", std::int32_t{0});
+                    set(s_mySpacing, "mySpacing", get(s_spacing, "spacing"));
+                    const Value step = native_add(native_add(get(s_mySpacing, "mySpacing"), get(s_charDifference, "charDifference")),
+                                                  get(s_spaceToAdd, "spaceToAdd"));
+                    letterx += value_number(step);
+                } else {
+                    letterx += value_number(get(s_spacing, "spacing"));
+                }
+                if (en && native_writer_patched) {
+                    const Value font = get(s_myfont, "myfont");
+                    const auto nudge = [&](std::initializer_list<int> letters, int amount) {
+                        for (const int letter : letters)
+                            if (myletter == letter) {
+                                letterx = amount > 0 ? letterx + amount : letterx - (-amount);
+                                return;
+                            }
+                    };
+                    if (cmp(font, 8, 3)) {
+                        nudge({'w', 'm'}, 2);
+                        nudge({'i', 'l'}, -2);
+                        nudge({'!'}, -4);
+                        nudge({0xBF}, 1); // ¿
+                        nudge({'s', 'j'}, -1);
+                    } else if (cmp(font, 9, 3)) {
+                        nudge({'D', 'M', 'C', 'A', 'H', 'B', 'G'}, 1);
+                        nudge({'Q'}, 3);
+                        nudge({'L', 'K', 'T', 'F', 'J'}, -1);
+                        nudge({'!', '?', 0xBB, '.'}, -3); // » 
+                        nudge({'O', 'W'}, 2);
+                        nudge({'I', '\''}, -6);
+                        nudge({'P', 'R'}, -2);
+                        nudge({0xAB}, -5); // «
+                    }
+                } else if (en) {
                     const Value font = get(s_myfont, "myfont");
                     if (cmp(font, 8, 3)) {
                         static constexpr std::pair<char, int> nudges[] = {
@@ -13235,40 +13397,7 @@ struct GameSession::Impl {
                 const auto requested = text(0);
                 if (gmrt_project)
                     return static_cast<std::int32_t>(gmrt_project->asset_index(requested));
-                // Names are looked up again and again (the Spanish patch's scr_setfont asks for its
-                // font by name for every letter drawn), and the search below walks every object,
-                // room, sprite and sound: the answers are kept until a sprite is added.
-                if (asset_index_cache_sprites != assets.sprite_count() || asset_index_cache.size() > 1024) {
-                    asset_index_cache.clear();
-                    asset_index_cache_sprites = assets.sprite_count();
-                }
-                if (const auto cached = asset_index_cache.find(requested); cached != asset_index_cache.end())
-                    return cached->second;
-                const auto remember = [&](std::int32_t index) {
-                    asset_index_cache.emplace(requested, index);
-                    return index;
-                };
-                for (std::size_t i = 0; i < objects.size(); ++i)
-                    if (objects[i].name == requested)
-                        return remember(static_cast<std::int32_t>(i));
-                for (std::size_t i = 0; i < rooms.size(); ++i)
-                    if (rooms[i].name == requested)
-                        return remember(static_cast<std::int32_t>(i));
-                for (std::size_t i = 0; i < assets.sprite_count(); ++i)
-                    if (assets.sprite_name(static_cast<int>(i)) == requested)
-                        return remember(static_cast<std::int32_t>(i));
-                if (const auto sound = audio.find_sound_id(requested))
-                    return remember(static_cast<std::int32_t>(*sound));
-                for (std::size_t i = 0; i < assets.font_count(); ++i)
-                    if (assets.font_name(static_cast<int>(i)) == requested)
-                        return remember(static_cast<std::int32_t>(i));
-                // A script's index is its place in SCPT (what script_execute takes); the Spanish
-                // patch finds its texts this way (asset_get_index("textdata_es")).
-                if (const auto script = heterogeneous_find(script_names, requested); script != script_names.end())
-                    for (std::size_t i = 0; i < scripts.size(); ++i)
-                        if (scripts[i] == script->second)
-                            return remember(static_cast<std::int32_t>(i));
-                return remember(std::int32_t{-1});
+                return asset_index_lookup(requested);
             }
             jump_53: // gen-jump
             if (name == "asset_get_tags") {
