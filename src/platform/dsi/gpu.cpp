@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <list>
 #include <nds.h>
@@ -1506,14 +1507,46 @@ bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, flo
     const t16 s1 = to_t16(u1 * static_cast<float>(tex->used_w)), t1 = to_t16(v1 * static_cast<float>(tex->used_h));
     const std::uint32_t color_key =
         (static_cast<std::uint32_t>(c.r) << 16) | (static_cast<std::uint32_t>(c.g) << 8) | c.b;
+    // Per axis, kept by the coordinate's bits: batches repeat coordinates (a column of strips
+    // shares x), and each float step here is a library call.
+    struct AxisMemo {
+        std::uint64_t bits = ~0ULL;
+        bool off = false, far = false;
+        v16 v0 = 0, v1 = 0;
+    };
+    AxisMemo mx, my[8];
+    unsigned my_next = 0;
+    const auto axis = [](AxisMemo &m, std::uint64_t bits, double value, float extent, float limit) {
+        const float f = static_cast<float>(value);
+        const float lo = std::min(f, f + extent), hi = std::max(f, f + extent);
+        m.bits = bits;
+        m.off = hi <= 0.0f || lo >= limit;
+        m.far = lo < -1023.0f || hi > 1023.0f;
+        if (!m.off && !m.far) {
+            m.v0 = to_v16(f);
+            m.v1 = to_v16(f + extent);
+        }
+    };
     for (std::size_t n = 0; n < count; ++n) {
-        const float fx = static_cast<float>(xy[2 * n]), fy = static_cast<float>(xy[2 * n + 1]);
-        const float min_x = std::min(fx, fx + fdw), max_x = std::max(fx, fx + fdw);
-        const float min_y = std::min(fy, fy + fdh), max_y = std::max(fy, fy + fdh);
-        if (max_x <= 0.0f || min_x >= fvw || max_y <= 0.0f || min_y >= fvh) {
+        std::uint64_t xb, yb;
+        std::memcpy(&xb, &xy[2 * n], sizeof xb);
+        std::memcpy(&yb, &xy[2 * n + 1], sizeof yb);
+        if (mx.bits != xb)
+            axis(mx, xb, xy[2 * n], fdw, fvw);
+        AxisMemo *ym = nullptr;
+        for (auto &m : my)
+            if (m.bits == yb) {
+                ym = &m;
+                break;
+            }
+        if (!ym) {
+            ym = &my[my_next++ & 7];
+            axis(*ym, yb, xy[2 * n + 1], fdh, fvh);
+        }
+        if (mx.off || ym->off) {
             continue;
         }
-        if (min_x < -1023.0f || max_x > 1023.0f || min_y < -1023.0f || max_y > 1023.0f) {
+        if (mx.far || ym->far) {
             draw_textured_quad_internal(gl_id, tex->used_w, tex->used_h, xy[2 * n], xy[2 * n + 1], dw, dh, u0, v0,
                                         u1, v1, 0.0, tint, opacity);
             continue;
@@ -1536,7 +1569,7 @@ bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, flo
             glColor3b(c.r, c.g, c.b);
         }
         const v16 z = next_depth();
-        const v16 vx0 = to_v16(fx), vy0 = to_v16(fy), vx1 = to_v16(fx + fdw), vy1 = to_v16(fy + fdh);
+        const v16 vx0 = mx.v0, vy0 = ym->v0, vx1 = mx.v1, vy1 = ym->v1;
         glBegin(GL_QUAD);
         glTexCoord2t16(s0, t0);
         glVertex3v16(vx0, vy0, z);

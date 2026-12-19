@@ -495,3 +495,16 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   waterfall4 con lluvia 55,1 → 44,0. Combates 27/81/101/255: 17,1 / 41,5 /
   68,9 / 73,4. Loox 16,4 ms (10 frames > 28, antes 14). Capturas iguales en
   336 salas y 20 pruebas de combate; hostcheck 8/8.
+
+## v65: Lava de Hotland
+
+- La onda de calor de la lava (obj_lavawaver) dibuja 20 filas de tiras por frame. Cada fila ya iba
+  en un solo lote a la GPU; ahora la primera tira tambien entra al lote cuando la imagen ya esta
+  en cache, y las cuentas de posicion se guardan por eje (las tiras repiten x e y), asi se evita
+  repetir la aritmetica de coma flotante por software.
+- dsi_gpu_cached_sub_image_many guarda tambien los resultados por eje.
+- Eventos de teclado: el bucle salta directo a las teclas activas.
+- Se probo una copia "indexada" de las texturas del combate: duplicaba la memoria de esa cache,
+  echaba texturas y algunos frames subian de 20 a 31 ms. Descartada.
+- Medidas (simulador): room_fire_lasers1/fire7 42.7 -> 35.5 ms; Loox 16.4 -> 16.3 ms de media,
+  9 frames sobre 28 ms (antes 10), sin crash. Las 336 salas dan el mismo dibujo que v61.

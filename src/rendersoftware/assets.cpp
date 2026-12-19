@@ -3037,10 +3037,11 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
             return nullptr;
         }
     }
-    found->second.last_use = ++s_dsi_battle_texel_clock;
-    w = found->second.w;
-    h = found->second.h;
-    return found->second.texels.data();
+    auto &entry = found->second;
+    entry.last_use = ++s_dsi_battle_texel_clock;
+    w = entry.w;
+    h = entry.h;
+    return entry.texels.data();
 }
 #endif
 void GameAssets::blit(Canvas &canvas,
@@ -3766,8 +3767,18 @@ void GameAssets::draw_sprite_part_many(Canvas &canvas, int id, double frame, dou
     // The first one goes the usual way (it uploads the image if needed); when that left the part's
     // image cached, the rest are the same quad at other places, sent in one batch.
     if (count > 1 && canvas.gpu_target()) {
-        draw_sprite_part(canvas, id, frame, left, top, width, height, xy[0], xy[1], 1, 1, color, alpha);
-        next = 1;
+        // Already cached: every one goes in the batch (the first need not go the usual way).
+        bool first_batched = false;
+        if (!dsi_battle_routing && sprite_exists(unpack_sprite_reference(id)) && !sprite(id).frames.empty()) {
+            const auto &spr = sprite(id);
+            const auto region_index = spr.frames[frame_index(frame, spr.frames.size())];
+            first_batched = region_index != std::numeric_limits<std::uint32_t>::max() &&
+                            dsi_gpu_has_cached_image(image_cache_key(regions_[region_index].region));
+        }
+        if (!first_batched) {
+            draw_sprite_part(canvas, id, frame, left, top, width, height, xy[0], xy[1], 1, 1, color, alpha);
+            next = 1;
+        }
         const bool ok = sprite_exists(unpack_sprite_reference(id)) && !sprite(id).frames.empty() && width > 0 &&
                         height > 0;
         if (ok) {
@@ -3803,6 +3814,19 @@ void GameAssets::draw_sprite_part_many(Canvas &canvas, int id, double frame, dou
                                                           queued);
                         queued = 0;
                     };
+                    // Each axis is worked out on its own (the same arithmetic), and callers repeat
+                    // coordinates (a column of strips shares x, rows cycle a few y): the last results
+                    // are kept by the coordinate's bits, saving the soft-float work on repeats.
+                    struct AxisMemo {
+                        std::uint64_t bits;
+                        double dest;
+                        bool off;
+                    };
+                    AxisMemo memo_x{~0ULL, 0, false}, memo_y[8];
+                    for (auto &m : memo_y)
+                        m = {~0ULL, 0, false};
+                    unsigned memo_y_next = 0;
+                    const double canvas_w = canvas.width(), canvas_h = canvas.height();
                     for (; next < count; ++next) {
                         const double x = xy[2 * next], y = xy[2 * next + 1];
                         if (!std::isfinite(x) || !std::isfinite(y)) {
@@ -3810,16 +3834,31 @@ void GameAssets::draw_sprite_part_many(Canvas &canvas, int id, double frame, dou
                             draw_sprite_part(canvas, id, frame, left, top, width, height, x, y, 1, 1, color, alpha);
                             continue;
                         }
-                        const double dest_x = ((x + (ix - left) - view_x_) * view_sx_ + port_x_) * scale;
-                        const double dest_y = ((y + (iy - top) - view_y_) * view_sy_ + port_y_) * scale;
-                        const double min_dx = dest_w >= 0 ? dest_x : dest_x + dest_w;
-                        const double max_dx = dest_w >= 0 ? dest_x + dest_w : dest_x;
-                        const double min_dy = dest_h >= 0 ? dest_y : dest_y + dest_h;
-                        const double max_dy = dest_h >= 0 ? dest_y + dest_h : dest_y;
-                        if (max_dx <= 0.0 || min_dx >= canvas.width() || max_dy <= 0.0 || min_dy >= canvas.height())
+                        const auto xb = std::bit_cast<std::uint64_t>(x), yb = std::bit_cast<std::uint64_t>(y);
+                        if (memo_x.bits != xb) {
+                            const double dest_x = ((x + (ix - left) - view_x_) * view_sx_ + port_x_) * scale;
+                            const double min_dx = dest_w >= 0 ? dest_x : dest_x + dest_w;
+                            const double max_dx = dest_w >= 0 ? dest_x + dest_w : dest_x;
+                            memo_x = {xb, dest_x, max_dx <= 0.0 || min_dx >= canvas_w};
+                        }
+                        const AxisMemo *my = nullptr;
+                        for (const auto &m : memo_y)
+                            if (m.bits == yb) {
+                                my = &m;
+                                break;
+                            }
+                        if (!my) {
+                            const double dest_y = ((y + (iy - top) - view_y_) * view_sy_ + port_y_) * scale;
+                            const double min_dy = dest_h >= 0 ? dest_y : dest_y + dest_h;
+                            const double max_dy = dest_h >= 0 ? dest_y + dest_h : dest_y;
+                            auto &slot = memo_y[memo_y_next++ & 7];
+                            slot = {yb, dest_y, max_dy <= 0.0 || min_dy >= canvas_h};
+                            my = &slot;
+                        }
+                        if (memo_x.off || my->off)
                             continue;
-                        dest[2 * queued] = dest_x;
-                        dest[2 * queued + 1] = dest_y;
+                        dest[2 * queued] = memo_x.dest;
+                        dest[2 * queued + 1] = my->dest;
                         if (++queued == 32)
                             flush();
                     }

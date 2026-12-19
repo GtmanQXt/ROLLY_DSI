@@ -20967,11 +20967,15 @@ struct GameSession::Impl {
                     if (next_x != spatial_x_before || next_y != spatial_y_before)
                         update_spatial_instance(*i);
                     if (objects[static_cast<std::size_t>(i->object)].has_keyboard_events) {
-                        for (std::size_t base = 0; base < 256; base += 8) {
-                            // Skip eight idle keys at once; events can change held/pressed,
-                            // so each key is still read right before it is used.
-                            if (!(active_key_words >> (base / 8) & 1u))
-                                continue;
+                        for (unsigned word = 0; word < 32; ++word) {
+                            // Straight to the next word with an active key (the mask is read
+                            // again each time: an event can add keys). Events can change
+                            // held/pressed, so each key is still read right before it is used.
+                            const std::uint32_t rest = active_key_words >> word;
+                            if (rest == 0)
+                                break;
+                            word += static_cast<unsigned>(__builtin_ctz(rest));
+                            const std::size_t base = std::size_t{word} * 8;
                             // Word loads (the arrays are alignas(8)); memcpy here was a library
                             // call per word, 64 per keyboard object a frame.
                             using KeyWord = std::uint64_t __attribute__((may_alias, aligned(8)));
