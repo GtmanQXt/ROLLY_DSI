@@ -2363,7 +2363,79 @@ struct GameSession::Impl {
     std::vector<std::uint32_t> object_ancestry_stamps;
     std::uint32_t object_ancestry_generation = 0;
     bool object_instance_index_dirty = true;
-    std::unordered_map<std::uint64_t, std::vector<Instance *>> spatial_grid;
+    // The spatial grid's cells: open addressing on a power-of-two table, so finding a cell needs
+    // no division (the DSi's ARM9 has none: std::unordered_map's prime buckets cost tens of
+    // thousands of software divisions a frame in the rain rooms). Cells stay once made (empty
+    // when nothing is left in them) until clear(), which keeps the buckets' storage.
+    struct SpatialGrid {
+        static constexpr std::uint32_t kFree = 0xffffffffu;
+        std::vector<std::uint64_t> keys;
+        std::vector<std::uint32_t> slots; // index into buckets, kFree for an empty entry
+        std::vector<std::vector<Instance *>> buckets;
+        std::size_t used = 0;
+        static std::uint32_t hash(std::uint64_t key) noexcept {
+            const auto x = static_cast<std::uint32_t>(key >> 32), y = static_cast<std::uint32_t>(key);
+            std::uint32_t h = x * 0x9e3779b1u ^ (y * 0x85ebca77u + 0x27d4eb2fu);
+            return h ^ (h >> 15);
+        }
+        std::vector<Instance *> *find(std::uint64_t key) noexcept {
+            if (slots.empty())
+                return nullptr;
+            const std::size_t mask = slots.size() - 1;
+            for (std::size_t i = hash(key) & mask;; i = (i + 1) & mask) {
+                if (slots[i] == kFree)
+                    return nullptr;
+                if (keys[i] == key)
+                    return &buckets[slots[i]];
+            }
+        }
+        void place(std::uint64_t key, std::uint32_t slot) noexcept {
+            const std::size_t mask = slots.size() - 1;
+            std::size_t i = hash(key) & mask;
+            while (slots[i] != kFree)
+                i = (i + 1) & mask;
+            keys[i] = key;
+            slots[i] = slot;
+        }
+        std::vector<Instance *> &get(std::uint64_t key) {
+            if (auto *found = find(key))
+                return *found;
+            if ((used + 1) * 2 > slots.size()) {
+                const std::size_t capacity = std::max<std::size_t>(64, slots.size() * 2);
+                std::vector<std::uint64_t> old_keys(capacity);
+                std::vector<std::uint32_t> old_slots(capacity, kFree);
+                old_keys.swap(keys);
+                old_slots.swap(slots);
+                for (std::size_t i = 0; i < old_slots.size(); ++i)
+                    if (old_slots[i] != kFree)
+                        place(old_keys[i], old_slots[i]);
+            }
+            if (buckets.size() <= used)
+                buckets.emplace_back();
+            auto &bucket = buckets[used];
+            bucket.clear();
+            place(key, static_cast<std::uint32_t>(used));
+            ++used;
+            return bucket;
+        }
+        void clear() noexcept {
+            // Cells are never erased while the grid lives, so a grid kept across frames under
+            // moving bullets piles up cells: past a few thousand, hand the memory back (the DSi
+            // heap is small and running it dry evicts textures).
+            if (buckets.size() > 2048) {
+                std::vector<std::uint64_t>().swap(keys);
+                std::vector<std::uint32_t>().swap(slots);
+                std::vector<std::vector<Instance *>>().swap(buckets);
+                used = 0;
+                return;
+            }
+            for (std::size_t b = 0; b < used; ++b)
+                buckets[b].clear();
+            std::fill(slots.begin(), slots.end(), kFree);
+            used = 0;
+        }
+    };
+    SpatialGrid spatial_grid;
     std::vector<Instance *> spatial_large_instances, spatial_query_candidates;
     std::vector<std::size_t> tick_spatial_targets;
     // Few-targets collision pass: the instances some source object has a collision event with.
@@ -2726,6 +2798,7 @@ struct GameSession::Impl {
     int next_gif_id = 1;
     std::unordered_set<int> hidden_tile_layers;
     std::unordered_map<int, std::pair<double, double>> tile_layer_offsets;
+    std::uint32_t tile_offsets_serial = 0; // bumped on every change to tile_layer_offsets
     int next_layer_element_id = 1'000'000, next_dynamic_layer_id = 1'000'000;
     bool vertex_format_building = false, force_draw_depth = false;
     bool gpu_texture_repeat = false;
@@ -4679,10 +4752,10 @@ struct GameSession::Impl {
     }
     void remove_spatial_instance(Instance &instance) {
         for (const auto &membership : instance.spatial_cells) {
-            const auto found = spatial_grid.find(membership.cell);
-            if (found == spatial_grid.end())
+            auto *const found = spatial_grid.find(membership.cell);
+            if (!found)
                 continue;
-            auto &bucket = found->second;
+            auto &bucket = *found;
             std::size_t slot = membership.slot;
             if (slot >= bucket.size() || bucket[slot] != &instance) {
                 const auto entry = std::find(bucket.begin(), bucket.end(), &instance);
@@ -4701,8 +4774,6 @@ struct GameSession::Impl {
                     }
             }
             bucket.pop_back();
-            if (bucket.empty())
-                spatial_grid.erase(found);
         }
         instance.spatial_cells.clear();
         if (instance.spatial_large) {
@@ -4742,7 +4813,7 @@ struct GameSession::Impl {
             for (std::int64_t x = left; x <= right; ++x) {
                 const auto cell =
                     collision_cell_key(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y));
-                auto &bucket = spatial_grid[cell];
+                auto &bucket = spatial_grid.get(cell);
                 instance.spatial_cells.push_back({cell, bucket.size()});
                 bucket.push_back(&instance);
             }
@@ -4868,9 +4939,8 @@ struct GameSession::Impl {
                 for (std::int64_t x = left; x <= right; ++x) {
                     const auto key =
                         collision_cell_key(static_cast<std::int32_t>(x), static_cast<std::int32_t>(y));
-                    const auto found = spatial_grid.find(key);
-                    if (found != spatial_grid.end())
-                        for (auto *instance : found->second)
+                    if (const auto *found = spatial_grid.find(key))
+                        for (auto *instance : *found)
                             add_candidate(instance);
                 }
             return true;
@@ -4930,18 +5000,33 @@ struct GameSession::Impl {
         }
         const auto cell_x = [](std::uint64_t cell) { return static_cast<std::int32_t>(cell >> 32); };
         const auto cell_y = [](std::uint64_t cell) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(cell)); };
-        std::int64_t min_x = cell_x(entries[0].cell), max_x = min_x;
-        std::int64_t min_y = cell_y(entries[0].cell), max_y = min_y;
+        // Each axis is ranked as the packed value orders it (as unsigned): the cells at or past 0
+        // first, then the negative ones (bullets and steam just off the room's left or top edge
+        // used to send the whole sort to std::sort, 16 ms a frame in Hotland's steam rooms).
+        struct Axis {
+            std::int64_t pos_min = std::numeric_limits<std::int64_t>::max(), pos_max = -1;
+            std::int64_t neg_min = 0, neg_max = std::numeric_limits<std::int64_t>::min();
+            void add(std::int64_t v) {
+                if (v >= 0) {
+                    pos_min = std::min(pos_min, v);
+                    pos_max = std::max(pos_max, v);
+                } else {
+                    neg_min = std::min(neg_min, v);
+                    neg_max = std::max(neg_max, v);
+                }
+            }
+            std::int64_t pos_width() const { return pos_max < 0 ? 0 : pos_max - pos_min + 1; }
+            std::int64_t width() const {
+                return pos_width() + (neg_max == std::numeric_limits<std::int64_t>::min() ? 0 : neg_max - neg_min + 1);
+            }
+            std::int64_t rank(std::int64_t v) const { return v >= 0 ? v - pos_min : pos_width() + (v - neg_min); }
+        } axis_x, axis_y;
         for (const auto &entry : entries) {
-            const std::int64_t x = cell_x(entry.cell), y = cell_y(entry.cell);
-            min_x = std::min(min_x, x);
-            max_x = std::max(max_x, x);
-            min_y = std::min(min_y, y);
-            max_y = std::max(max_y, y);
+            axis_x.add(cell_x(entry.cell));
+            axis_y.add(cell_y(entry.cell));
         }
-        const std::int64_t width = max_x - min_x + 1, height = max_y - min_y + 1;
-        // Keys must sort like the packed (unsigned x, unsigned y) cell value.
-        if (min_x < 0 || min_y < 0 || width * height > 65536) {
+        const std::int64_t width = axis_x.width(), height = axis_y.width();
+        if (width > 65536 || height > 65536 || width * height > 65536) {
             comparison_sort();
             return;
         }
@@ -4951,8 +5036,8 @@ struct GameSession::Impl {
         keys_out.resize(count);
         collision_sort_scratch.resize(count);
         for (std::size_t i = 0; i < count; ++i)
-            keys[i] = static_cast<std::uint16_t>((cell_x(entries[i].cell) - min_x) * height +
-                                                 (cell_y(entries[i].cell) - min_y));
+            keys[i] = static_cast<std::uint16_t>(axis_x.rank(cell_x(entries[i].cell)) * height +
+                                                 axis_y.rank(cell_y(entries[i].cell)));
         const bool two_passes = width * height > 256;
         for (int shift = 0; shift <= (two_passes ? 8 : 0); shift += 8) {
             std::array<std::uint32_t, 257> offsets{};
@@ -5903,6 +5988,18 @@ struct GameSession::Impl {
         native_cfire_code = detect_native_script("gml_Object_obj_cfire_Step_0", 0xea7215c015887a7dULL, "cfire");
         native_butterfly_code =
             detect_native_script("gml_Object_obj_strangeman_butterfly_Step_0", 0x86bcfa73eafa5be6ULL, "butterfly");
+        native_waterfallw_code =
+            detect_native_script("gml_Object_obj_waterfall_waterfall_Draw_0", 0xcd6bbe9af7200a26ULL, "waterfallw");
+        native_brightwaterfall_code =
+            detect_native_script("gml_Object_obj_brightwaterfall_Draw_0", 0xc8963fa331540491ULL, "brightwaterfall");
+        native_glowparticle_code =
+            detect_native_script("gml_Object_obj_glowparticle_1_Step_0", 0x6a8468b88f35f9eaULL, "glowparticle");
+        native_bouncersteam_code =
+            detect_native_script("gml_Object_obj_bouncersteam_Step_0", 0xa1b47db59e758fddULL, "bouncersteam");
+        native_strandstep_code = detect_native_script("gml_Object_obj_spiderstrand_Step_2", 0xfb8f5ed17576b85bULL, "strandstep");
+        native_stranddraw_code = detect_native_script("gml_Object_obj_spiderstrand_Draw_0", 0x81e6f0c6f5e4cb2cULL, "stranddraw");
+        native_normaldrop_code = detect_native_script("gml_Object_obj_normaldrop_Step_0", 0x4428601d884d9046ULL, "normaldrop");
+        native_normalplink_code = detect_native_script("gml_Object_obj_normalplink_Step_0", 0x9c30f6b062280877ULL, "normalplink");
         native_divot_code = detect_native_script("gml_Object_obj_waterdivot_test_Step_0", 0xd89b226db43847e0ULL, "divot");
         native_depth_code = detect_native_script("gml_Script_scr_depth", 0xa1980fb30d5769ddULL, "depth");
         native_specialtile_code = !native_ossafe_fill_ok ? -1
@@ -6537,6 +6634,196 @@ struct GameSession::Impl {
                 native_geometry_write(*self);
             }
         }
+        return true;
+    }
+    // Waterfall's rain (obj_normaldrop), each step:
+    //   if (y > goal) event_user(1)
+    //   if (dont == 0) { if (x < view_xview[0] - 40) x += 361; if (x > view_xview[0] + 360) x -= 361 }
+    int native_normaldrop_code = -1, native_normalplink_code = -1;
+    [[gnu::noinline]] bool native_normaldrop_step(const InstancePtr &self) {
+        if (engine.contains("goal") || engine.contains("dont"))
+            return false;
+        const auto view = engine.find("view_xview[0]");
+        if (view == engine.end() || !native_plain(view->second))
+            return false;
+        auto &vars = self->vars;
+        const auto goal = vars.find("goal");
+        if (goal == vars.end() || !native_plain(goal->second) || vars.find("dont") == vars.end())
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        if (!native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+        if (native_compare(*cv.y, goal->second, 6)) {
+            const std::array<Value, 1> user{Value{std::int32_t{1}}};
+            call_with_target(native_event_user_target, "event_user", user, self, InstancePtr{});
+        }
+        const auto dont = vars.find("dont");
+        if (dont == vars.end() || !native_compare(dont->second, Value{std::int32_t{0}}, 3))
+            return true;
+        auto &x = *self->ensure_cached_vars().x;
+        const double left = value_number(view->second) - 40, right = value_number(view->second) + 360;
+        if (native_compare(x, Value{left}, 1)) {
+            native_add_int(x, 361);
+            native_geometry_write(*self);
+        }
+        if (native_compare(x, Value{right}, 6)) {
+            native_add_int(x, -361);
+            native_geometry_write(*self);
+        }
+        return true;
+    }
+    // Its splashes (obj_normalplink), each step: image_alpha -= 0.08; if (image_alpha < 0.09) instance_destroy()
+    [[gnu::noinline]] bool native_normalplink_step(const InstancePtr &self) {
+        if (engine.contains("image_alpha"))
+            return false;
+        const auto alpha = self->vars.find("image_alpha");
+        if (alpha == self->vars.end() || !native_plain(alpha->second))
+            return false;
+        alpha->second = value_number(alpha->second) - 0.08;
+        note_instance_geometry_write(&self->vars, "image_alpha");
+        if (native_compare(alpha->second, Value{0.09}, 1))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        return true;
+    }
+    // Waterfall's glowing specks (obj_glowparticle_1), each step:
+    //   if (ap == 0) image_alpha += 0.25; if (image_alpha > 0.6) ap = 1
+    //   direction += random(6) - 3; speed += random(0.04) - 0.02
+    //   image_alpha -= 0.01; if (image_alpha < 0.02) instance_destroy()
+    int native_glowparticle_code = -1;
+    [[gnu::noinline]] bool native_glowparticle_step(const InstancePtr &self) {
+        if (engine.contains("ap") || engine.contains("image_alpha") || engine.contains("direction") ||
+            engine.contains("speed"))
+            return false;
+        auto &vars = self->vars;
+        const auto ap = vars.find("ap");
+        auto &cv = self->ensure_cached_vars();
+        if (ap == vars.end() || !native_plain(ap->second) || !native_plain(*cv.image_alpha) ||
+            !native_plain(*cv.direction) || !native_plain(*cv.speed))
+            return false;
+        Value &alpha = *cv.image_alpha;
+        if (native_compare(ap->second, Value{std::int32_t{0}}, 3))
+            alpha = value_number(alpha) + 0.25;
+        if (native_compare(alpha, Value{0.6}, 6))
+            vars.at("ap") = std::int32_t{1};
+        const double turn = canonical_double(random) * 6.0 - 3;
+        *cv.direction = value_number(*cv.direction) + turn;
+        const double push = canonical_double(random) * 0.04 - 0.02;
+        *cv.speed = value_number(*cv.speed) + push;
+        const double rad = value_number(*cv.direction) * 3.141592653589793 / 180, speed = value_number(*cv.speed);
+        *cv.hspeed = speed * std::cos(rad);
+        *cv.vspeed = -speed * std::sin(rad);
+        alpha = value_number(alpha) - 0.01;
+        if (native_compare(alpha, Value{0.02}, 1))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        return true;
+    }
+    // Hotland's steam puffs (obj_bouncersteam), each step:
+    //   size += 0.08; image_xscale = size; image_yscale = size; image_alpha -= 0.07
+    //   if (image_alpha < 0.1) instance_destroy(); image_angle += 6
+    int native_bouncersteam_code = -1;
+    [[gnu::noinline]] bool native_bouncersteam_step(const InstancePtr &self) {
+        if (engine.contains("size") || engine.contains("image_alpha") || engine.contains("image_xscale") ||
+            engine.contains("image_yscale") || engine.contains("image_angle"))
+            return false;
+        auto &vars = self->vars;
+        const auto size = vars.find("size");
+        auto &cv = self->ensure_cached_vars();
+        if (size == vars.end() || !native_plain(size->second) || !native_plain(*cv.image_alpha) ||
+            !native_plain(*cv.image_angle))
+            return false;
+        size->second = value_number(size->second) + 0.08;
+        *cv.image_xscale = size->second;
+        note_instance_geometry_write(&vars, "image_xscale");
+        *cv.image_yscale = size->second;
+        note_instance_geometry_write(&vars, "image_yscale");
+        *cv.image_alpha = value_number(*cv.image_alpha) - 0.07;
+        if (native_compare(*cv.image_alpha, Value{0.1}, 1))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        native_add_int(*self->ensure_cached_vars().image_angle, 6);
+        note_instance_geometry_write(&vars, "image_angle");
+        return true;
+    }
+    // Muffet's webs (obj_spiderstrand), End Step:
+    //   myview = view_xview[0]; gg = room_width - view_wview[0]; if (myview < 0) myview = 0
+    //   if (view_xview[0] <= 0) x = xhome
+    //   if (view_xview[0] > 0) x = xhome + floor(view_xview[0] - view_xview[0] * scrollspeed)
+    //   if (view_xview[0] >= gg) x = xhome + floor(gg - gg * scrollspeed)
+    // and Draw:
+    //   draw_set_alpha(0.5); siner = x / 2; full = sin(siner / 4) * 127 + 127; ofull = cos(siner / 4) * 127 + 127
+    //   col1 = make_color_rgb(full, full, full); col2 = make_color_rgb(ofull, ofull, ofull)
+    //   draw_line_color(x + firstx, 0, x + secondx, 159, col1, col2); draw_set_alpha(1)
+    int native_strandstep_code = -1, native_stranddraw_code = -1;
+    CallTarget native_rgb_target{}, native_line_color_target{};
+    [[gnu::noinline]] bool native_spiderstrand_step(const InstancePtr &self) {
+        static constexpr std::string_view kNames[] = {"myview", "gg", "xhome", "scrollspeed", "x"};
+        for (const auto name : kNames)
+            if (engine.contains(name))
+                return false;
+        const auto view = engine.find("view_xview[0]"), wview = engine.find("view_wview[0]");
+        const auto width = engine.find("room_width");
+        if (view == engine.end() || wview == engine.end() || width == engine.end() || !native_plain(view->second) ||
+            !native_plain(wview->second) || !native_plain(width->second))
+            return false;
+        auto &vars = self->vars;
+        const auto xhome = vars.find("xhome"), scroll = vars.find("scrollspeed");
+        if (xhome == vars.end() || scroll == vars.end() || !native_plain(xhome->second) ||
+            !native_plain(scroll->second))
+            return false;
+        const Value view_x = view->second, home = xhome->second;
+        const double speed = value_number(scroll->second);
+        vars["myview"] = view_x;
+        const double gg = value_number(width->second) - value_number(wview->second);
+        vars["gg"] = gg;
+        if (native_compare(vars.at("myview"), Value{std::int32_t{0}}, 1))
+            vars.at("myview") = std::int32_t{0};
+        auto &cv = self->ensure_cached_vars();
+        if (native_compare(view_x, Value{std::int32_t{0}}, 2)) {
+            *cv.x = home;
+            native_geometry_write(*self);
+        }
+        if (native_compare(view_x, Value{std::int32_t{0}}, 6)) {
+            const double v = value_number(view_x);
+            *cv.x = value_number(home) + std::floor(v - v * speed);
+            native_geometry_write(*self);
+        }
+        if (native_compare(view_x, Value{gg}, 5)) {
+            *cv.x = value_number(home) + std::floor(gg - gg * speed);
+            native_geometry_write(*self);
+        }
+        return true;
+    }
+    [[gnu::noinline]] bool native_spiderstrand_draw(const InstancePtr &self) {
+        static constexpr std::string_view kNames[] = {"siner", "full", "ofull", "col1", "col2", "firstx", "secondx"};
+        for (const auto name : kNames)
+            if (engine.contains(name))
+                return false;
+        auto &vars = self->vars;
+        const auto first = vars.find("firstx"), second = vars.find("secondx");
+        auto &cv = self->ensure_cached_vars();
+        if (first == vars.end() || second == vars.end() || !native_plain(first->second) ||
+            !native_plain(second->second) || !native_plain(*cv.x))
+            return false;
+        const double first_x = value_number(first->second), second_x = value_number(second->second);
+        const std::array<Value, 1> half{Value{0.5}};
+        call_with_target(native_alpha_target, "draw_set_alpha", half, self, InstancePtr{});
+        const double x = value_number(*cv.x);
+        const double siner = x / 2.0;
+        vars["siner"] = siner;
+        const double full = std::sin(siner / 4.0) * 127 + 127;
+        vars["full"] = full;
+        const double ofull = std::cos(siner / 4.0) * 127 + 127;
+        vars["ofull"] = ofull;
+        const std::array<Value, 3> a{Value{full}, Value{full}, Value{full}};
+        Value col1 = call_with_target(native_rgb_target, "make_color_rgb", a, self, InstancePtr{});
+        vars["col1"] = col1;
+        const std::array<Value, 3> b{Value{ofull}, Value{ofull}, Value{ofull}};
+        Value col2 = call_with_target(native_rgb_target, "make_color_rgb", b, self, InstancePtr{});
+        vars["col2"] = col2;
+        const std::array<Value, 6> line{Value{x + first_x}, Value{std::int32_t{0}}, Value{x + second_x},
+                                        Value{std::int32_t{159}}, col1, col2};
+        call_with_target(native_line_color_target, "draw_line_color", line, self, InstancePtr{});
+        const std::array<Value, 1> opaque{Value{std::int32_t{1}}};
+        call_with_target(native_alpha_target, "draw_set_alpha", opaque, self, InstancePtr{});
         return true;
     }
     // The reaper bird's butterflies (obj_strangeman_butterfly), each step:
@@ -7686,6 +7973,10 @@ struct GameSession::Impl {
             return native_lavawaver_draw(self);
         if (code == native_conveyor_code)
             return native_conveyor_draw(self);
+        if (code == native_waterfallw_code)
+            return native_waterfall_tiles_draw(self, {1034, 1033, 1032, 1035, 1030, 1029, 1026, 1031, 1030, 1028, 1027});
+        if (code == native_brightwaterfall_code)
+            return native_waterfall_tiles_draw(self, {1034, 1038, 1036, 1037, 1041, 1039, 1044, 1040, 1041, 1043, 1042});
         if (code == native_bottomedge_code)
             return native_bottomedge_draw(self);
         if (code == native_rededge_code)
@@ -7712,6 +8003,18 @@ struct GameSession::Impl {
             return native_xoxo_step(self);
         if (code == native_divot_code)
             return native_divot_step(self);
+        if (code == native_normaldrop_code)
+            return native_normaldrop_step(self);
+        if (code == native_bouncersteam_code)
+            return native_bouncersteam_step(self);
+        if (code == native_strandstep_code)
+            return native_spiderstrand_step(self);
+        if (code == native_stranddraw_code)
+            return native_spiderstrand_draw(self);
+        if (code == native_glowparticle_code)
+            return native_glowparticle_step(self);
+        if (code == native_normalplink_code)
+            return native_normalplink_step(self);
         if (code == native_specialtile_code)
             return native_specialtile_draw(self);
         if (code == native_angle_copy_code)
@@ -7725,6 +8028,108 @@ struct GameSession::Impl {
         if (code == native_ratingsmaster_code)
             return native_ratingsmaster_draw(self, other);
         return false;
+    }
+    // Waterfall's falling water (obj_waterfall_waterfall, obj_brightwaterfall), each Draw; f = siner / 5:
+    //   siner += 1; if (image_xscale == 1) draw_sprite(s0, f, x, y)
+    //   if (image_xscale > 1) { draw_sprite(s1, f, x, y)
+    //     for (i = 1; i < image_xscale + 1; i++) if (i < image_xscale) draw_sprite(s2, f, x + i * 20, y)
+    //       else { draw_sprite(s3, f, x + i * 20 - 20, y); break } }
+    //   if (image_yscale > 1 && image_xscale == 1) for (i = 1; i <= image_yscale; i++) draw_sprite(s4, f, x, y + i * 20)
+    //   if (image_yscale > 1 && image_xscale > 1) for (j = 1; j <= image_yscale; j++) {
+    //     if (j < image_yscale) draw_sprite(s5, f, x, y + j * 20)
+    //     if (j == image_yscale) draw_sprite(s6, f, x, y + j * 20 - 20)
+    //     for (i = 1; i <= image_xscale; i++) {
+    //       if (j < image_yscale) { if (i == image_xscale) draw_sprite(s7, f, x + i * 20 - 20, y + j * 20)
+    //                               else draw_sprite(s8, f, x + i * 20, y + j * 20) }
+    //       if (j == image_yscale) { if (i == image_xscale) draw_sprite(s9, f, x + i * 20 - 20, y + j * 20 - 20)
+    //                                else draw_sprite(s10, f, x + i * 20, y + j * 20 - 20) } } }
+    // (the bytecode drew a dock's waterfall in about 38 ms a frame on the DSi)
+    int native_waterfallw_code = -1, native_brightwaterfall_code = -1;
+    [[gnu::noinline]] bool native_waterfall_tiles_draw(const InstancePtr &self, const std::array<int, 11> &sp) {
+        if (engine.contains("siner") || engine.contains("i") || engine.contains("j"))
+            return false;
+        auto &vars = self->vars;
+        const auto siner = vars.find("siner");
+        const auto xs_it = vars.find("image_xscale"), ys_it = vars.find("image_yscale");
+        const auto x_it = vars.find("x"), y_it = vars.find("y"), index_it = vars.find("image_index");
+        if (siner == vars.end() || xs_it == vars.end() || ys_it == vars.end() || x_it == vars.end() ||
+            y_it == vars.end() || index_it == vars.end() || !native_plain(siner->second) ||
+            !native_plain(xs_it->second) || !native_plain(ys_it->second) || !native_plain(x_it->second) ||
+            !native_plain(y_it->second) || !native_plain(index_it->second))
+            return false;
+        const Value xs = xs_it->second, ys = ys_it->second;
+        const double xsn = value_number(xs), ysn = value_number(ys);
+        // Loop counts are bounded by the scales: anything huge or odd runs the bytecode.
+        if (!std::isfinite(xsn) || !std::isfinite(ysn) || xsn > 4096 || ysn > 4096)
+            return false;
+        native_add_int(siner->second, 1);
+        const double frame_arg = value_number(siner->second) / 5.0;
+        const double frame = frame_arg < 0 ? value_number(index_it->second) : frame_arg;
+        const double x = value_number(x_it->second), y = value_number(y_it->second);
+        Canvas &target = builtin_prologue();
+        const auto draw = [&](int sprite, double xx, double yy) {
+            assets.draw_sprite(target, sprite, frame, xx, yy, 1, 1, 0, 0xffffff, draw_alpha);
+        };
+        const auto is = [&](std::int32_t v, const Value &right, std::uint8_t kind) {
+            return native_compare(Value{v}, right, kind);
+        };
+        const Value one{std::int32_t{1}};
+        std::optional<std::int32_t> last_i, last_j;
+        if (native_compare(xs, one, 3))
+            draw(sp[0], x, y);
+        if (native_compare(xs, one, 6)) {
+            draw(sp[1], x, y);
+            const Value limit{xsn + 1};
+            std::int32_t i = 1;
+            for (; is(i, limit, 1); ++i) {
+                if (is(i, xs, 1)) {
+                    draw(sp[2], x + i * 20.0, y);
+                } else {
+                    draw(sp[3], x + i * 20.0 - 20, y);
+                    break;
+                }
+            }
+            last_i = i;
+        }
+        if (native_compare(ys, one, 6) && native_compare(xs, one, 3)) {
+            std::int32_t i = 1;
+            for (; is(i, ys, 2); ++i)
+                draw(sp[4], x, y + i * 20.0);
+            last_i = i;
+        }
+        if (native_compare(ys, one, 6) && native_compare(xs, one, 6)) {
+            std::int32_t j = 1;
+            for (; is(j, ys, 2); ++j) {
+                const bool before_last = is(j, ys, 1), last_row = is(j, ys, 3);
+                if (before_last)
+                    draw(sp[5], x, y + j * 20.0);
+                if (last_row)
+                    draw(sp[6], x, y + j * 20.0 - 20);
+                std::int32_t i = 1;
+                for (; is(i, xs, 2); ++i) {
+                    const bool last_column = is(i, xs, 3);
+                    if (before_last) {
+                        if (last_column)
+                            draw(sp[7], x + i * 20.0 - 20, y + j * 20.0);
+                        else
+                            draw(sp[8], x + i * 20.0, y + j * 20.0);
+                    }
+                    if (last_row) {
+                        if (last_column)
+                            draw(sp[9], x + i * 20.0 - 20, y + j * 20.0 - 20);
+                        else
+                            draw(sp[10], x + i * 20.0, y + j * 20.0 - 20);
+                    }
+                }
+                last_i = i;
+            }
+            last_j = j;
+        }
+        if (last_i)
+            vars["i"] = *last_i;
+        if (last_j)
+            vars["j"] = *last_j;
+        return true;
     }
     // for (i = 0; i < image_yscale; i++) for (j = 0; j < image_xscale; j++)
     //     draw_sprite_ext(sprite_index, image_index, x + j * 20, y + i * 20, 1, 1, 0, c_white, image_alpha)
@@ -10904,8 +11309,12 @@ struct GameSession::Impl {
                InstancePtr self,
                InstancePtr other,
                StructPtr struct_self = {}) {
+        // tile_layer_shift/hide/show leave the tiles as they are (the offsets and hidden layers are
+        // applied when drawing): Waterfall's docks shift a layer every frame, which rebuilt the
+        // tile runs each time (about 20 ms a frame on the DSi).
         if (!name.empty() && (name[0] == 't' || name[0] == 'l') &&
-            (name.starts_with("tile") || name.starts_with("layer")))
+            (name.starts_with("tile") || name.starts_with("layer")) && name != "tile_layer_shift" &&
+            name != "tile_layer_hide" && name != "tile_layer_show")
             ++tiles_generation;
         const int hinted_builtin_group = std::exchange(pending_builtin_group, -1);
         if (hinted_builtin_group < 0)
@@ -11464,7 +11873,8 @@ struct GameSession::Impl {
             auto *layer = find_tilemap_layer(static_cast<int>(n(0)));
             if (!layer || layer->tile_width <= 0 || layer->tile_height <= 0)
                 return std::int32_t{0};
-            auto &offset = tile_layer_offsets[layer->id];
+            ++tile_offsets_serial;
+                auto &offset = tile_layer_offsets[layer->id];
             const double map_x = layer->x - layer->origin_x + offset.first;
             const double map_y = layer->y - layer->origin_y + offset.second;
             const bool x_axis = name == "tilemap_get_cell_x_at_pixel";
@@ -15199,7 +15609,7 @@ struct GameSession::Impl {
                 for (std::size_t i = 0; i < current.layers.size(); ++i)
                     current.layer_indices.try_emplace(current.layers[i].id, i);
                 hidden_tile_layers.erase(layer_id);
-                tile_layer_offsets.erase(layer_id);
+                { tile_layer_offsets.erase(layer_id); ++tile_offsets_serial; }
                 return std::monostate{};
             }
             jump_21: // gen-jump
@@ -15329,6 +15739,7 @@ struct GameSession::Impl {
                 auto *layer = find_tilemap_layer(static_cast<int>(n(0)));
                 if (!layer)
                     return false;
+                ++tile_offsets_serial;
                 auto &offset = tile_layer_offsets[layer->id];
                 const double map_x = layer->x - layer->origin_x + offset.first;
                 const double map_y = layer->y - layer->origin_y + offset.second;
@@ -15454,6 +15865,7 @@ struct GameSession::Impl {
                                    name == "tilemap_get_at_pixel"
                                ? Value{std::int32_t{-1}}
                                : Value{0.0};
+                ++tile_offsets_serial;
                 auto &offset = tile_layer_offsets[layer->id];
                 const double map_x = layer->x - layer->origin_x + offset.first;
                 const double map_y = layer->y - layer->origin_y + offset.second;
@@ -18810,6 +19222,7 @@ struct GameSession::Impl {
             jump_30: // gen-jump
             if (name == "tile_layer_shift") {
                 const int id = static_cast<int>(n(0));
+                ++tile_offsets_serial;
                 auto &offset = tile_layer_offsets[id];
                 offset.first += n(1);
                 offset.second += n(2);
@@ -20430,16 +20843,43 @@ struct GameSession::Impl {
                     }
                 }
             };
+            // The tile_layer_shift offset of the tile's layer (tiles come in runs of one layer).
+            int offset_layer = std::numeric_limits<int>::min();
+            std::uint32_t offset_serial = tile_offsets_serial;
+            double offset_x = 0, offset_y = 0;
+            const auto tile_offset = [&](const Tile &t) {
+                const int layer_id = t.layer_id < 0 ? t.id : t.layer_id;
+                if (layer_id != offset_layer || offset_serial != tile_offsets_serial) {
+                    offset_layer = layer_id;
+                    offset_serial = tile_offsets_serial;
+                    const auto found = tile_layer_offsets.find(layer_id);
+                    offset_x = found == tile_layer_offsets.end() ? 0 : found->second.first;
+                    offset_y = found == tile_layer_offsets.end() ? 0 : found->second.second;
+                }
+            };
             const auto tile_offscreen = [&](const Tile &t) {
-                if (t.sprite_tile || (t.transform & (1U << 30)) || !room.layer_indices.empty() ||
-                    !tile_layer_offsets.empty())
+                if (t.sprite_tile || (t.transform & (1U << 30)) || !room.layer_indices.empty())
                     return false;
                 ensure_tile_cull();
                 if (!tile_cull.usable)
                     return false;
+                double ox = 0, oy = 0;
+                if (!tile_layer_offsets.empty()) {
+                    tile_offset(t);
+                    ox = offset_x;
+                    oy = offset_y;
+                    if (!std::isfinite(ox) || !std::isfinite(oy))
+                        return false;
+                }
+                const auto outside = [&] {
+                    if (ox == 0 && oy == 0)
+                        return t.cull_x1 <= tile_cull.x0 || t.cull_x0 >= tile_cull.x1 || t.cull_y1 <= tile_cull.y0 ||
+                               t.cull_y0 >= tile_cull.y1;
+                    return t.cull_x1 + ox <= tile_cull.x0 || t.cull_x0 + ox >= tile_cull.x1 ||
+                           t.cull_y1 + oy <= tile_cull.y0 || t.cull_y0 + oy >= tile_cull.y1;
+                };
                 if (t.cull_ready && t.cull_generation == tiles_generation)
-                    return t.cull_x1 <= tile_cull.x0 || t.cull_x0 >= tile_cull.x1 || t.cull_y1 <= tile_cull.y0 ||
-                           t.cull_y0 >= tile_cull.y1;
+                    return outside();
                 t.cull_generation = tiles_generation;
                 const auto xb = std::bit_cast<std::uint64_t>(t.x), yb = std::bit_cast<std::uint64_t>(t.y),
                            sxb = std::bit_cast<std::uint64_t>(t.sx), syb = std::bit_cast<std::uint64_t>(t.sy);
@@ -20471,8 +20911,7 @@ struct GameSession::Impl {
                         t.cull_x1 = t.cull_y1 = std::numeric_limits<int>::max();
                     }
                 }
-                return t.cull_x1 <= tile_cull.x0 || t.cull_x0 >= tile_cull.x1 || t.cull_y1 <= tile_cull.y0 ||
-                       t.cull_y0 >= tile_cull.y1;
+                return outside();
             };
             auto draw_tile = [&](const Tile &t) {
                 if (!t.visible)
@@ -20486,11 +20925,23 @@ struct GameSession::Impl {
                 // tile_offscreen has just checked the bounds, so cull_plain is current when it
                 // could cull (no layers or layer offsets, no rotation, not a sprite tile).
                 if (tile_cull.usable && t.cull_ready && t.cull_plain && !t.modern_tileset && !t.sprite_tile &&
-                    t.color == 0xffffffffU && room.layer_indices.empty() && tile_layer_offsets.empty() &&
-                    !(t.transform & (1U << 30)) &&
-                    assets.draw_tile_dsi_fast(bg_canvas, t.dsi_fast, t.id, t.source_x, t.source_y, t.width,
-                                              t.height, t.cull_x0, t.cull_y0, t.transform))
-                    return;
+                    t.color == 0xffffffffU && room.layer_indices.empty() && !(t.transform & (1U << 30))) {
+                    int shift_x = 0, shift_y = 0;
+                    bool whole = true;
+                    if (!tile_layer_offsets.empty()) {
+                        tile_offset(t);
+                        whole = offset_x == std::floor(offset_x) && offset_y == std::floor(offset_y) &&
+                                std::fabs(offset_x) < 1e6 && std::fabs(offset_y) < 1e6;
+                        if (whole) {
+                            shift_x = static_cast<int>(offset_x);
+                            shift_y = static_cast<int>(offset_y);
+                        }
+                    }
+                    if (whole && assets.draw_tile_dsi_fast(bg_canvas, t.dsi_fast, t.id, t.source_x, t.source_y,
+                                                           t.width, t.height, t.cull_x0 + shift_x,
+                                                           t.cull_y0 + shift_y, t.transform))
+                        return;
+                }
 #endif
                 double layer_x = 0, layer_y = 0;
                 if (const auto found = room.layer_indices.find(t.layer_id);
@@ -21084,6 +21535,12 @@ struct GameSession::Impl {
             // was a few milliseconds a frame in rooms that make and destroy instances all the time.
             // Only while it pays: battles move hundreds of bullets a frame (each move redoes its
             // cells) and ask once or twice, and there building it again when asked is cheaper.
+            if (spatial_grid_built && spatial_grid.used > 4 * instances.size() + 512) {
+                // Too many stale cells: build it again (smaller) when next asked.
+                spatial_grid_built = false;
+                spatial_grid.clear();
+                spatial_grid_dropped_frame = frame + 1;
+            }
             const bool keep_spatial_grid =
                 spatial_grid_built && spatial_frame_updates <= 32 + 16 * spatial_frame_queries;
             spatial_frame_updates = spatial_frame_queries = 0;

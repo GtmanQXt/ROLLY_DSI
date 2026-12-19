@@ -414,6 +414,9 @@ class GameAssets {
                                           int rw,
                                           int rh,
                                           std::vector<std::uint16_t> &out);
+    // The region's RGB5A1 texels for a GPU texture; one too big to read in one piece keeps every
+    // step-th texel of every step-th row (w and h say what was read).
+    bool read_dsi_gpu_region(const Region &r, std::vector<std::uint16_t> &out, int &w, int &h);
     bool read_dsi_texpack_region(int page_id,
                                  int rx,
                                  int ry,

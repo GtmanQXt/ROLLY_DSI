@@ -1571,6 +1571,41 @@ bool GameAssets::ensure_dsi_gpu_page(int page_id, std::uint64_t page_key, int &p
     }
     return false;
 }
+// A texture never needs more texels than this: the GPU keeps at most about 512 by 256 of one
+// region, and reading Asriel's 1280 by 480 background whole wanted 1.2 MB in one piece, which a
+// fragmented heap often lacks. Then the read failed every frame, and the picture was decoded
+// from the PNG instead, a second per frame.
+constexpr std::size_t kDsiGpuReadLarge = 320U * 1024U;
+bool GameAssets::read_dsi_gpu_region(const Region &r, std::vector<std::uint16_t> &out, int &w, int &h) {
+    w = r.w;
+    h = r.h;
+    if (r.w <= 0 || r.h <= 0)
+        return false;
+    int step = 1;
+    while (static_cast<std::size_t>((r.w + step - 1) / step) * ((r.h + step - 1) / step) * sizeof(std::uint16_t) >
+           kDsiGpuReadLarge)
+        ++step;
+    if (step == 1)
+        return read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, out);
+    const int kw = (r.w + step - 1) / step, kh = (r.h + step - 1) / step;
+    try {
+        out.resize(static_cast<std::size_t>(kw) * kh);
+        std::vector<std::uint16_t> row;
+        for (int y = 0; y < kh; ++y) {
+            if (!read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y + y * step, r.w, 1, row) ||
+                row.size() < static_cast<std::size_t>(r.w))
+                return false;
+            auto *dst = out.data() + static_cast<std::size_t>(y) * kw;
+            for (int x = 0; x < kw; ++x)
+                dst[x] = row[static_cast<std::size_t>(x * step)];
+        }
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
+    w = kw;
+    h = kh;
+    return true;
+}
 bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
                                                   int rx,
                                                   int ry,
@@ -3105,8 +3140,9 @@ void GameAssets::blit(Canvas &canvas,
         if (dsi_gpu_cached_image(r.w, r.h, x, y, w, h, angle, tint, alpha, key))
             return;
         {
-            if (read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, dsi_sub_pixels_u16_)) {
-                dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, r.w, r.h, key);
+            int read_w = 0, read_h = 0;
+            if (read_dsi_gpu_region(r, dsi_sub_pixels_u16_, read_w, read_h)) {
+                dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, read_w, read_h, key);
                 trim_dsi_staging(dsi_sub_pixels_u16_);
                 (void)dsi_gpu_cached_image(r.w, r.h, x, y, w, h, angle, tint, alpha, key);
                 return;
@@ -3877,8 +3913,9 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
             return;
 #elif REGML_DSI
         if (!dsi_gpu_has_cached_image(base_key)) {
-            if (read_dsi_texpack_region_rgb5a1(r.page, r.x, r.y, r.w, r.h, dsi_sub_pixels_u16_)) {
-                dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, r.w, r.h, base_key);
+            int read_w = 0, read_h = 0;
+            if (read_dsi_gpu_region(r, dsi_sub_pixels_u16_, read_w, read_h)) {
+                dsi_gpu_preload_rgb5a1(dsi_sub_pixels_u16_, read_w, read_h, base_key);
                 trim_dsi_staging(dsi_sub_pixels_u16_);
             } else {
                 bool used_page = false;

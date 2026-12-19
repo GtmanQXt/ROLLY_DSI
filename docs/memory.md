@@ -350,3 +350,33 @@ frames de más de 28 ms 18 → 13. Ningún crash en 16 combates de 2500 frames.
   171 → 16 frames de más de 28 ms. Combates sin cambios.
 - Comprobado: capturas iguales al binario anterior en salas de Snowdin,
   Waterfall, Hotland y Ruinas, y en 18 grupos de combate; hostcheck 8/8.
+
+## v59: optimización general (Waterfall y Hotland)
+
+- Rejilla espacial: tabla propia con direccionamiento abierto (sin
+  unordered_map ni un nodo por celda). Si se acumulan celdas viejas (más de
+  4 × instancias + 512) se tira y se rehace; por encima de 2048 celdas
+  devuelve la memoria al limpiarse.
+- Orden de la rejilla de colisiones: las celdas negativas (vapor y balas
+  justo fuera del borde izquierdo o superior) ya no mandan todo a std::sort;
+  cada eje se ordena con las celdas >= 0 primero y las negativas después.
+- Tiles: tile_layer_shift/hide/show ya no invalidan las cachés de tiles; el
+  recorte fuera de pantalla y el camino rápido DSi funcionan con capas
+  desplazadas (desplazamiento memorizado por capa, tile_offsets_serial).
+- Imágenes enormes (el fondo de Asriel, 1280 × 480): para la GPU se leen
+  saltando filas y columnas (como mucho 320 KB) en vez de pedir 1,2 MB de
+  una vez. Con el montón fragmentado esa lectura fallaba en cada frame y se
+  decodificaba el PNG: Asriel subía a 1,5 s por frame.
+- Nativos nuevos: obj_normaldrop Step, obj_normalplink Step, Draw de
+  obj_waterfall_waterfall y obj_brightwaterfall, obj_glowparticle_1 Step,
+  obj_bouncersteam Step, obj_spiderstrand Step_2 y Draw.
+- Simulador (andando, ms de media): preundyne 122 → 36,5; nicecream
+  111 → 65; walkandbranch2 106 → 85; spidershop 105 → 84; fire_savepoint2
+  78 → 41; water_dock 63 → 33; undynebridgeend 59 → 31; water_shoe 54 → 37;
+  water12 50 → 32; water2 46 → 31; waterfall4 41 → 22; trashzone1 41 → 24.
+  Combates: Mettaton EX 43,6; Asgore 75,9; Asriel 76,3 (iguales a v58).
+- Comprobado: capturas iguales con y sin nativos y frente a v58 en las salas
+  de Waterfall y Hotland probadas, 17 grupos de combate iguales, hostcheck
+  8/8, Loox 17,3 ms sin cuelgues.
+- Pendiente: castle_prebarrier (scr_colorcycle), lluvia de Waterfall,
+  fire_lasers1, water_redacted.
