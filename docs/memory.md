@@ -553,3 +553,8 @@ Results:
 - DSi sim, Spanish, same run: avg 19.1 ms, 65 frames over 28 ms. The remaining
   ones are room loads and the battle.
 - English: no change (bgcmp 336 rooms SAME, hostcheck hashes the same).
+
+## v68
+
+- Texturas con paleta (4/8 bpp) en gpu.cpp: en el pueblo de Snowdin la VRAM se llenaba y las casas/arboles se reducian (pixelados) y quedaban huecos con el color de fondo amarillo de la sala. Ahora caben todas (cielo 512x256, 0 reducciones en el sim).
+- Bancos E/F/G como VRAM de paletas. Reintento de texturas reducidas tras 8 frames (max 3).

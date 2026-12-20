@@ -2,6 +2,7 @@
 
 #if REGML_DSI
 #include "lookup.hpp"
+#include <cstdio>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -49,6 +50,11 @@ struct CachedTexture {
     // The frame its draw size was last measured in. Not last_used_frame: a texture uploaded this
     // frame counts as used, and one evicted before the frame ends would never learn its size.
     std::size_t measured_frame = 0;
+    // The frame it was uploaded in: a vram_limited texture is tried again at full size a few
+    // frames later (see note_draw_size).
+    std::size_t uploaded_frame = 0;
+    // The bits a texel its size was chosen for (see texel_bits).
+    int bits = 16;
 };
 
 struct Color4 {
@@ -90,6 +96,12 @@ std::vector<int> s_prev_delete_textures;
 // Screen sizes of images whose texture was dropped, so the next upload of the same image uses
 // only as many texels as it shows (key -> need_w << 16 | need_h).
 std::unordered_map<std::uint64_t, std::uint32_t> s_size_hints;
+// How many times a texture uploaded smaller for lack of VRAM was tried again at full size.
+std::unordered_map<std::uint64_t, std::uint8_t> s_vram_retries;
+// A texture loaded on a room change shares VRAM with the last room's, which the 3D engine may
+// still be drawing: it is tried again this many frames later, up to kVramRetries times.
+constexpr std::size_t kVramRetryFrames = 8;
+constexpr std::uint8_t kVramRetries = 3;
 std::vector<std::uint64_t> s_resize_keys;
 constexpr std::size_t kMaxSizeHints = 1024;
 
@@ -163,12 +175,13 @@ constexpr std::size_t kMaxSizeHints = 1024;
 // Texture size for an image of width x height that shows at most cap_w x cap_h pixels on screen
 // (0 = unknown). The DS samples without filtering, so texels beyond the screen size only cost
 // VRAM: a 640x480 battle shows at 40%, and its full-size textures do not all fit.
-void choose_tex_size(int width, int height, int cap_w, int cap_h, int &tex_w, int &tex_h) noexcept {
+void choose_tex_size(int width, int height, int cap_w, int cap_h, int &tex_w, int &tex_h, int bits = 16) noexcept {
     const int want_w = cap_w > 0 ? std::min(width, std::max(cap_w, 8)) : width;
     const int want_h = cap_h > 0 ? std::min(height, std::max(cap_h, 8)) : height;
     tex_w = next_pow2_clamped(want_w, 8, 512);
     tex_h = next_pow2_clamped(want_h, 8, 512);
-    while (static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * sizeof(std::uint16_t) > kMaxSingleTexBytes &&
+    while (static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h) * static_cast<std::size_t>(bits) / 8u >
+               kMaxSingleTexBytes &&
            (tex_w > 8 || tex_h > 8)) {
         if (tex_w >= tex_h && tex_w > 8) {
             tex_w >>= 1;
@@ -453,6 +466,10 @@ void ensure_hw_initialized() noexcept {
     vramSetBankA(VRAM_A_TEXTURE);
     vramSetBankB(VRAM_B_TEXTURE);
     vramSetBankD(VRAM_D_TEXTURE);
+    // Palettes of the 16 and 256 colour textures (see prepare_texels).
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    vramSetBankF(VRAM_F_TEX_PALETTE_SLOT4);
+    vramSetBankG(VRAM_G_TEX_PALETTE_SLOT5);
 
     glInit();
     glLockVRAMBank(VRAM_C);
@@ -472,6 +489,130 @@ void ensure_hw_initialized() noexcept {
 // Upload staging buffers stay small between uploads: a big one is freed right after use, so a
 // single large texture does not keep hundreds of KB of the heap for the rest of the game.
 constexpr std::size_t kKeepStagingElems = 16 * 1024;
+// A texture's texels as the DS keeps them in VRAM: with at most 15 opaque colours, 4 bits a
+// texel; with at most 255, 8 bits; else RGB5A1. Index 0 is transparent. Snowdin's buildings and
+// most sprites have few colours: a quarter or half of the VRAM lets them stay at full size
+// where 16-bit texels did not fit (a house drawn from a 64x64 texture).
+bool evict_one_stale_lru() noexcept;
+
+// Bits a texel the image will need in VRAM: 4 with at most 15 opaque colours, 8 with at most
+// 255, else 16 (as prepare_texels decides; a shrunk texture can have more colours, which only
+// costs VRAM).
+int texel_bits(const std::uint16_t *pixels, std::size_t n) noexcept {
+    std::array<std::uint16_t, 512> keys{};
+    int count = 1;
+    std::uint16_t last = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint16_t c = pixels[i];
+        if (!(c & 0x8000u) || c == last)
+            continue;
+        last = c;
+        unsigned h = (static_cast<unsigned>(c) * 40503u >> 7) & 511u;
+        while (keys[h] != 0 && keys[h] != c)
+            h = (h + 1) & 511u;
+        if (keys[h] == 0) {
+            if (count == 256)
+                return 16;
+            keys[h] = c;
+            ++count;
+        }
+    }
+    return count <= 16 ? 4 : 8;
+}
+
+struct PreparedTexels {
+    const void *data = nullptr;
+    GL_TEXTURE_TYPE_ENUM type = GL_RGBA;
+    int colors = 0; // palette entries; 0 for RGB5A1
+    std::size_t bytes = 0;
+};
+std::vector<std::uint8_t> s_index_buf;
+std::array<std::uint16_t, 256> s_palette{};
+
+PreparedTexels prepare_texels(const std::uint16_t *texels, int tex_w, int tex_h) noexcept {
+    const std::size_t n = static_cast<std::size_t>(tex_w) * static_cast<std::size_t>(tex_h);
+    const PreparedTexels direct{texels, GL_RGBA, 0, n * sizeof(std::uint16_t)};
+    if (n < 64 || (n & 1u))
+        return direct;
+    try {
+        s_index_buf.resize(n);
+    } catch (const std::bad_alloc &) {
+        return direct;
+    }
+    std::uint8_t *index = s_index_buf.data();
+    // Open addressing on the colour (opaque ones have bit 15 set, so 0 means empty).
+    std::array<std::uint16_t, 512> keys{};
+    std::array<std::uint8_t, 512> values{};
+    int count = 1;
+    s_palette[0] = 0;
+    std::uint16_t last = 0;
+    std::uint8_t last_index = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint16_t c = texels[i];
+        if (!(c & 0x8000u)) {
+            index[i] = 0;
+            continue;
+        }
+        if (c == last) {
+            index[i] = last_index;
+            continue;
+        }
+        unsigned h = (static_cast<unsigned>(c) * 40503u >> 7) & 511u;
+        while (keys[h] != 0 && keys[h] != c)
+            h = (h + 1) & 511u;
+        if (keys[h] == 0) {
+            if (count == 256)
+                return direct;
+            keys[h] = c;
+            values[h] = static_cast<std::uint8_t>(count);
+            s_palette[static_cast<std::size_t>(count)] = c & 0x7FFFu;
+            ++count;
+        }
+        last = c;
+        last_index = values[h];
+        index[i] = last_index;
+    }
+    if (count <= 16) {
+        // Two texels a byte, the first in the low nibble; in place, as byte i reads 2i and 2i+1.
+        for (std::size_t i = 0; i < n / 2; ++i)
+            index[i] = static_cast<std::uint8_t>(index[2 * i] | (index[2 * i + 1] << 4));
+        for (int k = count; k < 16; ++k)
+            s_palette[static_cast<std::size_t>(k)] = 0;
+        return {index, GL_RGB16, 16, n / 2};
+    }
+    const int colors = (count + 7) & ~7;
+    for (int k = count; k < colors; ++k)
+        s_palette[static_cast<std::size_t>(k)] = 0;
+    return {index, GL_RGB256, colors, n};
+}
+
+// Uploads prepared texels into the bound texture; RGB5A1 again when its palette finds no room.
+// Out of VRAM, only textures unused for two frames may go (see upload_rgb5a1_texture).
+int upload_prepared(const PreparedTexels &prep, const std::uint16_t *direct, int size_x, int size_y,
+                    std::size_t &bytes) noexcept {
+    const int param = TEXGEN_OFF | (prep.colors ? GL_TEXTURE_COLOR0_TRANSPARENT : 0);
+    DC_FlushRange(const_cast<void *>(prep.data), prep.bytes);
+    int ok = glTexImage2D(0, 0, prep.type, size_x, size_y, 0, param, prep.data);
+    while (ok == 0 && evict_one_stale_lru())
+        ok = glTexImage2D(0, 0, prep.type, size_x, size_y, 0, param, prep.data);
+    bytes = prep.bytes;
+#ifdef REGML_DSI_SIMTRACE
+    std::printf("TEXUP f=%u type=%d colors=%d bytes=%u ok=%d vram=%uK\n", (unsigned)s_frame_seq, (int)prep.type,
+                prep.colors, (unsigned)prep.bytes, ok, (unsigned)(s_tex_vram_bytes / 1024));
+#endif
+    if (ok == 0 || !prep.colors)
+        return ok;
+    if (glColorTableEXT(0, 0, prep.colors, 0, 0, s_palette.data()) != 0)
+        return ok;
+    const std::size_t direct_bytes = (prep.type == GL_RGB16 ? prep.bytes * 4 : prep.bytes * 2);
+    DC_FlushRange(const_cast<std::uint16_t *>(direct), direct_bytes);
+    ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, direct);
+    while (ok == 0 && evict_one_stale_lru())
+        ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, direct);
+    bytes = direct_bytes;
+    return ok;
+}
+
 void trim_staging(std::vector<std::uint16_t> &buffer) noexcept {
     if (buffer.capacity() > kKeepStagingElems)
         std::vector<std::uint16_t>().swap(buffer);
@@ -551,7 +692,7 @@ void evict_one_lru() noexcept {
     if (tex.need_w <= 0 || tex.need_h <= 0 || tex.vram_limited)
         return false;
     int want_w = 0, want_h = 0, want_used_w = 0, want_used_h = 0;
-    choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h);
+    choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, tex.bits);
     choose_used_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, want_used_w, want_used_h);
     return want_w * want_h * 2 <= tex.tex_w * tex.tex_h || want_w > tex.tex_w || want_h > tex.tex_h ||
            want_used_w * want_used_h * 2 <= tex.used_w * tex.used_h || want_used_w > tex.used_w ||
@@ -564,6 +705,16 @@ void note_draw_size(std::uint64_t key, CachedTexture &tex, double dw, double dh,
     if (tex.measured_frame == s_frame_seq && !tex.resize_pending)
         return;
     tex.measured_frame = s_frame_seq;
+    if (tex.vram_limited && !tex.resize_pending && s_frame_seq >= tex.uploaded_frame + kVramRetryFrames) {
+        const auto tries = s_vram_retries.find(key);
+        if (tries == s_vram_retries.end() || tries->second < kVramRetries) {
+            try {
+                s_resize_keys.push_back(key);
+                tex.resize_pending = true;
+            } catch (const std::bad_alloc &) {
+            }
+        }
+    }
     const float fu = std::fabs(frac_u), fv = std::fabs(frac_v);
     if (!(fu > 0.0f) || !(fv > 0.0f))
         return;
@@ -596,8 +747,18 @@ void resize_textures() noexcept {
         if (it == s_tex_cache.end() || !it->second.resize_pending)
             continue;
         it->second.resize_pending = false;
-        if (!wants_resize(it->second))
+        if (it->second.vram_limited) {
+            try {
+                if (s_vram_retries.size() >= 256 && !s_vram_retries.contains(key))
+                    s_vram_retries.clear();
+                ++s_vram_retries[key];
+            } catch (const std::bad_alloc &) {
+                s_vram_retries.clear();
+                continue;
+            }
+        } else if (!wants_resize(it->second)) {
             continue;
+        }
         if (s_last_cache_key == key) {
             s_last_cache_key = 0;
             s_last_cache_tex = nullptr;
@@ -712,13 +873,12 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
 
         const int size_x = to_ds_tex_size_enum(tex_w);
         const int size_y = to_ds_tex_size_enum(tex_h);
-        DC_FlushRange(buf.data(), tex_bytes);
-        int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
         // Out of VRAM: free only textures unused for two frames. The 3D engine draws a frame's
         // polygons while the next one runs, so VRAM of a texture used in this frame or the one
         // on screen must not be overwritten: its polygons would show the new texture instead.
-        while (ok == 0 && evict_one_stale_lru())
-            ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, buf.data());
+        std::size_t uploaded_bytes = tex_bytes;
+        const int ok = upload_prepared(prepare_texels(buf.data(), tex_w, tex_h), buf.data(), size_x, size_y,
+                                       uploaded_bytes);
         trim_staging(buf);
         if (ok != 0) {
             ++g_dsi_stat_uploads;
@@ -727,7 +887,7 @@ bool upload_rgb5a1_texture(std::span<const std::uint32_t> pixels,
             out_tex_h = tex_h;
             out_used_w = used_w;
             out_used_h = used_h;
-            out_bytes = tex_bytes;
+            out_bytes = uploaded_bytes;
             return true;
         }
         if (tex_w <= 8 && tex_h <= 8) {
@@ -1344,6 +1504,7 @@ void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
     placed.first->second.need_w = cap_w;
     placed.first->second.need_h = cap_h;
     placed.first->second.vram_limited = tex_w != want_tex_w || tex_h != want_tex_h;
+    placed.first->second.uploaded_frame = s_frame_seq;
     s_tex_vram_bytes += bytes;
 }
 
@@ -1364,7 +1525,10 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     int cap_w = 0, cap_h = 0;
     size_hint(key, cap_w, cap_h);
     int tex_w = 0, tex_h = 0;
-    choose_tex_size(width, height, cap_w, cap_h, tex_w, tex_h);
+    // An image of few colours keeps 4 or 8 bits a texel (prepare_texels), so it may use a larger
+    // texture: Snowdin's 522x192 sky fits at full size in 8 bits.
+    const int bits = texel_bits(pixels.data(), static_cast<std::size_t>(width) * height);
+    choose_tex_size(width, height, cap_w, cap_h, tex_w, tex_h, bits);
     const int first_tex_w = tex_w, first_tex_h = tex_h;
 
     int gl_id = 0;
@@ -1409,13 +1573,13 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         }
         const int size_x = to_ds_tex_size_enum(tex_w);
         const int size_y = to_ds_tex_size_enum(tex_h);
-        DC_FlushRange(const_cast<std::uint16_t *>(upload_ptr), tex_bytes);
-        int ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-        // Out of VRAM: only textures unused for two frames may go (see upload_rgb5a1_texture).
-        while (ok == 0 && evict_one_stale_lru())
-            ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, upload_ptr);
-        if (ok != 0)
+        std::size_t uploaded_bytes = tex_bytes;
+        const int ok = upload_prepared(prepare_texels(upload_ptr, tex_w, tex_h), upload_ptr, size_x, size_y,
+                                       uploaded_bytes);
+        if (ok != 0) {
+            tex_bytes = uploaded_bytes;
             break;
+        }
         if (tex_w <= 8 && tex_h <= 8) {
             trim_staging(pad_buf);
             ++g_dsi_stat_upload_fails;
@@ -1438,6 +1602,14 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     placed.first->second.need_w = cap_w;
     placed.first->second.need_h = cap_h;
     placed.first->second.vram_limited = tex_w != first_tex_w || tex_h != first_tex_h;
+    placed.first->second.uploaded_frame = s_frame_seq;
+    placed.first->second.bits = bits;
+#ifdef REGML_DSI_SIMTRACE
+    if (used_w < width || used_h < height || placed.first->second.vram_limited)
+        std::printf("TEXSMALL f=%u key=%llx img=%dx%d cap=%dx%d tex=%dx%d first=%dx%d used=%dx%d vram=%uK\n",
+                    (unsigned)s_frame_seq, (unsigned long long)key, width, height, cap_w, cap_h, tex_w, tex_h,
+                    first_tex_w, first_tex_h, used_w, used_h, (unsigned)(s_tex_vram_bytes / 1024));
+#endif
     s_tex_vram_bytes += tex_bytes;
 }
 
