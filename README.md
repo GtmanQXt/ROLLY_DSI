@@ -96,6 +96,7 @@ Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
 * The game is drawn on the top screen, at its original resolution: it shows 256x192 of the game's 320x240
   view, following the player.
 * Outside battles, drag on the touch screen to look at the rest of that view; **L** goes back to the player.
+* In battle menus, **L** and **R** go to the previous and the next option.
 * Dialogue, menus and messages from the runner (packs found, skipped script errors, memory) appear on
   the bottom screen.
 * Saves go to `sd:/reGML/saves/`.

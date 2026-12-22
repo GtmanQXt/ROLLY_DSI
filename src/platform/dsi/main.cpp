@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi (v76: Asgore and Asriel)\n", static_cast<int>(regml::version.size()),
+    std::printf("reGML %.*s DSi (v77: L and R in battle menus)\n", static_cast<int>(regml::version.size()),
                 regml::version.data());
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",
@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
             options.save_directory = "/reGML/saves";
         }
         ensure_directory_exists(options.save_directory);
-        options.speed_controls = true;
+        options.speed_controls = false; // L and R belong to the game: the map and the battle menus
         const auto game_directory = package.parent_path();
         if (path_exists(game_directory / "regml-speed.txt")) {
             std::ifstream sf(game_directory / "regml-speed.txt");

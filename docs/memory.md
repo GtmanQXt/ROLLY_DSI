@@ -677,3 +677,12 @@ Asgore's flames (250 of them) still goes over 60 ms and single frames of a first
 - Lines (`battle_line_fixed`) in whole numbers.
 - Natives: the flames from the sides, the purple glow, the falling stars and what they burst into; Asriel's
   last form also while no bullet is out.
+
+## v77
+
+- L and R no longer change the speed of the game (`speed_controls` is off on the DSi; `regml-speed.txt` still
+  sets it).
+- In a battle's menus L and R go to the previous and the next option (`dsi_battle_shoulders`): buttons, enemies,
+  acts, items across both pages, mercy. They tap the game's own arrow keys, so its scripts play the sound and
+  change the page; in attacks they do nothing. Outside battles L still brings the map back to the player.
+- Checked in the simulator with the Spanish game: every menu, with 1, 5, 6 and 8 items, both ways.

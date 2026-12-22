@@ -22652,6 +22652,80 @@ struct GameSession::Impl {
             return std::move(*handled);
         throw Error(ErrorKind::unsupported, "engine built-in pending: " + std::string(name));
     }
+#if REGML_DSI
+    // L and R go through the options of a battle's menus one at a time: the buttons, the enemies, the
+    // acts and the items (both in columns: the arrows alone take two directions) and mercy. A press is
+    // one step of the key the game itself moves with, from the option next to the wanted one, so the
+    // game's own code plays the sound and changes the page. Not in attacks: the heart is the pad's.
+    int shoulder_battle_object = -2;
+    [[gnu::noinline]] void dsi_battle_shoulders() {
+        const auto edge = [&](std::size_t k) { return gamepad.pressed[k] || (gamepad.buttons[k] && !gamepad_previous[k]); };
+        const bool back = edge(4), next = edge(5);
+        if (back == next)
+            return;
+        if (shoulder_battle_object == -2) {
+            shoulder_battle_object = -1;
+            for (std::size_t o = 0; o < objects.size(); ++o)
+                if (objects[o].name == "obj_battlecontroller")
+                    shoulder_battle_object = static_cast<int>(o);
+        }
+        if (!find_first_alive_exact_object(shoulder_battle_object))
+            return;
+        const auto global = [&](std::string_view name) -> Value * {
+            const auto found = globals.find(name);
+            return found == globals.end() ? nullptr : &found->second;
+        };
+        const auto numeric = [](const Value *v) { return v && (std::holds_alternative<std::int32_t>(*v) || std::holds_alternative<double>(*v)); };
+        Value *attack = global("mnfight"), *mine = global("myfight"), *menu = global("bmenuno");
+        if (!numeric(attack) || !numeric(mine) || !numeric(menu) || value_number(*attack) != 0 || value_number(*mine) != 0)
+            return;
+        constexpr std::size_t kLeft = 37, kUp = 38, kRight = 39, kDown = 40;
+        const auto tap = [&](std::size_t key) { held[key] = pressed[key] = true; };
+        const double page = value_number(*menu);
+        if (page == 0 || page == 6) {
+            tap(back ? kLeft : kRight);
+            return;
+        }
+        const Value *language = global("language");
+        const bool one_column = language && value_string_view(*language) == "ja";
+        const bool acts = page == 10, items = page == 3 || page == 3.5;
+        Value *cursor = global("bmenucoord"), *list = global(acts ? "choices" : "item");
+        if ((!acts && !items) || (items && one_column) || !cursor || !list) {
+            tap(back ? kUp : kDown); // one column
+            return;
+        }
+        const int slot = acts ? 2 : 3, count = acts ? 6 : 8;
+        const auto *at_value = native_array_at(*cursor, slot);
+        if (!numeric(at_value))
+            return;
+        const int first = page == 3.5 ? 4 : 0, at = first + static_cast<int>(value_number(*at_value));
+        const auto filled = [&](int k) {
+            const auto *v = native_array_at(*list, k);
+            return numeric(v) && value_number(*v) != 0;
+        };
+        int want = at;
+        do
+            want = (want + (back ? count - 1 : 1)) % count;
+        while (want != at && !filled(want));
+        if (want == at || at < 0 || at >= count)
+            return;
+        int from; // the option the key goes to the wanted one from
+        std::size_t key = kDown;
+        if (acts) {
+            from = want % 3 ? want - 1 : want + 2;
+        } else if (want / 4 == first / 4) {
+            from = (want % 4) ^ 2;
+        } else if (back) { // the other page's right column, or the last item
+            from = want % 4 < 2 ? 0 : 2;
+            key = kLeft;
+        } else { // the other page's first item
+            from = 1;
+            key = kRight;
+        }
+        native_array_write(*cursor, slot, std::int32_t{from});
+        tap(key);
+    }
+#endif
     void tick(const KeyboardState &input, const KeyboardState &edges) {
 #if REGML_DSI && REGML_BLOCKSDS
         if (dsi_memory_guard_tripped())
@@ -22701,6 +22775,10 @@ struct GameSession::Impl {
             physical_held = input;
             held = input;
             pressed = edges;
+#if REGML_DSI
+            if (gamepad.buttons[4] || gamepad.buttons[5] || gamepad.pressed[4] || gamepad.pressed[5])
+                dsi_battle_shoulders();
+#endif
             for (std::size_t k = 0; k < 256; ++k) {
                 if (!physical_held[k])
                     cleared_until_release[k] = false;
