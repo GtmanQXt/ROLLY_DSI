@@ -5,6 +5,7 @@
 #include "platform/wii/gpu.hpp"
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
+#include "platform/dsi/turn.hpp"
 #include "platform/dsi/subtext.hpp"
 #include <fcntl.h>
 #include <list>
@@ -2133,6 +2134,9 @@ void GameAssets::release_memory() noexcept {
     evict_cpu_caches();
 }
 void GameAssets::evict_cpu_caches() noexcept {
+#if REGML_DSI
+    dsi_gpu_kept_clear();
+#endif
     release_scratch_page();
     release_scratch_region();
     std::vector<std::uint32_t>().swap(page_buffer_);
@@ -3238,8 +3242,13 @@ void GameAssets::blit(Canvas &canvas,
                 std::min(y, bottom) >= ch)
                 return;
         } else {
+#if REGML_DSI
+            const DsiTurn &turn = dsi_turn(angle);
+            const double cs = turn.c, sn = turn.s;
+#else
             const double radians = angle * 3.141592653589793 / 180.0;
             const double cs = std::cos(radians), sn = std::sin(radians);
+#endif
             const double w_cs = w * cs, w_sn = w * sn;
             const double h_cs = h * cs, h_sn = h * sn;
             const double xx[] = {x, x + w_cs, x + h_sn, x + w_cs + h_sn};
@@ -3281,6 +3290,10 @@ void GameAssets::blit(Canvas &canvas,
 #elif REGML_DSI
         if (dsi_gpu_cached_image(r.w, r.h, x, y, w, h, angle, tint, alpha, key))
             return;
+        if (dsi_animated_ && dsi_gpu_restore(key, w, h)) {
+            (void)dsi_gpu_cached_image(r.w, r.h, x, y, w, h, angle, tint, alpha, key);
+            return;
+        }
         {
             int read_w = 0, read_h = 0;
             if (read_dsi_gpu_region(r, dsi_sub_pixels_u16_, read_w, read_h)) {
@@ -3617,6 +3630,16 @@ void GameAssets::blit(Canvas &canvas,
                 tint, alpha);
         }
 }
+#if REGML_DSI
+// During a battle's attacks blit sends what falls in the lower window there.
+static bool dsi_turned_routing() noexcept {
+#if REGML_BLOCKSDS
+    return dsi_battle_routing;
+#else
+    return false;
+#endif
+}
+#endif
 void GameAssets::draw_sprite(Canvas &canvas,
                              int id,
                              double frame,
@@ -3657,12 +3680,34 @@ void GameAssets::draw_sprite(Canvas &canvas,
         return;
 #endif
     const double ox = (r.tx - spr.ox) * sx, oy = (r.ty - spr.oy) * sy;
+#if REGML_DSI
+    struct Animated {
+        bool &on;
+        ~Animated() { on = false; }
+    } animated{dsi_animated_};
+    dsi_animated_ = spr.frames.size() >= 8 && r.w * r.h >= 8000;
+#endif
     if (angle == 0) {
         blit(canvas, r, x + ox, y + oy, sx, sy, 0, color, alpha);
         return;
     }
+#if REGML_DSI
+    // Wholly off the canvas however it is turned: blit would find that out from its four corners.
+    if (canvas.gpu_target() && !dsi_turned_routing()) {
+        const double scale = canvas.render_scale();
+        const double reach = ((std::fabs(ox) + r.tw * std::fabs(sx)) * std::fabs(view_sx_) + 1) * scale,
+                     drop = ((std::fabs(oy) + r.th * std::fabs(sy)) * std::fabs(view_sy_) + 1) * scale;
+        const double far = view_sx_ == view_sy_ ? reach + drop : INFINITY;
+        const double cx = ((x - view_x_) * view_sx_ + port_x_) * scale, cy = ((y - view_y_) * view_sy_ + port_y_) * scale;
+        if (cx + far <= 0 || cy + far <= 0 || cx - far >= canvas.width() || cy - far >= canvas.height())
+            return;
+    }
+    const DsiTurn &turn = dsi_turn(angle);
+    const double cs = turn.c, sn = turn.s;
+#else
     const double rad = angle * 3.141592653589793 / 180.0;
     const double cs = std::cos(rad), sn = std::sin(rad);
+#endif
     blit(canvas, r, x + ox * cs + oy * sn, y - ox * sn + oy * cs,
          sx, sy, angle, color, alpha);
 }
@@ -3934,6 +3979,64 @@ std::uint32_t GameAssets::sample_sprite(int id, double frame, double u, double v
         result |= static_cast<std::uint32_t>(std::lround(channel)) << shift;
     }
     return result;
+}
+void GameAssets::draw_sprite_part_grid(Canvas &canvas, int id, double frame, double left, double top, double width,
+                                       double height, const double *xs, std::size_t columns, const double *ys,
+                                       std::size_t rows, unsigned color, double alpha) {
+    if (columns == 0 || rows == 0 || columns > 8 || rows > 8)
+        return;
+#if REGML_DSI
+    // Once the image is cached every part is the same quad at other places: one position a column
+    // and one a row, then the quads (Hotland's lava draws 300 strips a frame).
+    if (canvas.gpu_target() && !dsi_battle_routing && sprite_exists(unpack_sprite_reference(id)) &&
+        !sprite(id).frames.empty() && width > 0 && height > 0) {
+        const auto &spr = sprite(id);
+        const auto region_index = spr.frames[frame_index(frame, spr.frames.size())];
+        if (region_index != std::numeric_limits<std::uint32_t>::max()) {
+            const auto &r = regions_[region_index].region;
+            const auto base_key = image_cache_key(r);
+            const double l = std::max({left, 0.0, static_cast<double>(r.tx)}),
+                         t = std::max({top, 0.0, static_cast<double>(r.ty)});
+            const double rr = std::min({left + width, static_cast<double>(spr.width), static_cast<double>(r.tx + r.tw)}),
+                         bb = std::min({top + height, static_cast<double>(spr.height), static_cast<double>(r.ty + r.th)});
+            bool finite = true;
+            for (std::size_t k = 0; k < columns; ++k)
+                finite &= std::isfinite(xs[k]);
+            for (std::size_t k = 0; k < rows; ++k)
+                finite &= std::isfinite(ys[k]);
+            if (finite && r.tw > 0 && r.th > 0 && dsi_gpu_has_cached_image(base_key)) {
+                if (rr <= l || bb <= t)
+                    return;
+                const int ix = static_cast<int>(std::floor(l)), iy = static_cast<int>(std::floor(t)),
+                          ir = static_cast<int>(std::ceil(rr)), ib = static_cast<int>(std::ceil(bb));
+                const double scale = canvas.render_scale();
+                constexpr float kTexelInset = 0.01f;
+                const float u0 = (static_cast<float>(ix - r.tx) + kTexelInset) / static_cast<float>(r.tw);
+                const float v0 = (static_cast<float>(iy - r.ty) + kTexelInset) / static_cast<float>(r.th);
+                const float u1 = (static_cast<float>(ir - r.tx) - kTexelInset) / static_cast<float>(r.tw);
+                const float v1 = (static_cast<float>(ib - r.ty) - kTexelInset) / static_cast<float>(r.th);
+                const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+                double across[8], down[8];
+                for (std::size_t k = 0; k < columns; ++k)
+                    across[k] = ((xs[k] + (ix - left) - view_x_) * view_sx_ + port_x_) * scale;
+                for (std::size_t k = 0; k < rows; ++k)
+                    down[k] = ((ys[k] + (iy - top) - view_y_) * view_sy_ + port_y_) * scale;
+                if (dsi_gpu_cached_sub_image_grid((ir - ix) * view_sx_ * scale, (ib - iy) * view_sy_ * scale, u0, v0, u1,
+                                                  v1, tint, alpha, base_key, across, columns, down, rows))
+                    return;
+            }
+        }
+    }
+#endif
+    double xy[128];
+    std::size_t count = 0;
+    for (std::size_t c = 0; c < columns; ++c)
+        for (std::size_t k = 0; k < rows; ++k) {
+            xy[2 * count] = xs[c];
+            xy[2 * count + 1] = ys[k];
+            ++count;
+        }
+    draw_sprite_part_many(canvas, id, frame, left, top, width, height, xy, count, color, alpha);
 }
 void GameAssets::draw_sprite_part_many(Canvas &canvas, int id, double frame, double left, double top, double width,
                                        double height, const double *xy, std::size_t count, unsigned color,
@@ -4410,6 +4513,20 @@ void GameAssets::draw_text(Canvas &canvas,
         return;
     const auto &f = fonts_[static_cast<std::size_t>(font)];
     const auto &atlas = *f.atlas;
+#if REGML_DSI
+    // Wholly above or below the view (the credits draw a whole page of names each frame).
+    if (angle == 0 && valign == 0 && sy > 0 && view_sy_ > 0 && !dsi_menu_routing) {
+        const double height = text_height(font) * sy;
+        const double top = (y - view_y_) * view_sy_ + port_y_;
+        if (top > canvas.logical_height() + height * view_sy_)
+            return;
+        if (top < -2 * height * view_sy_) {
+            const auto breaks = std::count_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '#'; });
+            if (top + (static_cast<double>(breaks) + 2) * (height + 2 * sy) * view_sy_ < 0)
+                return;
+        }
+    }
+#endif
     const double start = halign != 0 ? -text_width(font, text) * halign / 2.0 : 0.0;
     double lx = start, ly = -text_height(font) * valign / 2.0;
 #if REGML_BLOCKSDS

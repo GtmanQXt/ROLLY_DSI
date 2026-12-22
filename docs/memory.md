@@ -623,3 +623,23 @@ persecucion con mas gasto baja de 23,6 a 15,2 ms de media (toda la prueba: 18,9 
 Comprobado: todas las variables de todas las instancias, frame a frame, iguales a la v72 en 211
 salas (200 frames caminando) y en dos persecuciones; 112 combates; 6 hashes; ctest 8/8. Media de 26
 salas: 15,2 -> 14,9 ms.
+
+## v74
+
+Omega Flowey, the lava rooms and the monsters' credits. Simulated times, 28 ms is the goal.
+
+- Omega Flowey took 126 ms a frame at rest and up to 215 with bullets; now about 25 and 45-65.
+  - His stalks are an animation of 62 pictures of 360x223, more than VRAM holds, so each frame read one
+    and shrank it (25 ms, plus the SD read on a console). `dsi_gpu_restore` keeps the shrunk texels in
+    RAM: at most 2 MB, only while 2 MB stay free, for sprites of 8 frames or more. They go on a room
+    change and when RAM runs short, and their VRAM copies are the first to be evicted.
+  - His body, pipes, knives, vine marks and bullets are natives (`battle_flowey_*`). The debug keys, the
+    attack states of the eyes and random shaking stay in the bytecode.
+  - The bullets of a saved file stay, unseen, until it is loaded: over 200 of them. `collides` rules out
+    a turned, distant one before working out its corners, and `MaskWalk` compares turned masks in 16.16,
+    going back to doubles next to a pixel edge, so the results do not change.
+- `dsi_turn` (platform/dsi/turn.hpp) keeps the cosine and sine of the last angles: a turned sprite asked
+  for them three times. A turned sprite off the canvas is dropped before that.
+- Lava: `draw_sprite_part_grid` works out one position a column and one a row (room_fire5 34 to 27 ms).
+- Credits: `battle_centered_text`, and text wholly above or below the view is not drawn. The lower
+  screen no longer copies the monsters' names (31 to 12 ms).

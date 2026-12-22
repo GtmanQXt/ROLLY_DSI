@@ -5299,7 +5299,22 @@ struct GameSession::Impl {
         return false;
     }
     bool collides(const Instance &a, double x, double y, const Instance &b) const {
-        const auto first = bounds(a, x, y), second = bounds(b);
+        const auto second = bounds(b);
+        // Turned and far away, whatever its angle: no need for its corners (Omega Flowey's bullets
+        // spin, so their bounds are new each frame, and most are far off).
+        if (const double angle = value_number(a.cached_or(a.cached_vars.image_angle, "image_angle")); angle != 0 && second.valid) {
+            const int id = collision_sprite(a);
+            if (id < 0)
+                return false;
+            const auto &s = assets.sprite(id);
+            const double w = std::max(std::abs(s.left - s.ox), std::abs(s.right + 1 - s.ox)),
+                         h = std::max(std::abs(s.top - s.oy), std::abs(s.bottom + 1 - s.oy));
+            const double reach = w * std::fabs(value_number(a.cached_or(a.cached_vars.image_xscale, "image_xscale"))) +
+                                 h * std::fabs(value_number(a.cached_or(a.cached_vars.image_yscale, "image_yscale"))) + 1;
+            if (x - reach >= second.right || x + reach <= second.left || y - reach >= second.bottom || y + reach <= second.top)
+                return false;
+        }
+        const auto first = bounds(a, x, y);
         if (!first.valid || !second.valid || first.left >= second.right || first.right <= second.left ||
             first.top >= second.bottom || first.bottom <= second.top)
             return false;
@@ -5342,11 +5357,92 @@ struct GameSession::Impl {
             }
             return false;
         }
+        if (right - left <= MaskWalk::max_span)
+            return masks_meet(first_mask, second_mask, left, right, top, bottom);
         for (int py = top; py < bottom; ++py)
             for (int px = left; px < right; ++px)
                 if (mask_contains(first_mask, px + 0.5, py + 0.5) &&
                     mask_contains(second_mask, px + 0.5, py + 0.5))
                     return true;
+        return false;
+    }
+    // mask_contains over a small box, with the products of its expressions worked out once a
+    // column and once a row (the results are the same doubles).
+    struct MaskWalk {
+        static constexpr int max_span = 48;
+        const CollisionMask &mask;
+        bool upright;
+        int row = -1;
+        double row_c = 0, row_s = 0;
+        std::array<double, max_span> column_c, column_s;
+        std::array<std::int16_t, max_span> columns;
+        // The same in 16.16 (the mask's own pixels), where a pixel that is not within a hair of
+        // an edge needs no doubles.
+        bool fixed = false;
+        std::int32_t row_x = 0, row_y = 0;
+        std::array<std::int32_t, max_span> column_x, column_y;
+        static std::int32_t to_fixed(double v, bool &fits) {
+            fits = fits && std::fabs(v) < 8000;
+            return fits ? static_cast<std::int32_t>(v * 65536) : 0;
+        }
+        MaskWalk(const CollisionMask &m, int left, int right) : mask(m), upright(m.c == 1 && m.sn == 0) {
+            fixed = !upright;
+            for (int px = left; px < right; ++px) {
+                const auto k = static_cast<std::size_t>(px - left);
+                if (upright) {
+                    columns[k] = static_cast<std::int16_t>(upright_mask_column(mask, px + 0.5));
+                } else {
+                    const double dx = px + 0.5 - mask.x;
+                    column_c[k] = dx * mask.c;
+                    column_s[k] = dx * mask.sn;
+                    column_x[k] = to_fixed(column_c[k] / mask.sx + mask.sprite->ox, fixed);
+                    column_y[k] = to_fixed(column_s[k] / mask.sy + mask.sprite->oy, fixed);
+                }
+            }
+        }
+        bool start_row(int py) { // false when the whole row is outside
+            if (upright)
+                return (row = upright_mask_row(mask, py + 0.5)) >= 0;
+            const double dy = py + 0.5 - mask.y;
+            row_c = dy * mask.c;
+            row_s = dy * mask.sn;
+            row_x = to_fixed(row_s / mask.sx, fixed);
+            row_y = to_fixed(row_c / mask.sy, fixed);
+            return true;
+        }
+        bool contains(int offset) const {
+            const auto k = static_cast<std::size_t>(offset);
+            if (upright)
+                return columns[k] >= 0 && mask_pixel(mask, columns[k], row);
+            const auto &sprite = *mask.sprite;
+            if (fixed) {
+                const std::int32_t u = column_x[k] - row_x, v = column_y[k] + row_y;
+                if (((u + 8) & 0xFFFF) >= 16 && ((v + 8) & 0xFFFF) >= 16) {
+                    const int px = u >> 16, py = v >> 16;
+                    return px >= sprite.left && px <= sprite.right && px >= 0 && px < sprite.width && py >= sprite.top &&
+                           py <= sprite.bottom && py >= 0 && py < sprite.height && mask_pixel(mask, px, py);
+                }
+            }
+            const double across = column_c[k] - row_s, along = column_s[k] + row_c;
+            const int px = static_cast<int>(std::floor((mask.sx == 1 ? across : across / mask.sx) + sprite.ox));
+            if (px < sprite.left || px > sprite.right || px < 0 || px >= sprite.width)
+                return false;
+            const int py = static_cast<int>(std::floor((mask.sy == 1 ? along : along / mask.sy) + sprite.oy));
+            return py >= sprite.top && py <= sprite.bottom && py >= 0 && py < sprite.height && mask_pixel(mask, px, py);
+        }
+    };
+    [[gnu::noinline]] static bool masks_meet(const CollisionMask &first, const CollisionMask &second, int left, int right, int top,
+                                             int bottom) {
+        // The upright one first: it costs far less to rule a pixel out.
+        const bool swap = second.c == 1 && second.sn == 0;
+        MaskWalk a(swap ? second : first, left, right), b(swap ? first : second, left, right);
+        for (int py = top; py < bottom; ++py) {
+            if (!a.start_row(py) || !b.start_row(py))
+                continue;
+            for (int k = 0; k < right - left; ++k)
+                if (a.contains(k) && b.contains(k))
+                    return true;
+        }
         return false;
     }
     // mask_contains for a mask with c == 1 and sn == 0: the same expressions, where the
@@ -9451,7 +9547,18 @@ struct GameSession::Impl {
         Canvas &target = builtin_prologue();
         const double right = *x + 20 * *xscale;
         std::int32_t i = 0;
-        for (i = 0; i < 8; ++i) {
+        // The eight bands (y - 19 to y + 20) wholly above or below the canvas: only what they leave.
+        const auto view = assets.view_state();
+        const double scale = target.render_scale(), p0 = ((*y - 21 - view[1]) * view[3] + view[5]) * scale,
+                     p1 = ((*y + 22 - view[1]) * view[3] + view[5]) * scale;
+        if (std::max(p0, p1) <= 0.0 || std::min(p0, p1) >= target.height()) {
+            i = 8;
+            draw_alpha = 1.0;
+            target.alpha(draw_alpha);
+            draw_color = 0;
+            target.color(draw_color);
+        }
+        for (; i < 8; ++i) {
             draw_alpha = wave * (1 - i / 8.0);
             target.alpha(draw_alpha);
             draw_color = 0;
@@ -10294,20 +10401,17 @@ struct GameSession::Impl {
                 for (int f = 0; f < 8; ++f, yy += 40)
                     row_off[f] = off(yy - 1, yy + 3, view[1], view[3], view[5], canvas_h);
             }
-            double at[64];
-            std::size_t count = 0;
-            for (int g = 0; g < 4; ++g, xx += 100) {
-                if (finite && width > 0 && off(xx - 1, xx + width + 1, view[0], view[2], view[4], canvas_w))
-                    continue;
-                double yy = *y + i;
-                for (int f = 0; f < 8; ++f, yy += 40)
-                    if (!row_off[f]) {
-                        at[2 * count] = xx;
-                        at[2 * count + 1] = yy;
-                        ++count;
-                    }
-            }
-            assets.draw_sprite_part_many(target, id, *frame, 0, i, width, 2, at, count, 0xffffff, draw_alpha);
+            double columns[4], rows[8];
+            std::size_t column_count = 0, row_count = 0;
+            for (int g = 0; g < 4; ++g, xx += 100)
+                if (!(finite && width > 0 && off(xx - 1, xx + width + 1, view[0], view[2], view[4], canvas_w)))
+                    columns[column_count++] = xx;
+            double yy = *y + i;
+            for (int f = 0; f < 8; ++f, yy += 40)
+                if (!row_off[f])
+                    rows[row_count++] = yy;
+            assets.draw_sprite_part_grid(target, id, *frame, 0, i, width, 2, columns, column_count, rows, row_count,
+                                         0xffffff, draw_alpha);
         }
         vars["a"] = std::move(a);
         return true;
@@ -24103,6 +24207,7 @@ struct GameSession::Impl {
     // interpreter uses moves their offsets and grows its code past the DSi's ITCM.
     std::unordered_map<std::string, std::int32_t> asset_index_cache;
     std::size_t asset_index_cache_sprites = 0;
+    EngineRefCache text_refs[3]; // see battle_centered_text
     // textdata_en / _ja / _es as tables (see native_text_table_script).
     std::array<int, 3> text_table_codes{-2, -2, -2};
     std::array<std::shared_ptr<const LazyTextTable>, 3> text_tables;

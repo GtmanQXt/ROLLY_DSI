@@ -207,6 +207,10 @@ class GameAssets {
     [[nodiscard]] std::uint32_t sample_sprite(int id, double frame, double u, double v, bool repeat = true);
     [[nodiscard]] std::uint64_t ensure_sprite_gpu_texture(int id, double frame);
     // draw_sprite_part at scale 1 for count positions (xy holds x0, y0, x1, y1, ...), in order.
+    // The same at each x of xs and, for each, each y of ys (at most 8 of each).
+    void draw_sprite_part_grid(Canvas &canvas, int id, double frame, double left, double top, double width,
+                               double height, const double *xs, std::size_t columns, const double *ys,
+                               std::size_t rows, unsigned color, double alpha);
     void draw_sprite_part_many(Canvas &canvas, int id, double frame, double left, double top, double width,
                                double height, const double *xy, std::size_t count, unsigned color, double alpha);
     void draw_sprite_part(Canvas &canvas,
@@ -497,6 +501,7 @@ class GameAssets {
                                           std::vector<std::uint16_t> &out);
     // The region's RGB5A1 texels for a GPU texture; one too big to read in one piece keeps every
     // step-th texel of every step-th row (w and h say what was read).
+    bool dsi_animated_ = false; // draw_sprite is drawing one of many frames (see dsi_gpu_restore)
     bool read_dsi_gpu_region(const Region &r, std::vector<std::uint16_t> &out, int &w, int &h);
     bool read_dsi_texpack_region(int page_id,
                                  int rx,

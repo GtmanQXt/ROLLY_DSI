@@ -2,10 +2,12 @@
 
 #if REGML_DSI
 #include "lookup.hpp"
+#include "turn.hpp"
 #include <cstdio>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <list>
@@ -15,6 +17,7 @@
 #include <vector>
 
 namespace regml {
+std::uint32_t dsi_free_heap_bytes();
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -47,6 +50,7 @@ struct CachedTexture {
     // Uploaded smaller than wanted because VRAM was short: not enlarged again (it would fail and
     // be read every frame).
     bool vram_limited = false;
+    bool kept = false; // its texels are in RAM too: the first to go from VRAM
     // The frame its draw size was last measured in. Not last_used_frame: a texture uploaded this
     // frame counts as used, and one evicted before the frame ends would never learn its size.
     std::size_t measured_frame = 0;
@@ -694,6 +698,9 @@ void evict_one_lru() noexcept {
 [[nodiscard]] bool wants_resize(const CachedTexture &tex) noexcept {
     if (tex.need_w <= 0 || tex.need_h <= 0 || tex.vram_limited)
         return false;
+    // A little bigger (a stalk that breathes, a screen's static) is not worth reading it again.
+    if (tex.kept && tex.need_w <= tex.used_w + 2 + tex.used_w / 8 && tex.need_h <= tex.used_h + 2 + tex.used_h / 8)
+        return false;
     int want_w = 0, want_h = 0, want_used_w = 0, want_used_h = 0;
     choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, tex.bits);
     choose_used_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, want_used_w, want_used_h);
@@ -1016,9 +1023,9 @@ void draw_textured_quad_internal(int gl_id,
         glTexCoord2t16(s0, t1);
         glVertex3v16(vx0, vy1, z);
     } else {
-        const float rad = static_cast<float>(angle) * static_cast<float>(kPi / 180.0);
-        const float cs = std::cos(rad);
-        const float sn = std::sin(rad);
+        const DsiTurn &turn = dsi_turn(angle);
+        const float cs = turn.fc;
+        const float sn = turn.fs;
         const float wx = fdw * cs;
         const float wy = -fdw * sn;
         const float hx = fdh * sn;
@@ -1042,7 +1049,7 @@ void draw_textured_quad_internal(int gl_id,
 inline void touch_lru(CachedTexture &tex) noexcept {
     if (tex.last_used_frame != s_frame_seq) {
         tex.last_used_frame = s_frame_seq;
-        s_tex_lru.splice(s_tex_lru.begin(), s_tex_lru, tex.lru_it);
+        s_tex_lru.splice(tex.kept ? s_tex_lru.end() : s_tex_lru.begin(), s_tex_lru, tex.lru_it);
     }
 }
 
@@ -1514,6 +1521,122 @@ void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
     s_tex_vram_bytes += bytes;
 }
 
+namespace {
+// See dsi_gpu_restore in gpu.hpp.
+struct KeptTexels {
+    std::uint16_t *texels = nullptr; // used_w x used_h
+    int width = 0, height = 0, cap_w = 0, cap_h = 0, tex_w = 0, tex_h = 0, used_w = 0, used_h = 0, bits = 16;
+    bool direct = false; // uploaded in 16 bits
+};
+std::unordered_map<std::uint64_t, KeptTexels> s_kept;
+std::size_t s_kept_bytes = 0;
+std::uint64_t s_keep_key = 0;
+constexpr std::size_t kMaxKeptBytes = 2048u * 1024u;
+constexpr std::size_t kKeptSpareBytes = 2048u * 1024u; // left free for the game
+
+void keep_texels(std::uint64_t key, const KeptTexels &shape, const std::uint16_t *texels) noexcept {
+    const std::size_t row = static_cast<std::size_t>(shape.used_w) * sizeof(std::uint16_t);
+    const std::size_t bytes = row * static_cast<std::size_t>(shape.used_h);
+    if (s_kept.contains(key) || s_kept_bytes + bytes > kMaxKeptBytes || dsi_free_heap_bytes() < kKeptSpareBytes + bytes)
+        return;
+    KeptTexels kept = shape;
+    kept.texels = static_cast<std::uint16_t *>(std::malloc(bytes)); // no new-handler: this can do without
+    if (!kept.texels)
+        return;
+    for (int y = 0; y < shape.used_h; ++y)
+        std::memcpy(kept.texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(shape.used_w),
+                    texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(shape.tex_w), row);
+    try {
+        s_kept.emplace(key, kept);
+        s_kept_bytes += bytes;
+    } catch (const std::bad_alloc &) {
+        std::free(kept.texels);
+    }
+}
+} // namespace
+
+void dsi_gpu_kept_clear() noexcept {
+    for (auto &entry : s_kept)
+        std::free(entry.second.texels);
+    std::unordered_map<std::uint64_t, KeptTexels>().swap(s_kept);
+    s_kept_bytes = 0;
+}
+
+bool dsi_gpu_restore(std::uint64_t key, double dw, double dh) noexcept {
+    s_keep_key = 0;
+    if (key == 0 || s_tex_cache.contains(key))
+        return false;
+    int cap_w = 0, cap_h = 0;
+    size_hint(key, cap_w, cap_h);
+    if (cap_w == 0) {
+        // Its first time: as note_draw_size would find after an upload at full size.
+        const double w = std::fabs(dw) * 256.0 / std::max(1, s_viewport_w), h = std::fabs(dh) * 192.0 / std::max(1, s_viewport_h);
+        if (w >= 8.0 && h >= 8.0 && w < 1024.0 && h < 1024.0) {
+            CachedTexture seen{};
+            seen.need_w = cap_w = static_cast<int>(w + 0.95);
+            seen.need_h = cap_h = static_cast<int>(h + 0.95);
+            remember_size(key, seen);
+        }
+    }
+    s_keep_key = key;
+    const auto found = s_kept.find(key);
+    if (found == s_kept.end())
+        return false;
+    const KeptTexels kept = found->second;
+    if (std::abs(kept.cap_w - cap_w) > 2 + kept.used_w / 8 || std::abs(kept.cap_h - cap_h) > 2 + kept.used_h / 8) { // shows at another size now
+        s_kept_bytes -= static_cast<std::size_t>(kept.used_w) * static_cast<std::size_t>(kept.used_h) * sizeof(std::uint16_t);
+        std::free(kept.texels);
+        s_kept.erase(found);
+        return false;
+    }
+    ensure_hw_initialized();
+    int gl_id = 0;
+    glGenTextures(1, &gl_id);
+    if (gl_id <= 0)
+        return false;
+    try {
+        static std::vector<std::uint16_t> buf;
+        const auto tw = static_cast<std::size_t>(kept.tex_w), th = static_cast<std::size_t>(kept.tex_h);
+        std::size_t bytes = tw * th * sizeof(std::uint16_t);
+        buf.assign(tw * th, 0u);
+        for (int y = 0; y < kept.used_h; ++y)
+            std::memcpy(buf.data() + static_cast<std::size_t>(y) * tw,
+                        kept.texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(kept.used_w),
+                        static_cast<std::size_t>(kept.used_w) * sizeof(std::uint16_t));
+        while (!s_tex_lru.empty() &&
+               (s_tex_cache.size() >= kMaxCachedTextures || s_tex_vram_bytes + bytes > kMaxTexVramBytes))
+            if (!evict_one_stale_lru())
+                evict_one_lru();
+        s_bound_gl_id = gl_id;
+        glBindTexture(0, gl_id);
+        // Over 255 colours the last time: prepare_texels would only find that out again.
+        const PreparedTexels prep = kept.direct ? PreparedTexels{buf.data(), GL_RGBA, 0, bytes}
+                                                : prepare_texels(buf.data(), kept.tex_w, kept.tex_h);
+        const int ok = upload_prepared(prep, buf.data(),
+                                       to_ds_tex_size_enum(kept.tex_w), to_ds_tex_size_enum(kept.tex_h), bytes);
+        trim_staging(buf);
+        if (ok != 0) {
+            ++g_dsi_stat_uploads;
+            s_tex_lru.push_front(key);
+            auto &tex = s_tex_cache
+                            .emplace(key, CachedTexture{gl_id, kept.tex_w, kept.tex_h, kept.width, kept.height, kept.used_w,
+                                                        kept.used_h, bytes, s_frame_seq, s_tex_lru.begin()})
+                            .first->second;
+            tex.need_w = cap_w;
+            tex.need_h = cap_h;
+            tex.uploaded_frame = s_frame_seq;
+            tex.bits = kept.bits;
+            tex.kept = true;
+            s_tex_vram_bytes += bytes;
+            return true;
+        }
+    } catch (const std::bad_alloc &) {
+    }
+    s_bound_gl_id = -1;
+    glDeleteTextures(1, &gl_id);
+    return false;
+}
+
 void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
                               int width,
                               int height,
@@ -1580,10 +1703,14 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         const int size_x = to_ds_tex_size_enum(tex_w);
         const int size_y = to_ds_tex_size_enum(tex_h);
         std::size_t uploaded_bytes = tex_bytes;
-        const int ok = upload_prepared(prepare_texels(upload_ptr, tex_w, tex_h), upload_ptr, size_x, size_y,
+        const PreparedTexels prep = prepare_texels(upload_ptr, tex_w, tex_h);
+        const int ok = upload_prepared(prep, upload_ptr, size_x, size_y,
                                        uploaded_bytes);
         if (ok != 0) {
             tex_bytes = uploaded_bytes;
+            if (key == s_keep_key && upload_ptr == pad_buf.data() && tex_w == first_tex_w && tex_h == first_tex_h &&
+                used_w * used_h < width * height)
+                keep_texels(key, {nullptr, width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h, bits, prep.colors == 0}, upload_ptr);
             break;
         }
         if (tex_w <= 8 && tex_h <= 8) {
@@ -1610,6 +1737,7 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
     placed.first->second.vram_limited = tex_w != first_tex_w || tex_h != first_tex_h;
     placed.first->second.uploaded_frame = s_frame_seq;
     placed.first->second.bits = bits;
+    placed.first->second.kept = s_kept.contains(key);
 #ifdef REGML_DSI_SIMTRACE
     if (used_w < width || used_h < height || placed.first->second.vram_limited)
         std::printf("TEXSMALL f=%u key=%llx img=%dx%d cap=%dx%d tex=%dx%d first=%dx%d used=%dx%d vram=%uK\n",
@@ -1665,6 +1793,79 @@ bool dsi_gpu_cached_sub_image(double x,
     return true;
 }
 
+bool dsi_gpu_cached_sub_image_grid(double dw, double dh, float u0, float v0, float u1, float v1, unsigned tint,
+                                   double opacity, std::uint64_t key, const double *xs, std::size_t columns,
+                                   const double *ys, std::size_t rows) {
+    CachedTexture *tex = lookup_cached_tex(key);
+    if (!tex || columns > 8 || rows > 8)
+        return false;
+    // The same arithmetic as dsi_gpu_cached_sub_image_many, once per column and once per row.
+    struct Span {
+        v16 from, to;
+    };
+    Span across[8], down[8];
+    std::size_t nx = 0, ny = 0;
+    const auto spans = [](const double *at, std::size_t count, float extent, float limit, Span *out, std::size_t &used) {
+        for (std::size_t k = 0; k < count; ++k) {
+            const float f = static_cast<float>(at[k]);
+            const float lo = std::min(f, f + extent), hi = std::max(f, f + extent);
+            if (hi <= 0.0f || lo >= limit)
+                continue;
+            if (lo < -1023.0f || hi > 1023.0f)
+                return false;
+            out[used++] = {to_v16(f), to_v16(f + extent)};
+        }
+        return true;
+    };
+    if (!spans(xs, columns, static_cast<float>(dw), static_cast<float>(s_viewport_w), across, nx) ||
+        !spans(ys, rows, static_cast<float>(dh), static_cast<float>(s_viewport_h), down, ny))
+        return false;
+    note_draw_size(key, *tex, dw, dh, u1 - u0, v1 - v0);
+    touch_lru(*tex);
+    if (dw == 0.0 || dh == 0.0 || tex->gl_id <= 0 || nx == 0 || ny == 0)
+        return true;
+    const int gl_id = tex->gl_id;
+    ensure_hw_initialized();
+    const Color4 c = unpack_tint_opacity(tint, opacity);
+    const t16 s0 = to_t16(u0 * static_cast<float>(tex->used_w)), t0 = to_t16(v0 * static_cast<float>(tex->used_h));
+    const t16 s1 = to_t16(u1 * static_cast<float>(tex->used_w)), t1 = to_t16(v1 * static_cast<float>(tex->used_h));
+    bool visible = false;
+    const std::uint32_t fmt = make_poly_fmt(c.a, visible);
+    if (!visible)
+        return true;
+    if (s_bound_gl_id != gl_id) {
+        s_bound_gl_id = gl_id;
+        glBindTexture(0, gl_id);
+    }
+    if (s_bound_poly_fmt != fmt) {
+        s_bound_poly_fmt = fmt;
+        glPolyFmt(fmt);
+    }
+    const std::uint32_t color_key =
+        (static_cast<std::uint32_t>(c.r) << 16) | (static_cast<std::uint32_t>(c.g) << 8) | c.b;
+    if (s_bound_color != color_key) {
+        s_bound_color = color_key;
+        glColor3b(c.r, c.g, c.b);
+    }
+    for (std::size_t i = 0; i < nx; ++i)
+        for (std::size_t j = 0; j < ny; ++j) {
+            const v16 z = next_depth();
+            glBegin(GL_QUAD);
+            glTexCoord2t16(s0, t0);
+            glVertex3v16(across[i].from, down[j].from, z);
+            glTexCoord2t16(s1, t0);
+            glVertex3v16(across[i].to, down[j].from, z);
+            glTexCoord2t16(s1, t1);
+            glVertex3v16(across[i].to, down[j].to, z);
+            glTexCoord2t16(s0, t1);
+            glVertex3v16(across[i].from, down[j].to, z);
+            glEnd();
+        }
+    s_frame_draw_calls += nx * ny;
+    s_flush_draw_calls += nx * ny;
+    s_last_texture_id = static_cast<std::uint32_t>(gl_id);
+    return true;
+}
 bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, float u1, float v1, unsigned tint,
                                    double opacity, std::uint64_t key, const double *xy, std::size_t count) {
     CachedTexture *tex = lookup_cached_tex(key);

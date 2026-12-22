@@ -44,8 +44,17 @@ bool dsi_gpu_cached_sub_image(double x,
                               std::uint64_t key,
                               double angle = 0.0);
 bool dsi_gpu_has_cached_image(std::uint64_t key);
+// The frames of a big animation (Omega Flowey's stalks: 62 of 360x223) do not all fit in VRAM. The
+// next dsi_gpu_preload_rgb5a1 of key keeps the texels it shrank in RAM, if there is plenty free,
+// and dsi_gpu_restore uploads those again: no read from the SD, no shrinking. dw and dh are
+// the size it is about to be drawn at, for a frame not seen before.
+bool dsi_gpu_restore(std::uint64_t key, double dw, double dh) noexcept;
+void dsi_gpu_kept_clear() noexcept; // on a room change, or when RAM runs short
 // dsi_gpu_cached_sub_image for many positions of the same image part and size (lookup, colour
 // and texel coordinates done once). Returns false, drawing nothing, if the image is not cached.
+bool dsi_gpu_cached_sub_image_grid(double dw, double dh, float u0, float v0, float u1, float v1, unsigned tint,
+                                   double opacity, std::uint64_t key, const double *xs, std::size_t columns,
+                                   const double *ys, std::size_t rows); // at each x, each y (at most 8 of each)
 bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, float u1, float v1, unsigned tint,
                                    double opacity, std::uint64_t key, const double *xy, std::size_t count);
 // Draws an untinted, opaque, unscaled cached image as a quad whose corners are already in
