@@ -16,6 +16,9 @@ void dsi_subtext_frame_begin() noexcept;
 void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, double line_height, double end_x,
                         int font, unsigned character, double x, double y, int color, double scale_x, double scale_y,
                         double angle) noexcept;
+// The same for a writer already known this frame, unturned, at a whole place.
+void dsi_subtext_letter_whole(const void *writer, int font, unsigned character, int x, int y, int color, double scale_x,
+                              double scale_y) noexcept;
 // Whether dsi_subtext_letter would use the origin, line height and end it is given for this writer
 // (the first letter of each writer in a step); later letters may pass anything there.
 bool dsi_subtext_needs_writer(const void *writer) noexcept;
@@ -64,12 +67,17 @@ extern bool dsi_battle_routing;
 // Whether a sprite drawn at room (x, y), world_w by world_h, turned by angle degrees, shows in
 // the lower window (so it is drawn there and not above).
 bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept;
+int dsi_battle_place(int tw, int th, int ox, int oy, double x, double y, double sx, double sy, double angle) noexcept;
+void dsi_battle_put(const unsigned short *texels, int w, int h, unsigned tint, bool dither, int stride = 0) noexcept;
 // Draws such a sprite below: texels is w by h RGB5A1 (bit 15 opaque), tint GameMaker's 0xBBGGRR.
 void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
                      double world_h, double angle, unsigned tint, double alpha, int stride = 0) noexcept;
 
 // Shapes drawn by an instance that belongs below, in room units; rgb is 0xRRGGBB, alpha 0-1.
 // A rectangle covers [left, right) x [top, bottom); width is a line's thickness.
+// Sprites not turned drawn while this is on go behind those drawn since it was turned on: a pile
+// of strips drawn from the front down writes each pixel once (Asriel's rainbow: 28 ms a frame).
+void dsi_battle_behind(bool on) noexcept;
 void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
                      double alpha) noexcept;
 void dsi_battle_line(double x1, double y1, double x2, double y2, double width, unsigned rgb, double alpha) noexcept;

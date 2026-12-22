@@ -486,6 +486,8 @@ class GameAssets {
     bool ensure_dsi_gpu_page(int page_id, std::uint64_t page_key, int &page_w, int &page_h);
 #if REGML_BLOCKSDS
     const std::uint16_t *dsi_battle_texels(const Region &r, int &w, int &h);
+    bool draw_battle_region(const Region &r, int ox, int oy, double x, double y, double sx, double sy, double angle,
+                            unsigned color, double alpha);
 #endif
     bool read_dsi_texpack_region_rgb5a1(int page_id,
                                           int rx,

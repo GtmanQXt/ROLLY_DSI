@@ -815,6 +815,7 @@ struct Instance {
     // lookup was about 4 us on the DSi, and a bullet's native makes several a frame.
     struct NativeSlots {
         std::uint32_t serial = 0;
+        std::uint32_t size = 0; // variables in the store when one was missing, 0 if none was
         const void *owner = nullptr;
         std::array<Value *, 8> at{};
     } native_slots;
@@ -4844,6 +4845,7 @@ struct GameSession::Impl {
         inst->spatial_order = instances.size() - 1;
         register_instance_store(inst);
         if (!object_instance_index_dirty && object_instance_indices.size() == objects.size()) {
+            ++object_instance_index_generation;
             const auto index = instances.size() - 1;
             instance_id_indices.try_emplace(inst->id, index);
             add_instance_to_object_index(index);
@@ -6083,7 +6085,41 @@ struct GameSession::Impl {
             add_instance_to_object_index(index);
         }
         object_instance_index_dirty = false;
+        ++object_instance_index_generation;
     }
+    // After the dead left instances: the index keeps its entries with their new positions
+    // (instance_renumbering, by old position). Building it again was 3 ms a frame with 300
+    // bullets, whenever one of them went.
+    static constexpr std::uint32_t kInstanceGone = 0xffffffffu;
+    std::vector<std::uint32_t> instance_renumbering;
+    void renumber_object_instance_index() {
+        if (object_instance_index_dirty || object_instance_indices.size() != objects.size() ||
+            instance_id_indices.size() != instance_renumbering.size()) { // stale, or an id used twice
+            object_instance_index_dirty = true;
+            return;
+        }
+        for (auto &indices : object_instance_indices) {
+            if (indices.empty())
+                continue;
+            std::size_t kept = 0;
+            for (const auto index : indices)
+                if (const auto now = instance_renumbering[index]; now != kInstanceGone)
+                    indices[kept++] = now;
+            indices.resize(kept);
+        }
+        for (auto it = instance_id_indices.begin(); it != instance_id_indices.end();) {
+            const auto now = instance_renumbering[it->second];
+            if (now == kInstanceGone) {
+                it = instance_id_indices.erase(it);
+            } else {
+                it->second = now;
+                ++it;
+            }
+        }
+        ++object_instance_index_generation;
+    }
+    // Bumped when the index is rebuilt or an instance joins it.
+    std::uint32_t object_instance_index_generation = 1;
     void ensure_object_instance_index() {
         if (object_instance_index_dirty || object_instance_indices.size() != objects.size())
             rebuild_object_instance_index();
@@ -6923,7 +6959,9 @@ struct GameSession::Impl {
             if (rooms[i].name == requested)
                 return remember(static_cast<std::int32_t>(i));
         for (std::size_t i = 0; i < assets.sprite_count(); ++i)
-            if (assets.sprite_name(static_cast<int>(i)) == requested)
+            // sprite_delete leaves holes, and the name of one was a fatal error (Monster Kid's
+            // battle with the Spanish patch).
+            if (assets.sprite_exists(static_cast<int>(i)) && assets.sprite_name(static_cast<int>(i)) == requested)
                 return remember(static_cast<std::int32_t>(i));
         if (const auto sound = audio.find_sound_id(requested))
             return remember(static_cast<std::int32_t>(*sound));
@@ -7053,6 +7091,11 @@ struct GameSession::Impl {
             for (std::size_t k = 0; k < objects.size(); ++k)
                 if (objects[k].name == "obj_normalplink")
                     native_plink_object = static_cast<int>(k);
+        native_ember_object = -1;
+        if (native_orangeparticle_code >= 0)
+            for (std::size_t k = 0; k < objects.size(); ++k)
+                if (objects[k].name == "obj_orangeparticle")
+                    native_ember_object = static_cast<int>(k);
         native_dropsplash_code =
             detect_native_script("gml_Object_obj_normaldrop_Other_11", 0xa8ec873014347768ULL, "dropsplash");
         native_glowgen_code =
@@ -7083,6 +7126,9 @@ struct GameSession::Impl {
         for (const int script : {native_border_code, native_ossafe_code, native_gettext_code, native_depth_code, native_customext_code})
             if (script >= 0)
                 native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
+        detect_battle_natives();
+        for (std::size_t k = 0; k < battle_script_count; ++k)
+            native_script_bits |= 1u << (static_cast<unsigned>(battle_scripts[k].first) & 31u);
     }
     // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
     // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
@@ -7114,6 +7160,9 @@ struct GameSession::Impl {
             return self && native_scr_depth(*self);
         if (code == native_ossafe_code)
             return native_ossafe_script(arguments);
+        for (std::size_t k = 0; k < battle_script_count; ++k)
+            if (battle_scripts[k].first == code)
+                return self && (this->*battle_scripts[k].second)(self, arguments);
         if (code == native_customext_code)
             return self && native_customext_draw(*self, arguments);
         if (code != native_gettext_code)
@@ -7541,6 +7590,7 @@ struct GameSession::Impl {
             slots.at[k] = &found->second;
         }
         slots.owner = &names;
+        slots.size = 0;
         slots.serial = instance.vars.serial();
         return slots.at.data();
     }
@@ -7552,25 +7602,60 @@ struct GameSession::Impl {
     // collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1), as the
     // built-in does it: whether a live heart, not this one, has a box that overlaps.
     bool native_touches_heart(const InstancePtr &self) {
-        const auto own = bounds(*self);
-        const double x1 = std::floor(own.left), y1 = std::floor(own.top), x2 = std::ceil(own.right) - 1,
-                     y2 = std::ceil(own.bottom) - 1;
-        bool hit = false;
-        visit_target_candidates(744, [&](const InstancePtr &instance) {
-            if (!instance->alive || instance->deactivated || instance == self)
+        ensure_object_instance_index();
+        if (heart_list_generation != object_instance_index_generation) {
+            heart_list.clear();
+            visit_target_candidates(744, [&](const InstancePtr &instance) {
+                heart_list.push_back(instance);
                 return false;
-            const auto b = bounds(*instance);
-            if (!b.valid)
-                return false;
-            if (std::max(x1, x2) >= b.left && std::min(x1, x2) < b.right && std::max(y1, y2) >= b.top &&
-                std::min(y1, y2) < b.bottom) {
-                hit = true;
-                return true;
-            }
+            });
+            heart_list_generation = object_instance_index_generation;
+        }
+        if (heart_list.empty())
             return false;
-        });
-        return hit;
+        // Most bullets are nowhere near a heart: seen from where they are and how large they can
+        // be, without working out their box.
+        if (const auto &cv = self->ensure_cached_vars();
+            native_plain(*cv.x) && native_plain(*cv.y) && native_plain(*cv.image_xscale) && native_plain(*cv.image_yscale)) {
+            const int sprite = collision_sprite(*self);
+            if (sprite >= 0 && assets.sprite_exists(sprite)) {
+                const auto &s = assets.sprite(sprite);
+                const auto far_from = [](double a, double b, double reach) { return a - b > reach || b - a > reach; };
+                const double size = std::max(std::fabs(value_number(*cv.image_xscale)), std::fabs(value_number(*cv.image_yscale)));
+                const double reach = size * static_cast<double>(s.width + s.height + std::abs(s.ox) + std::abs(s.oy)) + 2;
+                bool near = false;
+                for (const auto &instance : heart_list) {
+                    if (!instance->alive || instance->deactivated || instance == self)
+                        continue;
+                    const auto b = bounds(*instance);
+                    if (b.valid && !(far_from(value_number(*cv.y), b.top, reach + (b.bottom - b.top)) ||
+                                     far_from(value_number(*cv.x), b.left, reach + (b.right - b.left)))) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (!near)
+                    return false;
+            }
+        }
+        const auto own = bounds(*self);
+        for (const auto &instance : heart_list) {
+            if (!instance->alive || instance->deactivated || instance == self)
+                continue;
+            const auto b = bounds(*instance);
+            // Far off, as nearly all are: no need for the rounding below.
+            if (!b.valid || own.right < b.left || own.bottom < b.top || own.left - 1 >= b.right || own.top - 1 >= b.bottom)
+                continue;
+            const double x1 = std::floor(own.left), y1 = std::floor(own.top), x2 = std::ceil(own.right) - 1,
+                         y2 = std::ceil(own.bottom) - 1;
+            if (std::max(x1, x2) >= b.left && std::min(x1, x2) < b.right && std::max(y1, y2) >= b.top &&
+                std::min(y1, y2) < b.bottom)
+                return true;
+        }
+        return false;
     }
+    std::vector<InstancePtr> heart_list; // object 744's instances when the index was last rebuilt
+    std::uint32_t heart_list_generation = 0;
     // Asgore's and the fake Toriel's circling fire (obj_cfire), each step:
     //   r = r - rspeed; ang = ang + angspeed; if (r <= 0.5) instance_destroy()
     //   x = centerx + lengthdir_x(r, ang); y = centery + lengthdir_y(r, ang)
@@ -7726,16 +7811,20 @@ struct GameSession::Impl {
     EngineRefCache waterstar_refs[3];
     // Pointers to an instance's own variables, kept in the instance while its store's serial holds
     // (a store only drops nodes through clear/erase/assignment, which change the serial). Null for
-    // a variable it does not have yet. names must be a static array: its address is the owner.
+    // a variable it does not have yet; looked for again once the store has grown (one that a later
+    // event made used to stay missing, and the native never ran again). names must be a static array: its address is the owner.
     template <std::size_t N>
     static Value **var_slots(Instance &self, const std::array<const char *, N> &names) {
         static_assert(N <= 8);
         auto &slots = self.native_slots;
         auto &vars = self.vars;
-        if (slots.owner != &names || slots.serial != vars.serial()) {
+        if (slots.owner != &names || slots.serial != vars.serial() || (slots.size != 0 && slots.size != vars.size())) {
+            slots.size = 0;
             for (std::size_t i = 0; i < N; ++i) {
                 const auto found = vars.find(names[i]);
                 slots.at[i] = found == vars.end() ? nullptr : &found->second;
+                if (!slots.at[i])
+                    slots.size = static_cast<std::uint32_t>(vars.size());
             }
             slots.owner = &names;
             slots.serial = vars.serial();
@@ -7820,7 +7909,8 @@ struct GameSession::Impl {
     // Waterfall's rain (obj_normaldrop), each step:
     //   if (y > goal) event_user(1)
     //   if (dont == 0) { if (x < view_xview[0] - 40) x += 361; if (x > view_xview[0] + 360) x -= 361 }
-    int native_normaldrop_code = -1, native_normalplink_code = -1, native_plink_object = -1;
+    int native_normaldrop_code = -1, native_normalplink_code = -1, native_plink_object = -1,
+        native_ember_object = -1;
     EngineRefCache normaldrop_view_ref;
     [[gnu::noinline]] bool native_normaldrop_step(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("goal", "dont"))
@@ -8545,6 +8635,28 @@ struct GameSession::Impl {
         siner_it->second = value_number(siner_it->second) + canonical_double(random) * 2;
         return true;
     }
+    // sin and cos for flames and embers: on the DSi from a table, good to 5e-6 (the library's take
+    // 20 us, and each of hundreds of particles asks for its own angle).
+    static double flame_sin(double x, bool cosine = false) {
+#if REGML_DSI
+        static const auto table = [] {
+            std::array<std::int32_t, 1025> out{};
+            for (int k = 0; k <= 1024; ++k)
+                out[static_cast<std::size_t>(k)] =
+                    static_cast<std::int32_t>(std::sin(k * (6.283185307179586 / 1024)) * 1073741823.0);
+            return out;
+        }();
+        if (std::fabs(x) < 1e6) {
+            const auto turn = static_cast<std::uint32_t>(static_cast<std::int64_t>(x * (67108864.0 / 6.283185307179586))) +
+                              (cosine ? 16777216u : 0u);
+            const std::uint32_t at = (turn >> 16) & 1023u, part = turn & 0xffffu;
+            const std::int32_t a = table[at], b = table[at + 1];
+            return static_cast<double>(a + static_cast<std::int32_t>((static_cast<std::int64_t>(b - a) * part) >> 16)) *
+                   (1.0 / 1073741824.0);
+        }
+#endif
+        return cosine ? std::cos(x) : std::sin(x);
+    }
     [[gnu::noinline]] bool native_sinefire_step(const InstancePtr &self) {
         if (!native_fire_engine_ok())
             return false;
@@ -8559,7 +8671,7 @@ struct GameSession::Impl {
             return false;
         native_add_int(*v[0], 1);
         const Value wave = native_arith('/', *v[0], *v[1]);
-        *cv.x = value_number(*cv.x) + std::sin(value_number(wave)) * value_number(*v[2]);
+        *cv.x = value_number(*cv.x) + flame_sin(value_number(wave)) * value_number(*v[2]);
         native_geometry_write(*self);
         Value limit = height->second;
         native_add_int(limit, 100);
@@ -8591,17 +8703,14 @@ struct GameSession::Impl {
         if (native_compare(goal, Value{value_number(size) - 0.1}, 1))
             size = value_number(size) - 0.03;
         *cv.image_xscale = size;
-        native_geometry_write(*self);
         *cv.image_yscale = size;
-        native_geometry_write(*self);
         *cv.image_alpha = value_number(*cv.image_alpha) - 0.01;
         if (native_compare(*cv.image_alpha, Value{0.01}, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         native_add_int(siner, 1);
         const double phase = value_number(native_arith('/', siner, *v[3]));
-        *cv.x = value_number(*cv.x) + std::sin(phase) * value_number(*v[4]);
-        native_geometry_write(*self);
-        *cv.y = value_number(*cv.y) + std::cos(phase) * value_number(*v[5]);
+        *cv.x = value_number(*cv.x) + flame_sin(phase) * value_number(*v[4]);
+        *cv.y = value_number(*cv.y) + flame_sin(phase, true) * value_number(*v[5]);
         native_geometry_write(*self);
         return true;
     }
@@ -9673,6 +9782,7 @@ struct GameSession::Impl {
                dsi_battle_objects[static_cast<std::size_t>(object)] != 0;
     }
 #endif
+#include "battle_natives.inc"
     [[gnu::noinline]] bool native_event(int code, const InstancePtr &self, const InstancePtr &other) {
 #if REGML_BLOCKSDS
         if (dsi_dialoguer_draw_code == -2) {
@@ -9691,6 +9801,8 @@ struct GameSession::Impl {
         // code without a native stays without one.
         if (static_cast<std::size_t>(code) < native_event_none.size() && native_event_none[static_cast<std::size_t>(code)])
             return false;
+        if (static_cast<std::size_t>(code) < battle_index.size() && battle_index[static_cast<std::size_t>(code)])
+            return (this->*battle_events[battle_index[static_cast<std::size_t>(code)] - 1U])(self);
         if (code == native_lavadraw_code)
             return native_lavawaver_draw(self);
         if (code == native_conveyor_code)
@@ -10235,9 +10347,19 @@ struct GameSession::Impl {
                              std::holds_alternative<bool>(stringpos);
         const double limit = numeric ? value_number(stringpos) : 0;
         // native_compare's numeric case, without building a Value per letter.
+        const bool small = numeric && limit < 1e6 && comparison_epsilon < 0.5;
+        const int last = small ? static_cast<int>(std::floor(std::max(limit, 0.0) + comparison_epsilon)) : 0;
+        if (small) { // the plain letters, without a double each
+            const int size = static_cast<int>(text.size());
+            int k = 1;
+            while (k <= last && k <= size && !writer_control(static_cast<unsigned char>(text[static_cast<std::size_t>(k - 1)])))
+                ++k;
+            n = k;
+        }
         const auto within = [&](double position) {
-            return numeric ? compare_numbers(position, limit, 2, comparison_epsilon)
-                           : native_compare(Value{position}, stringpos, 2);
+            return small     ? static_cast<int>(position) <= last
+                   : numeric ? compare_numbers(position, limit, 2, comparison_epsilon)
+                             : native_compare(Value{position}, stringpos, 2);
         };
         for (int guard = 0; within(n); ++guard) {
             if (guard > 1'000'000)
@@ -10265,6 +10387,202 @@ struct GameSession::Impl {
             n += 1;
         }
         return true;
+    }
+
+    static bool writer_control(int ch) { return ch == '^' || ch == '\\' || ch == '&' || ch == '/' || ch == '%'; }
+    // What each letter of fonts 8 and 9 adds to the next one's place, in English.
+    static int writer_nudge(bool patched, int font, int letter) {
+        struct Tables {
+            std::array<std::array<std::int8_t, 256>, 4> at{};
+            void set(int table, std::string_view letters, int amount) {
+                for (const char c : letters)
+                    at[static_cast<std::size_t>(table)][static_cast<unsigned char>(c)] = static_cast<std::int8_t>(amount);
+            }
+            Tables() {
+                for (const int t : {0, 2}) { // font 8: the game's, the Spanish patch's
+                    set(t, "wm", 2);
+                    set(t, "il", -2);
+                    set(t, "sj", -1);
+                }
+                set(2, "!", -4);
+                set(2, "\xBF", 1);
+                for (const int t : {1, 3}) { // font 9
+                    set(t, "DMCAHBG", 1);
+                    set(t, "Q", 3);
+                    set(t, "LKTFJ", -1);
+                    set(t, "!?.", -3);
+                    set(t, "OW", 2);
+                    set(t, "I'", -6);
+                    set(t, "PR", -2);
+                }
+                set(3, "\xBB", -3);
+                set(3, "\xAB", -5);
+            }
+        };
+        static const Tables tables;
+        return tables.at[static_cast<std::size_t>((patched ? 2 : 0) + (font == 9 ? 1 : 0))][static_cast<std::size_t>(letter & 255)];
+    }
+    // The plain letters from place n on, up to the next control code, the end of the line or of the
+    // text shown: the same as the letter branch below, with whole numbers and each variable read
+    // once (a letter costs a tenth of a millisecond a frame there). Returns the next place; n itself
+    // when anything is unusual, and the branch below draws that letter.
+    struct {
+        const void *who = nullptr;
+        std::uint32_t serial = 0;
+        std::array<Value *, 11> at{};
+    } native_run_slots;
+    template <class DisplayScale>
+    [[gnu::noinline]] double native_writer_run(const InstancePtr &self, const InstancePtr &other, std::string_view text,
+                                               double n, bool halfsize, bool en, bool typer18,
+                                               DisplayScale &get_display_scale) {
+        if (halfsize || n < 1 || n > 1e6)
+            return n;
+        if (REGML_ENGINE_HAS_ANY("vtext", "myx", "writingxend", "spacing", "myfont", "mycolor", "shake", "myy", "htextscale",
+                                 "vtextscale", "stringpos", "extraSpacing", "spaceToAdd", "charDifference", "mySpacing"))
+            return n;
+        auto &vars = self->vars;
+        static constexpr std::array<const char *, 11> names{"vtext", "myx", "writingxend", "spacing", "myfont", "mycolor",
+                                                            "shake", "myy", "htextscale", "vtextscale", "stringpos"};
+        std::array<Value *, 11> v;
+        std::array<double, 11> d;
+        // Where they are, kept for the next run of the same text (a line has several).
+        auto &kept = native_run_slots;
+        if (kept.serial != vars.serial() || kept.who != &vars) {
+            kept.who = nullptr;
+            for (std::size_t k = 0; k < names.size(); ++k) {
+                const auto found = vars.find(names[k]);
+                if (found == vars.end())
+                    return n;
+                kept.at[k] = &found->second;
+            }
+            kept.who = &vars;
+            kept.serial = vars.serial();
+        }
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            v[k] = kept.at[k];
+            if (!native_plain(*v[k]))
+                return n;
+            d[k] = value_number(*v[k]);
+        }
+        const auto whole = [](double x) { return x > -30000 && x < 30000 && x == static_cast<int>(x); };
+        const double scale = value_number(get_display_scale());
+        if (value_truthy(*v[0]) || !whole(d[1]) || !(std::fabs(d[2]) < 1e6) || !whole(d[3]) || !whole(d[4]) ||
+            !(d[5] >= 0 && d[5] < 4294967296.0) || !whole(d[7]) ||
+            !(std::fabs(d[8]) < 1000) || !(std::fabs(d[9]) < 1000) || !(d[10] < 1e6) || !whole(scale) || scale < 1 ||
+            comparison_epsilon >= 0.5)
+            return n;
+        int at = static_cast<int>(n);
+        const int first = at, last = static_cast<int>(std::floor(d[10] + comparison_epsilon));
+        const int end_x = static_cast<int>(std::floor(d[2] + comparison_epsilon)); // past it: a new line
+        int x = static_cast<int>(d[1]);
+        const int spacing = static_cast<int>(d[3]), font = static_cast<int>(d[4]), y = static_cast<int>(d[7]);
+        const double shake = d[6], half = shake / 2.0;
+        // Shakes above 38 are not random: each letter goes round a circle (39 to 43; speech bubbles
+        // use 43), found by turning the writer's own direction and reading its hspeed and vspeed.
+        const bool circling = compare_numbers(shake, 38, 6, comparison_epsilon);
+        double turn_step = 0, direction = 0, speed = 0;
+        bool turning = false;
+        if (circling) {
+            const auto &cv = self->ensure_cached_vars();
+            if (!whole(shake) || !native_plain(*cv.direction) || !native_plain(*cv.speed) || !native_plain(*cv.hspeed) ||
+                !native_plain(*cv.vspeed) || REGML_ENGINE_HAS_ANY("direction", "speed", "hspeed", "vspeed"))
+                return n;
+            turning = shake == 39 || (shake >= 41 && shake <= 43);
+            turn_step = shake == 41 ? 10 : shake == 42 ? 20 : shake == 43 ? 30 : 0;
+            direction = value_number(*cv.direction);
+            speed = value_number(*cv.speed);
+        }
+        const bool nudged = en && (font == 8 || font == 9);
+        const int size = static_cast<int>(text.size());
+#if REGML_BLOCKSDS
+        const bool above = !dsi_subtext_bottom_only();
+        const auto color_id = static_cast<int>(d[5]);
+        bool below = !dsi_subtext_needs_writer(self.get());
+#else
+        constexpr bool above = true;
+#endif
+        bool ready = false;
+        for (; at <= last && at <= size; ++at) {
+            const int letter = static_cast<unsigned char>(text[static_cast<std::size_t>(at - 1)]);
+            if (writer_control(letter) || x > end_x)
+                break;
+#if REGML_BLOCKSDS
+            if (!below) // the first letter tells the lower screen where the text starts
+                return n;
+#endif
+            if (!ready) {
+                ready = true;
+                if (native_writer_patched) {
+                    const Value language = native_global_get("language");
+                    native_patched_set_font(*v[4], value_string_view(language), self, other);
+                } else {
+                    native_set_font(*v[4], self, other);
+                }
+                native_set_color(*v[5], self, other);
+            }
+            int letter_x = x;
+            if (en && typer18) {
+                switch (letter) {
+                case 'l': case 'i': case 'I': case '!': case '.': case '?': letter_x += 2; break;
+                case 'S': case 'D': case 'A': case '\'': letter_x += 1; break;
+                default: break;
+                }
+            }
+            double off_x = 0, off_y = 0;
+            if (!circling) {
+                const double r1 = canonical_double(random), r2 = canonical_double(random);
+                off_x = r1 * shake - half;
+                off_y = r2 * shake - half;
+            } else if (turning) {
+                const double turn = turn_step * at;
+                direction = shake == 39 ? direction + 10 : direction + turn;
+                if (above) {
+                    double sine = 0, cosine = 1; // only for the picture
+                    cosmetic_sincos(direction, sine, cosine);
+                    off_x = speed * cosine;
+                    off_y = -speed * sine;
+                    if (shake == 43) {
+                        off_x = off_x * 0.69999999999999996 + 10.0;
+                        off_y *= 0.69999999999999996;
+                    }
+                }
+                if (shake != 39)
+                    direction -= turn;
+            } else if (shake == 40) {
+                off_x = value_number(*self->ensure_cached_vars().hspeed);
+                off_y = value_number(*self->ensure_cached_vars().vspeed);
+            }
+            if (above) {
+                const double fx = std::nearbyint((letter_x + off_x) * scale) / scale;
+                const double fy = std::nearbyint((y + off_y) * scale) / scale;
+                const char letter_char = static_cast<char>(letter);
+                native_draw_letter(fx, fy, std::string_view(&letter_char, 1), d[8], d[9], 0, self, other);
+            }
+#if REGML_BLOCKSDS
+            dsi_subtext_letter_whole(self.get(), font, static_cast<unsigned>(letter), letter_x, y, color_id, d[8], d[9]);
+#endif
+            x = letter_x + spacing + (nudged ? writer_nudge(native_writer_patched, font, letter) : 0);
+        }
+        if (at == first)
+            return n;
+        *v[1] = static_cast<double>(x);
+        if (turning) {
+            const auto &cv = self->ensure_cached_vars();
+            const double rad = direction * 3.141592653589793 / 180;
+            *cv.direction = direction;
+            *cv.hspeed = speed * std::cos(rad);
+            *cv.vspeed = -speed * std::sin(rad);
+        }
+        if (native_writer_patched) {
+            // What the patch's spacing leaves (see the letter branch).
+            vars["spaceToAdd"] = std::int32_t{0};
+            vars["charDifference"] = std::int32_t{0};
+            vars["mySpacing"] = vars.at("spacing");
+            if (compare_numbers(at - 1, static_cast<double>(size) - 2.0, 5, comparison_epsilon))
+                vars["extraSpacing"] = std::int32_t{0};
+        }
+        native_writer_vars = {};
+        return at;
     }
 
     bool native_writer_draw(const InstancePtr &self, const InstancePtr &other) {
@@ -10343,7 +10661,11 @@ struct GameSession::Impl {
             }
             return display_scale;
         };
-        const auto newline = [&] { native_call(nf_script_execute, "script_execute", {std::int32_t{153}}, self, other); };
+        const auto newline = [&] {
+            if (battle_newline_code >= 0 && battle_newline(self, {}))
+                return;
+            native_call(nf_script_execute, "script_execute", {std::int32_t{153}}, self, other);
+        };
         // "en" in the game's event; "not ja" in the patch's (the same letter adjustments).
         const auto is_en = [&] {
             const Value language = native_global_get("language");
@@ -10394,6 +10716,12 @@ struct GameSession::Impl {
         };
         while (within(n)) {
             int ch = ch_at(n);
+            if (ch >= 0 && !writer_control(ch)) {
+                n = native_writer_run(self, other, text, n, halfsize, en, typer18, get_display_scale);
+                if (!within(n))
+                    break;
+                ch = ch_at(n);
+            }
             if (ch == '^' && ch_at(n + 1) != '0') {
                 n += 1;
             } else if (ch == '\\') {
@@ -14348,7 +14676,8 @@ struct GameSession::Impl {
                         if (objects[i].name == requested)
                             handle = make_handle(1, i);
                     for (std::size_t i = 0; i < assets.sprite_count() && !handle; ++i)
-                        if (assets.sprite_name(static_cast<int>(i)) == requested)
+                        if (assets.sprite_exists(static_cast<int>(i)) &&
+                            assets.sprite_name(static_cast<int>(i)) == requested)
                             handle = make_handle(2, i);
                     for (std::size_t i = 0; i < rooms.size() && !handle; ++i)
                         if (rooms[i].name == requested)
@@ -18023,7 +18352,9 @@ struct GameSession::Impl {
             }
             jump_48: // gen-jump
             if (name == "sprite_get_number")
-                return static_cast<double>(assets.sprite(static_cast<int>(n(0))).frames.size());
+                return assets.sprite_exists(static_cast<int>(n(0)))
+                           ? static_cast<double>(assets.sprite(static_cast<int>(n(0))).frames.size())
+                           : 0.0;
             jump_49: // gen-jump
             if (name == "sprite_duplicate")
                 return std::int32_t{assets.duplicate_sprite(number(args[0]))};
@@ -22040,8 +22371,9 @@ struct GameSession::Impl {
                     if (h == 0 && v == 0) {
                         store_double(*cv.speed, 0.0);
 #if REGML_DSI
-                    } else if (native_plink_object >= 0 && i->object == native_plink_object) {
-                        // Rain splashes: nothing reads their speed and direction, and working
+                    } else if ((native_plink_object >= 0 && i->object == native_plink_object) ||
+                               (native_ember_object >= 0 && i->object == native_ember_object)) {
+                        // Rain splashes, Asgore's embers: nothing reads their speed and direction, and working
                         // them out was most of what 60 of them cost.
 #endif
                     } else {
@@ -22975,7 +23307,8 @@ struct GameSession::Impl {
                 assets.draw_sprite(bg_canvas, sprite.sprite, sprite.frame, sprite.x + ox, sprite.y + oy,
                                    sprite.sx, sprite.sy, sprite.rotation, sprite.color & 0xffffffU,
                                    static_cast<double>(sprite.color >> 24) / 255.0);
-                const double frame_count = static_cast<double>(assets.sprite(sprite.sprite).frames.size());
+                const double frame_count =
+                    assets.sprite_exists(sprite.sprite) ? static_cast<double>(assets.sprite(sprite.sprite).frames.size()) : 0.0;
                 if (frame_count > 0 && sprite.speed != 0) {
                     const double fps = value_number(engine.at("room_speed"));
                     const double advance = sprite.speed_type == 0 ? sprite.speed / fps : sprite.speed;
@@ -23267,7 +23600,7 @@ struct GameSession::Impl {
 #endif
                     const int animated_object = i->object;
                     const double image_speed = value_number(*cv.image_speed);
-                    if (animated_sprite >= 0 && image_speed != 0) {
+                    if (animated_sprite >= 0 && image_speed != 0 && assets.sprite_exists(animated_sprite)) {
                         const auto frame_count = assets.sprite(animated_sprite).frames.size();
                         if (frame_count) {
                             const double count = static_cast<double>(frame_count),
@@ -23443,17 +23776,21 @@ struct GameSession::Impl {
             const bool keep_spatial_grid =
                 spatial_grid_built && spatial_frame_updates <= 32 + 16 * spatial_frame_queries;
             spatial_frame_updates = spatial_frame_queries = 0;
+            instance_renumbering.clear();
+            std::uint32_t staying = 0;
             std::erase_if(instances, [&](const auto &i) {
                 if (!i->alive) {
                     if (keep_spatial_grid)
                         remove_spatial_instance(*i);
                     unregister_instance_store(i);
+                    instance_renumbering.push_back(kInstanceGone);
                     return true;
                 }
+                instance_renumbering.push_back(staying++);
                 return false;
             });
             if (instances.size() != instance_count_before_cleanup) {
-                object_instance_index_dirty = true;
+                renumber_object_instance_index();
                 if (keep_spatial_grid) {
                     for (std::size_t index = 0; index < instances.size(); ++index)
                         instances[index]->spatial_order = index;

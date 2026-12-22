@@ -3152,6 +3152,21 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
     h = entry.h;
     return entry.texels.data();
 }
+// A picture of the attacks, on the lower screen; false: too large a place for the quick sums.
+bool GameAssets::draw_battle_region(const Region &r, int ox, int oy, double x, double y, double sx, double sy, double angle,
+                                    unsigned color, double alpha) {
+    if (r.w <= 0 || r.h <= 0 || !(alpha > 0.25))
+        return true; // so faint is not drawn there
+    const int placed = dsi_battle_place(r.tw, r.th, ox, oy, x, y, sx, sy, angle);
+    if (placed < 0)
+        return false;
+    if (placed > 0) {
+        int kw = 0, kh = 0;
+        if (const auto *texels = dsi_battle_texels(r, kw, kh))
+            dsi_battle_put(texels, kw, kh, color, alpha < 0.75);
+    }
+    return true;
+}
 #endif
 void GameAssets::blit(Canvas &canvas,
                       const Region &r,
@@ -3165,6 +3180,8 @@ void GameAssets::blit(Canvas &canvas,
 #if REGML_BLOCKSDS
     // The battle box, the heart and the bullets during a battle's attacks: drawn on the lower
     // screen instead, when they fall in its window.
+    if (dsi_battle_routing && dsi_battle_on() && draw_battle_region(r, 0, 0, x, y, sx, sy, angle, color, alpha))
+        return;
     if (dsi_battle_routing && r.w > 0 && r.h > 0 && dsi_battle_covers(x, y, r.tw * sx, r.th * sy, angle)) {
         int kw = 0, kh = 0;
         const auto *texels = dsi_battle_texels(r, kw, kh);
@@ -3615,6 +3632,9 @@ void GameAssets::draw_sprite(Canvas &canvas,
         return;
 #endif
 #if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_on() &&
+        draw_battle_region(r, r.tx - spr.ox, r.ty - spr.oy, x, y, sx, sy, angle, color, alpha))
+        return;
     if (angle == 0 &&
         draw_sprite_dsi_fast(canvas, r, region_index, spr.ox, spr.oy, x, y, sx, sy, color, alpha) == 1)
         return;
@@ -4161,7 +4181,8 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
     if (part_below && r.w > 0 && r.h > 0 && r.tw > 0 && r.th > 0) {
         const double px = x + (ix - left) * sx, py = y + (iy - top) * sy;
         const double ww = (ir - ix) * sx, wh = (ib - iy) * sy;
-        if (!dsi_battle_covers(px, py, ww, wh, 0))
+        const int placed = alpha > 0.25 ? dsi_battle_place(ir - ix, ib - iy, 0, 0, px, py, sx, sy, 0) : 0;
+        if (placed == 0 || (placed < 0 && !dsi_battle_covers(px, py, ww, wh, 0)))
             return;
         int kw = 0, kh = 0;
         const auto *texels = dsi_battle_texels(r, kw, kh);
@@ -4171,6 +4192,10 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
         const int cw = static_cast<int>((ir - ix) * kw / r.tw), ch = static_cast<int>((ib - iy) * kh / r.th);
         if (cw <= 0 || ch <= 0 || cx < 0 || cy < 0 || cx + cw > kw || cy + ch > kh)
             return;
+        if (placed > 0) {
+            dsi_battle_put(texels + cy * kw + cx, cw, ch, color, alpha < 0.75, kw);
+            return;
+        }
         dsi_battle_blit(texels + cy * kw + cx, cw, ch, px, py, ww, wh, 0, color, alpha, kw);
         return;
     }

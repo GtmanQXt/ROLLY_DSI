@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -252,6 +253,8 @@ struct Battle {
     double cx = 0, cy = 0;
     double sy = 96; // where cy shows: lower while a text box is up, so it does not cover the box
     double scale = kBattleScale; // lower-screen pixels per room unit: smaller for a wide box
+    // The same for dsi_battle_place: 16.16, the scale 2.30 and one over it 8.24.
+    std::int32_t cx16 = 0, cy16 = 0, sy16 = 0, scale30 = 0, inverse24 = 0;
     std::vector<std::uint8_t> buf; // 256x192 palette indices, drawn in RAM and copied at present
     // Rows drawn this step, and those the screen still shows from the last copy: only they are
     // cleared and copied.
@@ -313,11 +316,50 @@ void draw_letter(State &s, const Letter &l, const Placement &p) {
     const int dx = p.base_x + ((l.x - writer->origin_x - p.left) * p.fit + 128) / 256 + (g.offset * sx + 128) / 256;
     const int dy = p.base_y + ((l.y - writer->origin_y - p.top) * p.fit + 128) / 256;
     const int dw = std::max(1, (g.w * sx + 128) / 256), dh = std::max(1, (g.h * sy + 128) / 256);
-    std::array<std::uint16_t, 16> colors{};
-    for (int level = 1; level < 16; ++level)
-        colors[static_cast<std::size_t>(level)] = text_color(l.color & 0xFFFFFF, level);
+    static std::array<std::uint16_t, 16> colors{};
+    static int colors_of = -1;
+    if (colors_of != (l.color & 0xFFFFFF)) {
+        colors_of = l.color & 0xFFFFFF;
+        for (int level = 1; level < 16; ++level)
+            colors[static_cast<std::size_t>(level)] = text_color(colors_of, level);
+    }
     auto *px = screen();
+    // The letter's shades at this size, kept: a page of text is the same few dozen letters, and
+    // working them out divides for every pixel.
+    struct Shaped {
+        std::uint32_t key = 0; // font, character
+        std::uint16_t w = 0, h = 0;
+        std::array<std::uint8_t, 280> level;
+    };
+    static std::vector<Shaped> shaped;
+    const std::size_t area = static_cast<std::size_t>(dw) * static_cast<std::size_t>(dh);
+    const std::uint32_t key = (static_cast<std::uint32_t>(l.font) << 8 | (l.character & 255)) + 1;
+    Shaped *keep = nullptr;
+    if (area <= 280 && l.font >= 0 && l.font < 0x10000) {
+        if (shaped.empty())
+            shaped.resize(96);
+        keep = &shaped[(key * 2654435761u >> 16) % 96];
+        if (keep->key == key && keep->w == dw && keep->h == dh) {
+            const auto *level = keep->level.data();
+            const int x0 = std::max(0, kBorder - dx), x1 = std::min(dw, kWidth - kBorder - dx);
+            const int y0 = std::max(0, kBorder - dy), y1 = std::min(dh, kRows - kBorder - dy);
+            for (int y = y0; y < y1; ++y) {
+                const auto *from = level + y * dw;
+                auto *to = px + (dy + y) * kWidth + dx;
+                for (int x = x0; x < x1; ++x)
+                    if (from[x])
+                        to[x] = colors[from[x]];
+            }
+            return;
+        }
+        keep->key = key;
+        keep->w = static_cast<std::uint16_t>(dw);
+        keep->h = static_cast<std::uint16_t>(dh);
+        std::memset(keep->level.data(), 0, area);
+    }
     const auto put = [&](int x, int y, int v) {
+        if (keep)
+            keep->level[static_cast<std::size_t>(y * dw + x)] = static_cast<std::uint8_t>(v);
         const int tx = dx + x, ty = dy + y;
         if (v && inside(tx, ty))
             px[ty * kWidth + tx] = colors[static_cast<std::size_t>(v)];
@@ -803,6 +845,29 @@ void dsi_subtext_letter(const void *writer, double origin_x, double origin_y, do
     }
 }
 
+void dsi_subtext_letter_whole(const void *writer, int font, unsigned character, int x, int y, int color, double scale_x,
+                              double scale_y) noexcept {
+    auto *s = g_state;
+    if (!s || s->letters.size() >= 2048)
+        return;
+    // A run of letters shares its scale: rounded once.
+    static double last_x = 0, last_y = 0;
+    static int whole_x = 0, whole_y = 0;
+    if (scale_x != last_x || scale_y != last_y) {
+        const auto round = [](double v) { return v > 0 ? static_cast<int>(std::lround(std::min(v, 8.0) * 256)) : 0; };
+        whole_x = round(scale_x);
+        whole_y = round(scale_y);
+        last_x = scale_x;
+        last_y = scale_y;
+    }
+    if (!(scale_x > 0) || !(scale_y > 0))
+        return;
+    try {
+        s->letters.push_back(Letter{writer, x, y, font, character, color, whole_x, whole_y});
+    } catch (const std::bad_alloc &) {
+    }
+}
+
 bool dsi_subtext_needs_writer(const void *writer) noexcept {
     return g_state && !writer_of(*g_state, writer);
 }
@@ -1084,6 +1149,11 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
     g_battle.sy = 96;
     if (s->shown_box_bottom > 0)
         g_battle.sy = std::round(std::max(96.0, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
+    g_battle.cx16 = static_cast<std::int32_t>(std::clamp(g_battle.cx, -4000.0, 4000.0) * 65536);
+    g_battle.cy16 = static_cast<std::int32_t>(std::clamp(g_battle.cy, -4000.0, 4000.0) * 65536);
+    g_battle.sy16 = static_cast<std::int32_t>(g_battle.sy * 65536);
+    g_battle.scale30 = static_cast<std::int32_t>(g_battle.scale * 1073741824.0);
+    g_battle.inverse24 = static_cast<std::int32_t>(std::min(16777216.0 / g_battle.scale, 2147483647.0));
     // The rows drawn last step (the buffer is all black but for them).
     if (g_battle.top < g_battle.bottom)
         std::memset(g_battle.buf.data() + g_battle.top * kWidth, 0,
@@ -1139,94 +1209,208 @@ static inline bool battle_span(std::int32_t a32, std::int32_t d32, std::uint32_t
     return k0 < k1;
 }
 
+namespace {
+__attribute__((target("arm"))) void battle_stretch(const unsigned short *texels, int stride, int left, int top, int right,
+                                                   int bottom, std::int32_t row_u, std::int32_t row_v, std::int32_t du_dx,
+                                                   std::int32_t dv_dy, std::uint32_t limit_u, std::uint32_t limit_v, unsigned tint,
+                                                   bool dither) noexcept {
+    int k0 = 0, k1 = right - left;
+    if (!battle_span(row_u, du_dx, limit_u, k0, k1))
+        return;
+    // Where each texel's pixels end.
+    struct Run {
+        std::uint16_t column, end;
+    };
+    Run runs[kWidth];
+    int count = 0;
+    std::int32_t u = row_u + k0 * du_dx;
+    for (int dx = left + k0; dx < left + k1; ++dx, u += du_dx) {
+        const auto column = static_cast<std::uint16_t>(u >> 16);
+        if (count == 0 || runs[count - 1].column != column)
+            runs[count++].column = column;
+        runs[count - 1].end = static_cast<std::uint16_t>(dx + 1);
+    }
+    const unsigned tr = (tint & 0xFF) + 1, tg = ((tint >> 8) & 0xFF) + 1, tb = ((tint >> 16) & 0xFF) + 1;
+    std::int32_t v = row_v;
+    for (int dy = top; dy < bottom; ++dy, v += dv_dy) {
+        if (static_cast<std::uint32_t>(v) >= limit_v)
+            continue;
+        const unsigned short *const row = texels + (v >> 16) * stride;
+        std::uint8_t *const out = g_battle.buf.data() + dy * kWidth;
+        // The pixels kept of each four when half of them are drawn: those of an even column on an even row.
+        const std::uint32_t keep = dither ? (dy & 1 ? 0x00FF00FFu : 0xFF00FF00u) : 0;
+        int dx = left + k0;
+        for (int k = 0; k < count; ++k) {
+            const unsigned t = row[runs[k].column];
+            const int end = runs[k].end;
+            if (!(t & 0x8000)) {
+                dx = end;
+                continue;
+            }
+            const unsigned r = (t & 31) * tr >> 8, g = ((t >> 5) & 31) * tg >> 8, b = ((t >> 10) & 31) * tb >> 8;
+            const std::uint32_t color = (((r >> 2) << 5) | ((g >> 2) << 2) | (b >> 3)) * 0x01010101u;
+            const auto pixel = [&] {
+                if (!dither || !((dx ^ dy) & 1))
+                    out[dx] = static_cast<std::uint8_t>(color);
+                ++dx;
+            };
+            while (dx < end && (reinterpret_cast<std::uintptr_t>(out + dx) & 3))
+                pixel();
+            for (; dx + 4 <= end; dx += 4) {
+                auto *const word = reinterpret_cast<std::uint32_t *>(out + dx);
+                *word = keep ? (*word & keep) | (color & ~keep) : color;
+            }
+            while (dx < end)
+                pixel();
+        }
+    }
+}
+// While set, what is drawn goes behind what was drawn since (see dsi_battle_behind): a bit per
+// pixel already taken.
+std::uint32_t g_taken[192][kWidth / 32];
+bool g_behind = false;
+__attribute__((target("arm"))) void battle_raster_behind(const unsigned short *texels, int stride, int left, int top, int right,
+                                                         int bottom, std::int32_t row_u, std::int32_t row_v, std::int32_t du_dx,
+                                                         std::int32_t dv_dy, std::uint32_t limit_u, std::uint32_t limit_v,
+                                                         unsigned tint, bool dither) noexcept {
+    int k0 = 0, k1 = right - left;
+    if (!battle_span(row_u, du_dx, limit_u, k0, k1))
+        return;
+    const unsigned tr = (tint & 0xFF) + 1, tg = ((tint >> 8) & 0xFF) + 1, tb = ((tint >> 16) & 0xFF) + 1;
+    std::uint8_t lut_r[32], lut_g[32], lut_b[32];
+    for (unsigned k = 0; k < 32; ++k) {
+        lut_r[k] = static_cast<std::uint8_t>(((k * tr >> 8) >> 2) << 5);
+        lut_g[k] = static_cast<std::uint8_t>(((k * tg >> 8) >> 2) << 2);
+        lut_b[k] = static_cast<std::uint8_t>((k * tb >> 8) >> 3);
+    }
+    const int first = left + k0, last = left + k1; // last > first
+    const int first_word = first >> 5, last_word = (last - 1) >> 5;
+    // A texel row serves several pixel rows (the strips are stretched up to 24 times): its
+    // colours and which of its pixels are opaque are worked out once.
+    alignas(4) std::uint8_t colors[kWidth];
+    std::uint32_t solid[kWidth / 32];
+    int ready = -1;
+    // Where the pixels of each texel column end.
+    struct Run {
+        std::int16_t column, end;
+    } runs[kWidth];
+    int count = 0;
+    {
+        std::int32_t u = row_u + k0 * du_dx;
+        int column = -1;
+        for (int dx = first; dx < last; ++dx, u += du_dx)
+            if (u >> 16 != column) {
+                if (count)
+                    runs[count - 1].end = static_cast<std::int16_t>(dx);
+                column = u >> 16;
+                runs[count++].column = static_cast<std::int16_t>(column);
+            }
+        runs[count - 1].end = static_cast<std::int16_t>(last);
+    }
+    std::int32_t v = row_v;
+    for (int dy = top; dy < bottom; ++dy, v += dv_dy) {
+        if (static_cast<std::uint32_t>(v) >= limit_v)
+            continue;
+        std::uint32_t *const taken = g_taken[dy];
+        const std::uint32_t lattice = !dither ? ~0u : dy & 1 ? 0xAAAAAAAAu : 0x55555555u;
+        if (const int texel_row = v >> 16; texel_row != ready) {
+            ready = texel_row;
+            const unsigned short *const row = texels + texel_row * stride;
+            for (int w = first_word; w <= last_word; ++w)
+                solid[w] = 0;
+            int dx = first;
+            for (int k = 0; k < count; ++k) {
+                const int end = runs[k].end;
+                const unsigned t = row[runs[k].column];
+                if (t & 0x8000) {
+                    const auto color = static_cast<std::uint8_t>(lut_r[t & 31] | lut_g[(t >> 5) & 31] | lut_b[(t >> 10) & 31]);
+                    for (int at = dx; at < end; ++at)
+                        colors[at] = color;
+                    for (int at = dx; at < end;) { // the run's bits, a word at a time
+                        const int stop = std::min(end, (at | 31) + 1);
+                        solid[at >> 5] |= (~0u >> (32 - (stop - at))) << (at & 31);
+                        at = stop;
+                    }
+                }
+                dx = end;
+            }
+        }
+        std::uint8_t *const out = g_battle.buf.data() + dy * kWidth;
+        for (int w = first_word; w <= last_word; ++w) {
+            const std::uint32_t had = taken[w];
+            std::uint32_t take = solid[w] & lattice & ~had;
+            if (!take)
+                continue;
+            taken[w] = had | take;
+            // Four pixels at a time: each bit becomes a byte's mask.
+            auto *to = reinterpret_cast<std::uint32_t *>(out + (w << 5));
+            const auto *from = reinterpret_cast<const std::uint32_t *>(colors + (w << 5));
+            for (; take; take >>= 4, ++to, ++from) {
+                std::uint32_t four = take & 15;
+                if (!four)
+                    continue;
+                four = (four | four << 7 | four << 14 | four << 21) & 0x01010101u;
+                four = (four << 8) - four;
+                *to = (*to & ~four) | (*from & four);
+            }
+        }
+    }
+}
+// Draws the pixels [left, right) by [top, bottom) of the battle window from a texture: the texel
+// (16.16) of the first pixel's centre and its steps along a row and a column.
 // ARM code: the per-pixel loops run several times faster than in Thumb.
-__attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels, int w, int h, double x,
-                                                    double y, double world_w, double world_h, double angle,
-                                                    unsigned tint, double alpha, int stride) noexcept {
-    if (stride <= 0)
-        stride = w;
-    if (!g_battle.on || g_battle.buf.empty() || !texels || w <= 0 || h <= 0 || !(alpha > 0.25) ||
-        !std::isfinite(x + y + world_w + world_h + angle) || std::fabs(world_w) < 1e-6 ||
-        std::fabs(world_h) < 1e-6)
-        return;
-    const auto b = battle_box(x, y, world_w, world_h, angle);
-    const int left = std::max(0, static_cast<int>(std::floor(b.left)));
-    const int top = std::max(0, static_cast<int>(std::floor(b.top)));
-    const int right = std::min(kWidth, static_cast<int>(std::ceil(b.right)));
-    const int bottom = std::min(192, static_cast<int>(std::ceil(b.bottom)));
-    if (left >= right || top >= bottom)
-        return;
+__attribute__((target("arm"))) void battle_raster(const unsigned short *texels, int stride, int w, int h, int left, int top,
+                                                  int right, int bottom, std::int32_t row_u, std::int32_t row_v,
+                                                  std::int32_t du_dx, std::int32_t du_dy, std::int32_t dv_dx,
+                                                  std::int32_t dv_dy, unsigned tint, bool dither) noexcept {
     g_battle.top = std::min(g_battle.top, top);
     g_battle.bottom = std::max(g_battle.bottom, bottom);
     // GameMaker's colour is 0xBBGGRR; a white tint changes nothing.
     const bool tinted = (tint & 0xFFFFFF) != 0xFFFFFF;
-    // Half-faded sprites (fading bullets, blasters) draw every other pixel.
-    const bool dither = alpha < 0.75;
+    const bool turned = du_dy != 0 || dv_dx != 0;
+    const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
     const auto to_index = [](unsigned t) {
         return static_cast<std::uint8_t>(((t & 0x1C) << 3) | ((t >> 5) & 0x1C) | ((t >> 13) & 3));
     };
-    if (angle == 0 && !tinted && !dither) {
-        // Most bullets: no turn, tint or fade. Texel steps in 16.16, one texel row per pixel row.
-        const double inv = 1.0 / g_battle.scale;
-        const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
-        const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
-        const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
-        const auto u0 = static_cast<std::int32_t>(std::floor(px * ku));
-        std::int32_t v = static_cast<std::int32_t>(std::floor(py * kv));
-        const auto du = static_cast<std::int32_t>(inv * ku), dv = static_cast<std::int32_t>(inv * kv);
-        const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
+    if (g_behind && !turned && du_dx != 0) {
+        battle_raster_behind(texels, stride, left, top, right, bottom, row_u, row_v, du_dx, dv_dy, limit_u, limit_v, tint, dither);
+        return;
+    }
+    if (!turned && du_dx > 0 && du_dx < 0x5000) {
+        // Few texels stretched wide (veils over the whole screen, the box's sides): the pixels of
+        // a texel are filled together, four at a time.
+        battle_stretch(texels, stride, left, top, right, bottom, row_u, row_v, du_dx, dv_dy, limit_u, limit_v, tint, dither);
+        return;
+    }
+    if (!turned && !tinted && !dither) {
+        // Most bullets: no turn, tint or fade. One texel row per pixel row.
         // The pixel columns whose texel column is inside the texture, found once.
+        std::int32_t v = row_v;
         int first = left, last = right;
-        if (du != 0) {
+        if (du_dx != 0) {
             int k0 = 0, k1 = right - left;
-            if (!battle_span(u0, du, limit_u, k0, k1))
+            if (!battle_span(row_u, du_dx, limit_u, k0, k1))
                 return;
             first = left + k0;
             last = left + k1;
+        } else if (static_cast<std::uint32_t>(row_u) >= limit_u) {
+            return;
         }
-        const std::int32_t u_first = u0 + (first - left) * du;
-        for (int dy = top; dy < bottom; ++dy, v += dv) {
+        const std::int32_t u_first = row_u + (first - left) * du_dx;
+        for (int dy = top; dy < bottom; ++dy, v += dv_dy) {
             if (static_cast<std::uint32_t>(v) >= limit_v)
                 continue;
             const unsigned short *row = texels + (v >> 16) * stride;
-            std::uint8_t *out = g_battle.buf.data() + dy * kWidth;
-            std::int32_t u = u_first;
-            if (du != 0) {
-                std::uint8_t *o = out + first;
-                std::uint8_t *const end = out + last;
-                for (; o < end; ++o, u += du) {
-                    const unsigned t = row[u >> 16];
-                    if (t & 0x8000)
-                        *o = to_index(t);
-                }
-                continue;
-            }
-            for (int dx = first; dx < last; ++dx, u += du) {
-                if (static_cast<std::uint32_t>(u) >= limit_u)
-                    continue;
+            std::uint8_t *o = g_battle.buf.data() + dy * kWidth + first;
+            std::uint8_t *const end = o + (last - first);
+            for (std::int32_t u = u_first; o < end; ++o, u += du_dx) {
                 const unsigned t = row[u >> 16];
                 if (t & 0x8000)
-                    out[dx] = to_index(t);
+                    *o = to_index(t);
             }
         }
         return;
     }
-    double c = 1, sn = 0;
-    if (angle != 0) {
-        const double rad = angle * 3.141592653589793 / 180.0;
-        c = std::cos(rad);
-        sn = std::sin(rad);
-    }
-    // Texel coordinates (16.16) of a pixel's centre, and their steps along a row and a column.
-    const double inv = 1.0 / g_battle.scale;
-    const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
-    const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
-    const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
-    std::int32_t row_u = static_cast<std::int32_t>(std::floor((px * c - py * sn) * ku));
-    std::int32_t row_v = static_cast<std::int32_t>(std::floor((px * sn + py * c) * kv));
-    const auto du_dx = static_cast<std::int32_t>(c * inv * ku), du_dy = static_cast<std::int32_t>(-sn * inv * ku);
-    const auto dv_dx = static_cast<std::int32_t>(sn * inv * kv), dv_dy = static_cast<std::int32_t>(c * inv * kv);
-    const auto limit_u = static_cast<std::uint32_t>(w) << 16, limit_v = static_cast<std::uint32_t>(h) << 16;
     const unsigned tr = (tint & 0xFF) + 1, tg = ((tint >> 8) & 0xFF) + 1, tb = ((tint >> 16) & 0xFF) + 1;
     // One loop per case, so nothing in it is a soft-float compare (GCC re-evaluated alpha < 0.75
     // for every pixel when dither was a plain bool).
@@ -1249,6 +1433,10 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
                 if (!(t & 0x8000))
                     continue;
                 unsigned r = t & 31, g = (t >> 5) & 31, bl = (t >> 10) & 31;
+                if (!Tinted) {
+                    out[dx] = to_index(t);
+                    continue;
+                }
                 if (Tinted) {
                     r = r * tr >> 8;
                     g = g * tg >> 8;
@@ -1258,7 +1446,7 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
             }
         }
     };
-    if (angle == 0 && du_dx != 0 && dv_dx == 0 && du_dy == 0) {
+    if (!turned && du_dx != 0) {
         // Not turned (Asriel's rainbow strips, faded or tinted bullets): the texel column of each
         // pixel column is the same on every row, so the columns inside the texture are found
         // once, and the colour goes through three small tables instead of a tint per pixel.
@@ -1306,6 +1494,167 @@ __attribute__((target("arm"))) void dsi_battle_blit(const unsigned short *texels
         tinted ? run.template operator()<true, true>() : run.template operator()<true, false>();
     else
         tinted ? run.template operator()<false, true>() : run.template operator()<false, false>();
+}
+// Degrees to the cosine and sine, 2.30: a turn's rotated bullets keep their angles.
+struct BattleTurn {
+    double angle = 0;
+    std::int32_t c = 1 << 30, s = 0;
+};
+const BattleTurn &battle_turn(double angle) noexcept {
+    static BattleTurn cache[256];
+    const auto bits = std::bit_cast<std::uint64_t>(angle);
+    auto &slot = cache[((static_cast<std::uint32_t>(bits) ^ static_cast<std::uint32_t>(bits >> 32)) * 2654435761u) >> 24];
+    if (slot.angle != angle) {
+        const double rad = angle * 3.141592653589793 / 180.0;
+        slot = {angle, static_cast<std::int32_t>(std::lround(std::cos(rad) * 1073741824.0)),
+                static_cast<std::int32_t>(std::lround(std::sin(rad) * 1073741824.0))};
+    }
+    return slot;
+}
+// A double under 16384 as 16.16, without the soft-float library; bad is set for a larger one.
+__attribute__((target("arm"), always_inline)) inline std::int32_t battle_fix(double value, bool &bad) noexcept {
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    const auto high = static_cast<std::uint32_t>(bits >> 32);
+    const int e = static_cast<int>((high >> 20) & 0x7FF) - 1023;
+    if (e >= 14) {
+        bad = true;
+        return 0;
+    }
+    if (e < -16)
+        return 0;
+    const std::uint32_t mantissa = ((high & 0xFFFFF) | 0x100000) << 11 | static_cast<std::uint32_t>(bits) >> 21;
+    const auto size = static_cast<std::int32_t>(mantissa >> (15 - e));
+    return high >> 31 ? -size : size;
+}
+struct BattlePlace {
+    std::int32_t x = 0, y = 0, w = 0, h = 0; // the picture's corner and size, room units 16.16
+    int left = 0, top = 0, right = 0, bottom = 0;
+    const BattleTurn *turn = nullptr; // null: not turned
+} g_place;
+} // namespace
+
+// Where a picture of tw by th texels goes, its corner ox, oy texels from the point x, y it turns
+// about. 0: outside the window; 1: inside, dsi_battle_put draws it; -1: numbers too large for
+// this, dsi_battle_covers and dsi_battle_blit do it. (Those two took 0.16 ms a bullet in software
+// floats, most of a turn's frame when there are many.)
+__attribute__((target("arm"))) int dsi_battle_place(int tw, int th, int ox, int oy, double x, double y, double sx, double sy,
+                                                    double angle) noexcept {
+    if (!g_battle.on)
+        return 0;
+    bool bad = false;
+    const std::int32_t px = battle_fix(x, bad), py = battle_fix(y, bad), fx = battle_fix(sx, bad), fy = battle_fix(sy, bad);
+    const std::int64_t ww = static_cast<std::int64_t>(fx) * tw, hh = static_cast<std::int64_t>(fy) * th,
+                       oxx = static_cast<std::int64_t>(fx) * ox, oyy = static_cast<std::int64_t>(fy) * oy;
+    constexpr std::int64_t kLimit = std::int64_t{1} << 29;
+    const auto small = [](std::int64_t v) { return v < kLimit && v > -kLimit; };
+    if (bad || !small(ww) || !small(hh) || !small(oxx) || !small(oyy) || !small(px) || !small(py))
+        return -1;
+    auto &p = g_place;
+    p.w = static_cast<std::int32_t>(ww);
+    p.h = static_cast<std::int32_t>(hh);
+    if (p.w == 0 || p.h == 0)
+        return 0;
+    std::int32_t x0, y0, x1, y1;
+    if (angle == 0) {
+        p.turn = nullptr;
+        p.x = px + static_cast<std::int32_t>(oxx);
+        p.y = py + static_cast<std::int32_t>(oyy);
+        x0 = std::min(p.x, p.x + p.w);
+        x1 = std::max(p.x, p.x + p.w);
+        y0 = std::min(p.y, p.y + p.h);
+        y1 = std::max(p.y, p.y + p.h);
+    } else {
+        const auto &t = battle_turn(angle);
+        p.turn = &t;
+        const auto by = [](std::int64_t v, std::int32_t k) { return static_cast<std::int32_t>(v * k >> 30); };
+        p.x = px + by(oxx, t.c) + by(oyy, t.s);
+        p.y = py - by(oxx, t.s) + by(oyy, t.c);
+        const std::int32_t wc = by(ww, t.c), ws = by(ww, t.s), hc = by(hh, t.c), hs = by(hh, t.s);
+        x0 = p.x + std::min(wc, std::int32_t{0}) + std::min(hs, std::int32_t{0});
+        x1 = p.x + std::max(wc, std::int32_t{0}) + std::max(hs, std::int32_t{0});
+        y0 = p.y + std::min<std::int32_t>(-ws, std::int32_t{0}) + std::min(hc, std::int32_t{0});
+        y1 = p.y + std::max<std::int32_t>(-ws, std::int32_t{0}) + std::max(hc, std::int32_t{0});
+    }
+    const auto screen = [](std::int32_t at, std::int32_t centre, std::int32_t shown) {
+        return static_cast<std::int32_t>(static_cast<std::int64_t>(at - centre) * g_battle.scale30 >> 30) + shown;
+    };
+    p.left = std::max<std::int32_t>(0, screen(x0, g_battle.cx16, (kWidth / 2) << 16) >> 16);
+    p.right = std::min<std::int32_t>(kWidth, (screen(x1, g_battle.cx16, (kWidth / 2) << 16) + 65535) >> 16);
+    if (p.left >= p.right)
+        return 0;
+    p.top = std::max<std::int32_t>(0, screen(y0, g_battle.cy16, g_battle.sy16) >> 16);
+    p.bottom = std::min<std::int32_t>(192, (screen(y1, g_battle.cy16, g_battle.sy16) + 65535) >> 16);
+    return p.top < p.bottom ? 1 : 0;
+}
+
+__attribute__((target("arm"))) void dsi_battle_put(const unsigned short *texels, int w, int h, unsigned tint,
+                                                   bool dither, int stride) noexcept {
+    if (g_battle.buf.empty() || !texels || w <= 0 || h <= 0)
+        return;
+    const auto &p = g_place;
+    // Texels per room unit, 12.20: bullets of a kind share it, and the division is a slow one.
+    struct Ratio {
+        int texels = 0;
+        std::int32_t size = 0, ratio = 0;
+    };
+    static Ratio ratios[16];
+    const auto ratio = [](int count, std::int32_t size) {
+        auto &slot = ratios[(static_cast<unsigned>(size >> 12) ^ static_cast<unsigned>(size >> 17) ^ static_cast<unsigned>(count)) & 15u];
+        if (slot.texels != count || slot.size != size)
+            slot = {count, size, static_cast<std::int32_t>(std::clamp<std::int64_t>((static_cast<std::int64_t>(count) << 36) / size,
+                                                                                   -0x7FFFFFFF, 0x7FFFFFFF))};
+        return slot.ratio;
+    };
+    const std::int32_t ku = ratio(w, p.w), kv = ratio(h, p.h);
+    const auto du = static_cast<std::int32_t>(static_cast<std::int64_t>(g_battle.inverse24) * ku >> 28),
+               dv = static_cast<std::int32_t>(static_cast<std::int64_t>(g_battle.inverse24) * kv >> 28);
+    // The first pixel's centre, from the picture's corner.
+    const std::int32_t px = static_cast<std::int32_t>(static_cast<std::int64_t>(2 * p.left + 1 - kWidth) * g_battle.inverse24 >> 9) +
+                            g_battle.cx16 - p.x,
+                       py = static_cast<std::int32_t>((static_cast<std::int64_t>((2 * p.top + 1) << 15) - g_battle.sy16) *
+                                                          g_battle.inverse24 >> 24) +
+                            g_battle.cy16 - p.y;
+    const auto texel = [](std::int32_t at, std::int32_t k) { return static_cast<std::int32_t>(static_cast<std::int64_t>(at) * k >> 20); };
+    if (!p.turn) {
+        battle_raster(texels, stride > 0 ? stride : w, w, h, p.left, p.top, p.right, p.bottom, texel(px, ku), texel(py, kv), du, 0, 0, dv, tint, dither);
+        return;
+    }
+    const auto by = [](std::int32_t v, std::int32_t k) { return static_cast<std::int32_t>(static_cast<std::int64_t>(v) * k >> 30); };
+    const std::int32_t c = p.turn->c, sn = p.turn->s;
+    battle_raster(texels, stride > 0 ? stride : w, w, h, p.left, p.top, p.right, p.bottom, texel(by(px, c) - by(py, sn), ku),
+                  texel(by(px, sn) + by(py, c), kv), by(du, c), -by(du, sn), by(dv, sn), by(dv, c), tint, dither);
+}
+
+void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w, double world_h,
+                     double angle, unsigned tint, double alpha, int stride) noexcept {
+    if (stride <= 0)
+        stride = w;
+    if (!g_battle.on || g_battle.buf.empty() || !texels || w <= 0 || h <= 0 || !(alpha > 0.25) ||
+        !std::isfinite(x + y + world_w + world_h + angle) || std::fabs(world_w) < 1e-6 ||
+        std::fabs(world_h) < 1e-6)
+        return;
+    const auto b = battle_box(x, y, world_w, world_h, angle);
+    const int left = std::max(0, static_cast<int>(std::floor(b.left)));
+    const int top = std::max(0, static_cast<int>(std::floor(b.top)));
+    const int right = std::min(kWidth, static_cast<int>(std::ceil(b.right)));
+    const int bottom = std::min(192, static_cast<int>(std::ceil(b.bottom)));
+    if (left >= right || top >= bottom)
+        return;
+    double c = 1, sn = 0;
+    if (angle != 0) {
+        const double rad = angle * 3.141592653589793 / 180.0;
+        c = std::cos(rad);
+        sn = std::sin(rad);
+    }
+    const double inv = 1.0 / g_battle.scale;
+    const double ku = w / world_w * 65536.0, kv = h / world_h * 65536.0;
+    const double px = (left + 0.5 - kWidth / 2.0) * inv + g_battle.cx - x;
+    const double py = (top + 0.5 - g_battle.sy) * inv + g_battle.cy - y;
+    // Half-faded sprites (fading bullets, blasters) draw every other pixel.
+    battle_raster(texels, stride, w, h, left, top, right, bottom, static_cast<std::int32_t>(std::floor((px * c - py * sn) * ku)),
+                  static_cast<std::int32_t>(std::floor((px * sn + py * c) * kv)), static_cast<std::int32_t>(c * inv * ku),
+                  static_cast<std::int32_t>(-sn * inv * ku), static_cast<std::int32_t>(sn * inv * kv),
+                  static_cast<std::int32_t>(c * inv * kv), tint, alpha < 0.75);
 }
 
 namespace {
@@ -1479,6 +1828,11 @@ void battle_line_px(double x1, double y1, double x2, double y2, double width_px,
 }
 } // namespace
 
+void dsi_battle_behind(bool on) noexcept {
+    if (on)
+        std::memset(g_taken, 0, sizeof g_taken);
+    g_behind = on;
+}
 void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
                      double alpha) noexcept {
     if (!g_battle.on || !std::isfinite(left + top + right + bottom))
@@ -1607,6 +1961,7 @@ void dsi_subtext_frame_begin() noexcept {}
 void dsi_subtext_letter(const void *, double, double, double, double, int, unsigned, double, double, int, double,
                         double, double) noexcept {}
 bool dsi_subtext_needs_writer(const void *) noexcept { return false; }
+void dsi_subtext_letter_whole(const void *, int, unsigned, int, int, int, double, double) noexcept {}
 bool dsi_subtext_writer_drawing = false;
 bool dsi_subtext_fallback_writer = false;
 void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double) noexcept {}
@@ -1624,7 +1979,10 @@ void dsi_subtext_release_console() noexcept {}
 void dsi_battle_set(bool, double, double, double, double) noexcept {}
 bool dsi_battle_on() noexcept { return false; }
 bool dsi_battle_routing = false;
+void dsi_battle_behind(bool) noexcept {}
 bool dsi_battle_covers(double, double, double, double, double) noexcept { return false; }
+int dsi_battle_place(int, int, int, int, double, double, double, double, double) noexcept { return 0; }
+void dsi_battle_put(const unsigned short *, int, int, unsigned, bool, int) noexcept {}
 void dsi_battle_rect(double, double, double, double, bool, unsigned, double) noexcept {}
 void dsi_battle_line(double, double, double, double, double, unsigned, double) noexcept {}
 void dsi_battle_triangle(double, double, double, double, double, double, bool, unsigned, double) noexcept {}

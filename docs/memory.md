@@ -570,3 +570,16 @@ Medido en el simulador (`tools/sim`), no en una consola.
 - **Fondo de lava** (obj_hotlandparalava): 33 ms menos por frame.
 - 61 salas de Waterfall: media 22,3 -> 16,0 ms; ninguna peor. Quedan sobre 28 ms: waterfall 29,1, nicecream 28,3, water16A 29,6.
 - Pendiente: Mettaton EX (grupo 81, 35 ms), Asgore (101, 66 ms), Asriel (255, 55 ms), grupo 36 (obj_iceteeth, 46 ms).
+
+## v70
+
+Combates. Medido en el simulador (grupos de ataque de 900 frames), no en una consola.
+
+- **Sprites de combate:** su sitio, recorte y giro en la pantalla de abajo se calculan en enteros (`dsi_battle_place` / `dsi_battle_put`). Los velos y bordes estirados se rellenan de 4 en 4 pixeles (un velo negro a pantalla completa costaba 8 ms). El fondo de Asriel se pinta de delante a atras y cada pixel se calcula una vez (`dsi_battle_behind`).
+- **Nativos nuevos** en `src/battle_natives.inc`: huesos, blasters, balas y cuerpos de los enemigos, caja de combate, barra de vida (tambien la del parche en espanol), texto (salto de linea, Step y alarma del escritor).
+- **`var_slots`:** una variable que aun no existia la primera vez se quedaba como ausente y el nativo no volvia a correr. Ahora se busca otra vez si la tabla crece.
+- **Indice de instancias:** cuando muere un objeto se renumera en vez de rehacerse (3 ms con 300 balas). Vale para todo el juego.
+- **Cierre corregido:** buscar un recurso por nombre fallaba si `sprite_delete` habia dejado un hueco. Con el parche en espanol cerraba el combate de Monster Kid.
+- **112 grupos de ataque:** media 25,3 -> 16,0 ms; frames sobre 28 ms 24935 -> 4520; ninguno empeora. Con media sobre 28 ms habia 33 y quedan 2: Asgore (101, 44,3) y Asriel final (256, 28,9). Picos: Asriel (255) llega a ~50 ms en el ataque con el fondo de tiras.
+- 61 salas de Waterfall: media 16,0 -> 14,2 ms.
+- Comprobado en PC: los 112 combates dan las mismas variables e imagen con y sin nativos, en ingles y con el parche en espanol; 336 salas iguales.
