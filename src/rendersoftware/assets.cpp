@@ -119,10 +119,12 @@ struct DsiBattleTexels {
     std::vector<std::uint16_t> texels;
     std::uint32_t last_use = 0;
     int w = 0, h = 0; // texels kept (fewer than the region's for a huge one)
+    DsiBattlePacked packed; // the same in the lower screen's colours, once drawn a few times
 };
 std::unordered_map<std::uint64_t, DsiBattleTexels> s_dsi_battle_texels;
 std::size_t s_dsi_battle_texel_bytes = 0;
 std::uint32_t s_dsi_battle_texel_clock = 0;
+DsiBattleTexels *s_dsi_battle_last = nullptr; // what dsi_battle_texels gave last
 #endif
 std::list<std::uint64_t> s_dsi_ram_lru;
 std::size_t s_dsi_ram_bytes = 0;
@@ -3230,17 +3232,18 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
             for (auto it = s_dsi_battle_texels.begin(); it != s_dsi_battle_texels.end(); ++it)
                 if (it->second.last_use < oldest->second.last_use)
                     oldest = it;
-            s_dsi_battle_texel_bytes -= oldest->second.texels.size() * sizeof(std::uint16_t);
+            s_dsi_battle_texel_bytes -= (oldest->second.texels.size() + oldest->second.packed.data.size()) * sizeof(std::uint16_t);
             s_dsi_battle_texels.erase(oldest);
         }
         try {
-            found = s_dsi_battle_texels.emplace(key, DsiBattleTexels{std::move(texels), 0, kw, kh}).first;
+            found = s_dsi_battle_texels.emplace(key, DsiBattleTexels{std::move(texels), 0, kw, kh, {}}).first;
             s_dsi_battle_texel_bytes += bytes;
         } catch (const std::bad_alloc &) {
             return nullptr;
         }
     }
     auto &entry = found->second;
+    s_dsi_battle_last = &entry;
     entry.last_use = ++s_dsi_battle_texel_clock;
     w = entry.w;
     h = entry.h;
@@ -3257,7 +3260,12 @@ bool GameAssets::draw_battle_region(const Region &r, int ox, int oy, double x, d
     if (placed > 0) {
         int kw = 0, kh = 0;
         if (const auto *texels = dsi_battle_texels(r, kw, kh))
-            dsi_battle_put(texels, kw, kh, color, alpha < 0.75);
+        {
+            auto &packed = s_dsi_battle_last->packed;
+            const std::size_t before = packed.data.size();
+            dsi_battle_put(texels, kw, kh, color, alpha < 0.75, 0, &packed);
+            s_dsi_battle_texel_bytes += (packed.data.size() - before) * sizeof(std::uint16_t);
+        }
     }
     return true;
 }
@@ -4391,7 +4399,11 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
         if (cw <= 0 || ch <= 0 || cx < 0 || cy < 0 || cx + cw > kw || cy + ch > kh)
             return;
         if (placed > 0) {
-            dsi_battle_put(texels + cy * kw + cx, cw, ch, color, alpha < 0.75, kw);
+            // Whole, as most pieces are that are cut to the battle box.
+            auto &packed = s_dsi_battle_last->packed;
+            const std::size_t before = packed.data.size();
+            dsi_battle_put(texels + cy * kw + cx, cw, ch, color, alpha < 0.75, kw, cw == kw && ch == kh ? &packed : nullptr);
+            s_dsi_battle_texel_bytes += (packed.data.size() - before) * sizeof(std::uint16_t);
             return;
         }
         dsi_battle_blit(texels + cy * kw + cx, cw, ch, px, py, ww, wh, 0, color, alpha, kw);

@@ -660,3 +660,20 @@ Omega Flowey from the first soul to the end of the fight. Simulated times, avera
 - Turned sprites go through whole numbers (`draw_sprite_dsi_turned`); `turned_mask_misses` rules out two
   turned masks by their axes; filled ellipses are drawn two game rows at a time.
 - Natives: vines, flies, breath, shoes, gloves, flames, forks, teeth, television.
+
+## v76
+
+Asgore (battle groups 100 and 101) and Asriel (255 and 256). Simulated times, 3000 frames each, v75 -> v76:
+averages 35.5 -> 29, 43 -> 35, 38.6 -> 33 and 27.7 -> 24 ms; the slowest tenth from 53-65 to 45-52. The helix of
+Asgore's flames (250 of them) still goes over 60 ms and single frames of a first load over 100.
+
+- Asriel's rainbow and the city behind his last form: the strips are noted down (`battle_raster_behind`) and
+  composed a line at a time in fast memory, front first, two rows at once, and only the left half when the other
+  mirrors it (`dsi_battle_mirror`).
+- Bullets on the lower screen keep their opaque pixels at the size, tint and palette they are shown in
+  (`DsiBattlePacked`), made the third time a picture is drawn alike.
+- Bullets out of the lower window are left out before any sum (`drawn_out_of_window`), and whether a bullet is
+  near the heart is asked in whole numbers (`nowhere_near_heart`).
+- Lines (`battle_line_fixed`) in whole numbers.
+- Natives: the flames from the sides, the purple glow, the falling stars and what they burst into; Asriel's
+  last form also while no bullet is out.

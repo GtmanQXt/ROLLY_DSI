@@ -524,6 +524,7 @@
         constexpr bool below = false;
 #endif
         int i = 0;
+        bool mirrored = false;
         const auto strips = [&](int k) {
             const double off = wp * k;
             const auto tint = static_cast<unsigned>(color);
@@ -531,7 +532,7 @@
             if (!below)
                 right();
             assets.draw_sprite_part(target, image, frame_at, off + x, 0, off, 999, middle - off + 6, 0 - off / 2, -k, k, tint, alpha);
-            if (below)
+            if (below && !mirrored)
                 right();
         };
         while (bcmp(i, part, 1))
@@ -540,6 +541,7 @@
         if (below) {
 #if REGML_BLOCKSDS
             dsi_battle_behind(true);
+            mirrored = dsi_battle_mirror(middle);
             for (int k = i - 1; k > 0; --k)
                 strips(k);
             dsi_battle_behind(false);
@@ -1196,7 +1198,7 @@
         double l = 0, t = 0, w = 0, h = 0;
         bool shown = false;
     };
-    BCut bcut(const InstancePtr &self, const Instance::CachedVars &cv, const std::array<double, 4> &box, int outside) {
+    BCut bcut(const InstancePtr &self, const Instance::CachedVars &cv, const std::array<double, 4> &box, int outside, bool *fresh = nullptr) {
         BCut c;
         const double x = bv(cv.x), y = bv(cv.y);
         c.w = bsprite_width(cv);
@@ -1217,6 +1219,8 @@
         static constexpr std::array<const char *, 8> names{"l", "t", "w", "h", "ll", "tt", "ww", "hh"};
         const std::array<double, 8> values{c.l, c.t, c.w, c.h, ll, tt, ww, hh};
         Value **const slot = var_slots(*self, names);
+        if (fresh)
+            *fresh = !slot[0];
         for (std::size_t k = 0; k < names.size(); ++k) {
             if (!slot[k])
                 slot[k] = &self->vars[names[k]];
@@ -2370,8 +2374,7 @@
         if (native_ossafe_code < 0 || !bfind(*self, names, v) || !blook(cv) || !face || !(*face >= 0) || !(bv(v[0]) >= 0) || !(bv(v[1]) >= 0))
             return false;
         const double ucon = bv(v[7]), bcon = bv(v[8]);
-        if (!(ucon == 0 || ucon == 3 || ucon == 5) || !(bcmp(bcon, 0, 2) || bcon == 7) || !bcmp(bv(v[9]), 0, 3) ||
-            (bfirst(574, self) && !bfirst(577, self)))
+        if (!(ucon == 0 || ucon == 3 || ucon == 5) || !(bcmp(bcon, 0, 2) || bcon == 7) || !bcmp(bv(v[9]), 0, 3))
             return false;
         native_add_int(*v[0], 1);
         native_add_int(*v[1], 1);
@@ -2389,10 +2392,24 @@
         native_ossafe_fill(builtin_prologue(), -10, 240, 999, -10);
         bcolor(static_cast<unsigned>(color));
         Canvas &target = builtin_prologue();
-        for (int half = 0; half < 2; ++half)
-            for (int k = 0; k < 3; ++k)
-                assets.draw_sprite_part(target, 2470, 0, side + k * 60, 0, 276, 216, half ? 0 : 640, 0, half ? 1 : -1, 1,
-                                        static_cast<unsigned>(color), 0.5);
+        // On the lower screen from the front back, so what the last covers costs nothing.
+#if REGML_BLOCKSDS
+        const bool below = dsi_battle_routing && dsi_battle_on();
+        if (below)
+            dsi_battle_behind(true);
+        const bool mirrored = below && dsi_battle_mirror(320);
+#else
+        constexpr bool below = false, mirrored = false;
+#endif
+        for (int n6 = 0; n6 < (mirrored ? 3 : 6); ++n6) { // the left half is the first below
+            const int at = below ? 5 - n6 : n6, half = at / 3, k = at % 3;
+            assets.draw_sprite_part(target, 2470, 0, side + k * 60, 0, 276, 216, half ? 0 : 640, 0, half ? 1 : -1, 1,
+                                    static_cast<unsigned>(color), 0.5);
+        }
+#if REGML_BLOCKSDS
+        if (below)
+            dsi_battle_behind(false);
+#endif
         const auto draw = [&](int sprite, double frame_at, double at_x, double at_y, double xs, double angle, double seen) {
             bsprite(target, sprite, frame_at, at_x, at_y, xs, 2, angle, blend, seen);
         };
@@ -3671,6 +3688,111 @@
         native_add_int(*s[8], 1);
         return true;
     }
+    // Asgore's flames that cross the box from above and below.
+    [[gnu::noinline]] bool battle_sidedfire(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("y", "vspeed"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        std::array<double, 4> box;
+        if (!native_fire_engine_ok() || !bplain({cv.y, cv.vspeed, cv.sprite_index, cv.image_yscale}) || !bborder(box))
+            return false;
+        const double y = bv(cv.y), v = bv(cv.vspeed);
+        if ((bcmp(y, box[3], 6) && bcmp(v, 0, 6)) || (bcmp(y, box[2] - bsprite_height(cv), 1) && bcmp(v, 0, 1)))
+            bdestroy(self);
+        if (native_touches_heart(self))
+            bevent(self, 0);
+        return true;
+    }
+    // draw_self_border(): cut to the battle box.
+    [[gnu::noinline]] bool battle_sidedfire_draw(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("l", "t", "w", "h", "ll", "tt", "ww", "hh", "offx", "offy"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        std::array<double, 4> box;
+        const InstancePtr left = bfirst(759, self), right = bfirst(761, self);
+        if (!blook(cv) || !left || !right || !bborder(box))
+            return false;
+        const auto &lv = left->ensure_cached_vars(), &rv = right->ensure_cached_vars();
+        if (!bplain({lv.x, rv.x}))
+            return false;
+        box[0] = bv(lv.x);
+        box[1] = bv(rv.x);
+        bool fresh = false;
+        const BCut c = bcut(self, cv, box, -1, &fresh);
+        if (fresh) {
+            self->vars["offx"] = std::int32_t{0};
+            self->vars["offy"] = std::int32_t{0};
+        }
+        if (c.shown)
+            assets.draw_sprite_part(builtin_prologue(), static_cast<int>(bv(cv.sprite_index)), bv(cv.image_index), c.l, c.t, c.w - c.l,
+                                    c.h - c.t, bv(cv.x) + c.l, bv(cv.y) + c.t, 1, 1, 0xffffff, draw_alpha);
+        return true;
+    }
+    // The purple glow behind Asgore, but for its end.
+    [[gnu::noinline]] bool battle_purpleglow(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("ac", "siner", "i", "amt", "fade"))
+            return false;
+        static constexpr std::array<const char *, 5> names{"ac", "siner", "i", "amt", "fade"};
+        std::array<Value *, 5> s;
+        const Value *const room_w = engine_ref(battle_refs[2], "room_width"), *const room_h = engine_ref(battle_refs[3], "room_height");
+        if (native_ossafe_code < 0 || !bfind(*self, names, s) || bcmp(bv(s[4]), 1, 3) || !bplain({room_w, room_h}))
+            return false;
+        const double ac = 1.5 + std::sin(bv(s[1]) / 20), amount = bv(s[3]), w = bv(room_w) + 10, h = bv(room_h);
+        *s[0] = ac;
+        native_add_int(*s[1], 1);
+        for (int i = 0; i < 10; ++i) {
+            balpha((0.80000000000000004 - i / 16.0) * amount);
+            if (i == 0)
+                bcolor(8388736);
+            native_ossafe_fill(builtin_prologue(), -10, h - i * i * ac, w, h - (i + 1) * (i + 1) * ac);
+        }
+        *s[2] = std::int32_t{10};
+        balpha(1);
+        return true;
+    }
+    // Asriel's falling stars and the two pictures behind each; the great one is the bytecode's.
+    [[gnu::noinline]] bool battle_stormstar(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("xxxxx", "yyyyy", "xxxx", "yyyy", "xxx", "yyy", "xx", "yy", "big", "aa"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 10> names{"xxxxx", "yyyyy", "xxxx", "yyyy", "xxx", "yyy", "xx", "yy", "big", "aa"};
+        std::array<Value *, 10> s;
+        if (!bfind(*self, names, s) || !blook(cv) || !bplain({cv.xprevious, cv.yprevious}) || bcmp(bv(s[8]), 1, 3))
+            return false;
+        for (std::size_t k = 0; k < 6; ++k)
+            *s[k] = *s[k + 2];
+        *s[6] = *cv.xprevious;
+        *s[7] = *cv.yprevious;
+        const int sprite = static_cast<int>(bv(cv.sprite_index));
+        const double xs = bv(cv.image_xscale), ys = bv(cv.image_yscale), angle = bv(cv.image_angle), alpha = bv(cv.image_alpha);
+        const auto blend = static_cast<unsigned>(bv(cv.image_blend));
+        Canvas &target = builtin_prologue();
+        bsprite(target, sprite, 1, bv(s[0]), bv(s[1]), xs, ys, angle, blend, alpha - 0.65000000000000002);
+        bsprite(target, sprite, 1, bv(s[4]), bv(s[5]), xs, ys, angle, blend, alpha - 0.5);
+        bsprite(target, sprite, bv(cv.image_index), bv(cv.x), bv(cv.y), xs, ys, angle, blend, alpha);
+        if (bcmp(bv(s[9]), 0, 6)) {
+            *cv.image_angle = angle + bv(s[9]);
+            native_geometry_write(*self);
+        }
+        return true;
+    }
+    // The small stars one bursts into.
+    [[gnu::noinline]] bool battle_regstar(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("aa", "h_mode", "image_angle", "direction"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 2> names{"aa", "h_mode"};
+        Value **const s = bvars(*self, names);
+        if (!s || !bplain({cv.image_angle, cv.direction, cv.speed}))
+            return false;
+        *cv.image_angle = bv(cv.image_angle) + bv(s[0]);
+        if (bcmp(bv(s[1]), 1, 3)) {
+            *cv.direction = bv(cv.direction) + 1.5;
+            bturn(cv);
+        }
+        native_geometry_write(*self);
+        return true;
+    }
     [[gnu::noinline]] bool battle_venusdraw(const InstancePtr &self) {
         auto &cv = self->ensure_cached_vars();
         if (REGML_ENGINE_HAS_ANY("sprite_index", "image_index", "x", "y", "image_xscale", "image_yscale", "image_alpha") || !blook(cv) ||
@@ -3771,6 +3893,11 @@
             {"gml_Object_obj_mouthball_Step_0", 0x21022545e04da96aULL, "b_mouthball", &Impl::battle_mouthball},
             {"gml_Object_obj_6glove_part_Step_0", 0xb8b24182cc3468b7ULL, "b_glovepart", &Impl::battle_glovepart},
             {"gml_Object_obj_floweyx_tv_Draw_0", 0xedd9c7da0150dc4aULL, "b_floweytv", &Impl::battle_floweytv},
+            {"gml_Object_obj_sided_fire_Step_0", 0xea41909ecf2c8ffaULL, "b_sidedfire", &Impl::battle_sidedfire},
+            {"gml_Object_obj_sided_fire_Draw_0", 0x8d23123dec80f181ULL, "b_sidedfire_draw", &Impl::battle_sidedfire_draw},
+            {"gml_Object_obj_purplegradienter_Draw_0", 0x9cbb17825f6d2ca5ULL, "b_purpleglow", &Impl::battle_purpleglow},
+            {"gml_Object_obj_stormstar_Draw_0", 0x7b5daf56209e4bbcULL, "b_stormstar", &Impl::battle_stormstar},
+            {"gml_Object_obj_regstar_blt_Step_0", 0x205c50b157fccd8aULL, "b_regstar", &Impl::battle_regstar},
             {"gml_Object_obj_6glove_boss_Step_0", 0x79c558d41538b070ULL, "b_sixglove", &Impl::battle_sixglove},
             {"gml_Object_obj_eyeshot_a_Step_0", 0x44886e3b42ac0dd7ULL, "b_eyeshot", &Impl::battle_eyeshot},
             {"gml_Object_obj_spinbullet_huge_Step_0", 0x1369b6d6da30f52bULL, "b_spinbullet", &Impl::battle_spinbullet},

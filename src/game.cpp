@@ -7889,6 +7889,102 @@ struct GameSession::Impl {
         note_collision_geometry_change();
         update_spatial_instance(instance);
     }
+    // A number times 256, cut to a whole one; bad is set when it is not a plain one below 2^20.
+    static std::int32_t times256(const Value &value, bool &bad) {
+        if (const auto *whole = std::get_if<std::int32_t>(&value)) {
+            if (*whole > 1048575 || *whole < -1048575)
+                bad = true;
+            return static_cast<std::int32_t>(static_cast<std::uint32_t>(*whole) << 8);
+        }
+        const auto *const real = std::get_if<double>(&value);
+        if (!real) {
+            bad = true;
+            return 0;
+        }
+        const auto bits = std::bit_cast<std::uint64_t>(*real);
+        const auto high = static_cast<std::uint32_t>(bits >> 32);
+        const int e = static_cast<int>((high >> 20) & 0x7FF) - 1023;
+        if (e >= 20) {
+            bad = true;
+            return 0;
+        }
+        if (e < -8)
+            return 0;
+        const std::uint32_t mantissa = ((high & 0xFFFFF) | 0x100000) << 8 | static_cast<std::uint32_t>(bits) >> 24;
+        const auto size = static_cast<std::int32_t>(mantissa >> (20 - e));
+        return high >> 31 ? -size : size;
+    }
+    // Where an instance is and how far from there it can reach at most, times 256.
+    struct Whereabouts {
+        std::int32_t left = 0, top = 0, right = 0, bottom = 0;
+        bool none = false; // no picture
+        bool misses(const Whereabouts &other) const {
+            return right < other.left || other.right < left || bottom < other.top || other.bottom < top;
+        }
+    };
+    // The box it is hit in or, whole, the one its picture is drawn in; two units more on each side.
+    bool whereabouts(const Instance &instance, Whereabouts &out, bool whole = false) {
+        const auto &cv = const_cast<Instance &>(instance).ensure_cached_vars();
+        bool bad = false;
+        const std::int32_t x = times256(*cv.x, bad), y = times256(*cv.y, bad), xs = times256(*cv.image_xscale, bad),
+                           ys = times256(*cv.image_yscale, bad), angle = times256(*cv.image_angle, bad);
+        const int sprite = whole ? number(*cv.sprite_index) : collision_sprite(instance);
+        if (bad || std::abs(xs) > 25600 || std::abs(ys) > 25600)
+            return false;
+        out.none = sprite < 0 || !assets.sprite_exists(sprite);
+        if (out.none)
+            return true;
+        const auto &s = assets.sprite(sprite);
+        const int size = s.width + s.height + std::abs(s.ox) + std::abs(s.oy);
+        if (size > 20000)
+            return false;
+        // What the scale lost by being cut adds a pixel at most: size / 256.
+        const std::int32_t more = 512 + size;
+        if (angle != 0) {
+            const std::int32_t reach = (std::max(std::abs(xs), std::abs(ys)) + 1) * size + more;
+            out = {x - reach, y - reach, x + reach, y + reach, false};
+            return true;
+        }
+        const std::int32_t x1 = ((whole ? 0 : s.left) - s.ox) * xs, x2 = ((whole ? s.width : s.right + 1) - s.ox) * xs,
+                           y1 = ((whole ? 0 : s.top) - s.oy) * ys, y2 = ((whole ? s.height : s.bottom + 1) - s.oy) * ys;
+        out = {x + std::min(x1, x2) - more, y + std::min(y1, y2) - more, x + std::max(x1, x2) + more, y + std::max(y1, y2) + more, false};
+        return true;
+    }
+#if REGML_BLOCKSDS
+    // A bullet that the lower window does not reach: it is not drawn at all.
+    bool drawn_out_of_window(const Instance &instance, int sprite) {
+        Whereabouts own;
+        return whereabouts(instance, own, true) && !own.none && !dsi_battle_reaches(own.left, own.top, own.right, own.bottom) &&
+               !dsi_subtext_is_face(sprite);
+    }
+#endif
+    // Of heart_list: true when none can touch it, in whole numbers (hundreds of flames ask, and
+    // software floats took 24 us for each).
+    bool nowhere_near_heart(const InstancePtr &self) {
+        Whereabouts own;
+        if (!whereabouts(*self, own) || own.none)
+            return false;
+        // Where a heart is, kept until it changes: there is one, and every bullet asks.
+        static struct {
+            const Instance *instance = nullptr;
+            std::uint32_t serial = 0;
+            int id = -1;
+            Whereabouts at;
+        } known;
+        for (const auto &instance : heart_list) {
+            if (!instance->alive || instance->deactivated || instance == self)
+                continue;
+            if (known.instance != instance.get() || known.serial != instance->geometry_serial || known.id != instance->id) {
+                known.instance = nullptr;
+                if (!whereabouts(*instance, known.at))
+                    return false;
+                known = {instance.get(), instance->geometry_serial, instance->id, known.at};
+            }
+            if (!known.at.none && !own.misses(known.at))
+                return false;
+        }
+        return true;
+    }
     // collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom, 744, 0, 1), as the
     // built-in does it: whether a live heart, not this one, has a box that overlaps.
     bool native_touches_heart(const InstancePtr &self) {
@@ -7902,6 +7998,8 @@ struct GameSession::Impl {
             heart_list_generation = object_instance_index_generation;
         }
         if (heart_list.empty())
+            return false;
+        if (nowhere_near_heart(self))
             return false;
         // Most bullets are nowhere near a heart: seen from where they are and how large they can
         // be, without working out their box.
@@ -8927,7 +9025,7 @@ struct GameSession::Impl {
     }
     // sin and cos for flames and embers: on the DSi from a table, good to 5e-6 (the library's take
     // 20 us, and each of hundreds of particles asks for its own angle).
-    static double flame_sin(double x, bool cosine = false) {
+    static double flame_sin(double x, bool cosine = false, double *also = nullptr) {
 #if REGML_DSI
         static const auto table = [] {
             std::array<std::int32_t, 1025> out{};
@@ -8939,22 +9037,29 @@ struct GameSession::Impl {
         if (std::fabs(x) < 1e6) {
             const auto turn = static_cast<std::uint32_t>(static_cast<std::int64_t>(x * (67108864.0 / 6.283185307179586))) +
                               (cosine ? 16777216u : 0u);
-            const std::uint32_t at = (turn >> 16) & 1023u, part = turn & 0xffffu;
-            const std::int32_t a = table[at], b = table[at + 1];
-            return static_cast<double>(a + static_cast<std::int32_t>((static_cast<std::int64_t>(b - a) * part) >> 16)) *
-                   (1.0 / 1073741824.0);
+            const auto sine_of = [](std::uint32_t t) {
+                const std::uint32_t at = (t >> 16) & 1023u, part = t & 0xffffu;
+                const std::int32_t a = table[at], b = table[at + 1];
+                return static_cast<double>(a + static_cast<std::int32_t>((static_cast<std::int64_t>(b - a) * part) >> 16)) *
+                       (1.0 / 1073741824.0);
+            };
+            if (also)
+                *also = sine_of(turn + 16777216u);
+            return sine_of(turn);
         }
 #endif
+        if (also)
+            *also = std::cos(x);
         return cosine ? std::cos(x) : std::sin(x);
     }
+    static void flame_sincos(double x, double &sine, double &cosine) { sine = flame_sin(x, false, &cosine); }
     [[gnu::noinline]] bool native_sinefire_step(const InstancePtr &self) {
         if (!native_fire_engine_ok())
             return false;
         static constexpr std::array<std::string_view, 3> kNames{"s", "sv", "sf"};
         Value *const *v = native_slots(*self, kNames);
-        const auto height = engine.find("room_height");
-        if (!v || height == engine.end() || !native_plain(*v[0]) || !native_plain(*v[1]) || !native_plain(*v[2]) ||
-            !native_plain(height->second))
+        const Value *const height = engine_ref(battle_refs[3], "room_height");
+        if (!v || !height || !native_plain(*v[0]) || !native_plain(*v[1]) || !native_plain(*v[2]) || !native_plain(*height))
             return false;
         auto &cv = self->ensure_cached_vars();
         if (!native_plain(*cv.x) || !native_plain(*cv.y))
@@ -8963,9 +9068,7 @@ struct GameSession::Impl {
         const Value wave = native_arith('/', *v[0], *v[1]);
         *cv.x = value_number(*cv.x) + flame_sin(value_number(wave)) * value_number(*v[2]);
         native_geometry_write(*self);
-        Value limit = height->second;
-        native_add_int(limit, 100);
-        if (native_compare(*cv.y, limit, 6))
+        if (bcmp(value_number(*cv.y), value_number(*height) + 100, 6))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         const bool hit = native_touches_heart(self);
         if (hit) {
@@ -8988,19 +9091,23 @@ struct GameSession::Impl {
         if (!native_plain(*cv.x) || !native_plain(*cv.y) || !native_plain(*cv.image_alpha))
             return false;
         Value &goal = *v[0], &size = *v[1], &siner = *v[2];
-        if (native_compare(goal, Value{value_number(size) + 0.1}, 6))
-            size = value_number(size) + 0.03;
-        if (native_compare(goal, Value{value_number(size) - 0.1}, 1))
-            size = value_number(size) - 0.03;
+        const double wanted = value_number(goal);
+        double now = value_number(size);
+        if (bcmp(wanted, now + 0.1, 6))
+            size = now = now + 0.03;
+        if (bcmp(wanted, now - 0.1, 1))
+            size = now = now - 0.03;
         *cv.image_xscale = size;
         *cv.image_yscale = size;
         *cv.image_alpha = value_number(*cv.image_alpha) - 0.01;
-        if (native_compare(*cv.image_alpha, Value{0.01}, 1))
+        if (bcmp(value_number(*cv.image_alpha), 0.01, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         native_add_int(siner, 1);
-        const double phase = value_number(native_arith('/', siner, *v[3]));
-        *cv.x = value_number(*cv.x) + flame_sin(phase) * value_number(*v[4]);
-        *cv.y = value_number(*cv.y) + flame_sin(phase, true) * value_number(*v[5]);
+        double sine = 0, cosine = 0;
+        const double over = value_number(*v[3]);
+        flame_sincos(over == 0 ? value_number(native_arith('/', siner, *v[3])) : value_number(siner) / over, sine, cosine);
+        *cv.x = value_number(*cv.x) + sine * value_number(*v[4]);
+        *cv.y = value_number(*cv.y) + cosine * value_number(*v[5]);
         native_geometry_write(*self);
         return true;
     }
@@ -9204,6 +9311,11 @@ struct GameSession::Impl {
     }
     [[gnu::noinline]] bool native_ultimabullet_draw(const InstancePtr &self) {
         auto &cv = self->ensure_cached_vars();
+        if (blook(cv) && bplain({cv.direction})) {
+            bsprite(builtin_prologue(), static_cast<int>(bv(cv.sprite_index)), bv(cv.image_index), bv(cv.x), bv(cv.y), bv(cv.image_xscale),
+                    bv(cv.image_yscale), bv(cv.direction), static_cast<unsigned>(bv(cv.image_blend)), bv(cv.image_alpha));
+            return true;
+        }
         const std::array<Value, 9> args{*cv.sprite_index, *cv.image_index, *cv.x, *cv.y, *cv.image_xscale,
                                         *cv.image_yscale, *cv.direction, *cv.image_blend, *cv.image_alpha};
         call_with_target(native_sprite_ext_target, "draw_sprite_ext", args, self, InstancePtr{});
@@ -24001,7 +24113,8 @@ struct GameSession::Impl {
                         old_index = value_number(*cv.image_index);
                         if (animated_sprite >= 0
 #if REGML_BLOCKSDS
-                            && !dsi_hide_portrait(i->object, animated_sprite)
+                            && !dsi_hide_portrait(i->object, animated_sprite) &&
+                            !(dsi_battle_routing && !draw_layer && drawn_out_of_window(*i, animated_sprite))
 #endif
                         )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,

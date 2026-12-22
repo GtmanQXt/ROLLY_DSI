@@ -3,6 +3,7 @@
 // sharp and at their original size, on the DSi's lower screen (the upper one shrinks the game's
 // 320x240 view to 256x192, which blurs small text). Needs regml-dsi.fontpack next to data.win.
 #include <filesystem>
+#include <vector>
 
 namespace regml {
 
@@ -88,8 +89,21 @@ extern bool dsi_battle_routing;
 // Whether a sprite drawn at room (x, y), world_w by world_h, turned by angle degrees, shows in
 // the lower window (so it is drawn there and not above).
 bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept;
+// Whether the window reaches a box, room units times 256.
+bool dsi_battle_reaches(int left, int top, int right, int bottom) noexcept;
 int dsi_battle_place(int tw, int th, int ox, int oy, double x, double y, double sx, double sy, double angle) noexcept;
-void dsi_battle_put(const unsigned short *texels, int w, int h, unsigned tint, bool dither, int stride = 0) noexcept;
+// A picture's opaque pixels at the size and tint it is shown, in the window's colours: for each row
+// where its runs are (in shorts), how many, and for each the column, the length and the pixels.
+// Made once it has been drawn so three times running.
+struct DsiBattlePacked {
+    std::vector<unsigned short> data;
+    int du = 0, dv = 0; // texels per pixel, 16.16
+    unsigned tint = 0;
+    int rows = 0;
+    unsigned char uses = 0; // 255: cannot be packed
+};
+void dsi_battle_put(const unsigned short *texels, int w, int h, unsigned tint, bool dither, int stride = 0,
+                    DsiBattlePacked *packed = nullptr) noexcept;
 // Draws such a sprite below: texels is w by h RGB5A1 (bit 15 opaque), tint GameMaker's 0xBBGGRR.
 void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w,
                      double world_h, double angle, unsigned tint, double alpha, int stride = 0) noexcept;
@@ -99,6 +113,9 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
 // Sprites not turned drawn while this is on go behind those drawn since it was turned on: a pile
 // of strips drawn from the front down writes each pixel once (Asriel's rainbow: 28 ms a frame).
 void dsi_battle_behind(bool on) noexcept;
+// After turning it on: what is drawn shows mirrored about room x too, so only the left half is to
+// be drawn. False when the window reaches further to the right of it than to the left.
+bool dsi_battle_mirror(double x) noexcept;
 void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
                      double alpha) noexcept;
 void dsi_battle_line(double x1, double y1, double x2, double y2, double width, unsigned rgb, double alpha) noexcept;
