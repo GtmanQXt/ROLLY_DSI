@@ -29,6 +29,28 @@ struct LinkedPackage {
     std::vector<std::uint32_t> reference_symbols;
     std::vector<std::uint32_t> reference_addresses;
     std::vector<ProgramReferenceRange> program_reference_ranges;
+    // pack_references(): the same table in a quarter of the room (Undertale has 320,000 references:
+    // 2.5 MB as two 32-bit arrays). Symbols in 16 bits; which instructions refer to one is told by
+    // the instructions themselves as a program is decoded. Only the big programs, which run from a
+    // window over the file, need to find one by its address: for those, the distance in words
+    // from each reference to the next, with the whole address of one in 64.
+    struct StreamedReferences {
+        std::uint32_t program = 0, first = 0, checkpoint = 0;
+    };
+    bool references_packed = false;
+    std::vector<std::uint16_t> packed_symbols;
+    std::vector<std::uint8_t> streamed_steps;             // 255: in streamed_long_steps
+    std::vector<std::uint32_t> streamed_checkpoints;      // word offsets in the program
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> streamed_long_steps; // position, words
+    std::vector<StreamedReferences> streamed_references;  // by program
+    static constexpr std::size_t streamed_program_bytes = 32768; // longer programs are not decoded whole
+    bool pack_references();
+    [[nodiscard]] std::uint32_t packed_symbol(std::size_t binding) const {
+        const auto symbol = packed_symbols[binding];
+        return symbol == 0xffffu ? Instruction::no_symbol : symbol;
+    }
+    // The symbol the instruction at byte `pc` of a big program refers to (no_symbol if none).
+    [[nodiscard]] std::uint32_t streamed_symbol(std::size_t program_index, std::size_t pc) const;
     bool lazy_programs = false;
     std::size_t decoded_program_bytes = 0;
     std::array<std::size_t, 64> recent_programs{};

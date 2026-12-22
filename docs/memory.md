@@ -558,3 +558,15 @@ Results:
 
 - Texturas con paleta (4/8 bpp) en gpu.cpp: en el pueblo de Snowdin la VRAM se llenaba y las casas/arboles se reducian (pixelados) y quedaban huecos con el color de fondo amarillo de la sala. Ahora caben todas (cielo 512x256, 0 reducciones en el sim).
 - Bancos E/F/G como VRAM de paletas. Reintento de texturas reducidas tras 8 frames (max 3).
+
+## v69
+
+Medido en el simulador (`tools/sim`), no en una consola.
+
+- **Memoria:** el "out of memory" al entrar y salir de combates se reprodujo quitando 1280 KB y ya no pasa; 4 combates seguidos por sala dejan 3,3-4 MB libres. Mascaras de colision bajo demanda, listas de tiles compactas, referencias del bytecode empaquetadas, tablas de variables recicladas.
+- **Escenarios:** la rejilla de tiles (solo se dibuja lo que se ve) funciona tambien en salas con capas que se desplazan. El desplazamiento de las capas se reinicia al entrar en una sala (antes el fondo podia volver descolocado).
+- **Particulas:** lluvia, salpicaduras, polen, brillos, hierba y cascadas en nativo. En la DSi la lluvia tiene menos gotas (la mitad de las de obj_rainer) y 2 salpicaduras por gota en vez de 3.
+- **Dialogos con `\M`** (cientos en Waterfall): antes los dibujaba el bytecode, 96 ms por frame con el texto completo.
+- **Fondo de lava** (obj_hotlandparalava): 33 ms menos por frame.
+- 61 salas de Waterfall: media 22,3 -> 16,0 ms; ninguna peor. Quedan sobre 28 ms: waterfall 29,1, nicecream 28,3, water16A 29,6.
+- Pendiente: Mettaton EX (grupo 81, 35 ms), Asgore (101, 66 ms), Asriel (255, 55 ms), grupo 36 (obj_iceteeth, 46 ms).

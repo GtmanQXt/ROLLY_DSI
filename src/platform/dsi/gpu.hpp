@@ -51,6 +51,17 @@ bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, flo
 // Draws an untinted, opaque, unscaled cached image as a quad whose corners are already in
 // v16 units (1/32 pixel). Returns false if the image is not cached, so the caller can upload it.
 bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, bool mirror, bool flip);
+// A cached image found once and kept by the caller: valid while no texture has been dropped.
+struct DsiImageHandle {
+    std::uint64_t key = 0;
+    void *texture = nullptr;
+    std::uint32_t epoch = 0;
+};
+// dsi_gpu_cached_image without rotation, with the corners already in v16 units (x1 < x0 mirrors).
+// width and height are the size in viewport units, alpha is 0 to 255. Returns false, drawing
+// nothing, if the image is not cached.
+bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
+                       unsigned tint, unsigned alpha);
 // One glyph of a text: corners in v16 units (1/32 pixel of the viewport), texels in whole texels
 // of the cached image.
 struct DsiGlyphQuad {

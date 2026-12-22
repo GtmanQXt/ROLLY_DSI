@@ -435,6 +435,73 @@ LinkedPackage link_legacy_package(const Package &package,
     }
     return result;
 }
+bool LinkedPackage::pack_references() {
+    if (!lazy_programs || references_packed || reference_symbols.size() != reference_addresses.size())
+        return false;
+    for (const auto symbol : reference_symbols)
+        if (symbol != Instruction::no_symbol && symbol >= 0xffffu)
+            return false;
+    packed_symbols.reserve(reference_symbols.size());
+    for (const auto symbol : reference_symbols)
+        packed_symbols.push_back(static_cast<std::uint16_t>(symbol == Instruction::no_symbol ? 0xffffu : symbol));
+    std::vector<std::uint32_t>{}.swap(reference_symbols);
+    std::size_t steps = 0;
+    for (std::size_t p = 0; p < programs.size(); ++p)
+        if (programs[p].byte_length > streamed_program_bytes)
+            steps += program_reference_ranges[p].count;
+    streamed_steps.reserve(steps);
+    streamed_checkpoints.reserve(steps / 64 + programs.size() / 16 + 1);
+    for (std::size_t p = 0; p < programs.size(); ++p) {
+        if (programs[p].byte_length <= streamed_program_bytes)
+            continue;
+        const auto range = program_reference_ranges[p];
+        streamed_references.push_back({static_cast<std::uint32_t>(p), static_cast<std::uint32_t>(streamed_steps.size()),
+                                       static_cast<std::uint32_t>(streamed_checkpoints.size())});
+        std::uint32_t before = 0;
+        for (std::uint32_t k = 0; k < range.count; ++k) {
+            const auto word =
+                static_cast<std::uint32_t>((reference_addresses[range.offset + k] - programs[p].origin) / 4);
+            if (k % 64 == 0)
+                streamed_checkpoints.push_back(word);
+            const auto step = word - before;
+            before = word;
+            if (step >= 255)
+                streamed_long_steps.push_back({static_cast<std::uint32_t>(streamed_steps.size()), step});
+            streamed_steps.push_back(static_cast<std::uint8_t>(std::min<std::uint32_t>(step, 255)));
+        }
+    }
+    std::vector<std::uint32_t>{}.swap(reference_addresses);
+    references_packed = true;
+    return true;
+}
+std::uint32_t LinkedPackage::streamed_symbol(std::size_t program_index, std::size_t pc) const {
+    const auto found = std::lower_bound(
+        streamed_references.begin(), streamed_references.end(), program_index,
+        [](const StreamedReferences &entry, std::size_t key) { return entry.program < key; });
+    if (found == streamed_references.end() || found->program != program_index)
+        throw Error(ErrorKind::malformed, "big program has no reference addresses", programs.at(program_index).origin);
+    const auto range = program_reference_ranges[program_index];
+    if (range.count == 0)
+        return Instruction::no_symbol;
+    const auto word = static_cast<std::uint32_t>(pc / 4);
+    const auto first = streamed_checkpoints.begin() + static_cast<std::ptrdiff_t>(found->checkpoint);
+    const auto last = first + static_cast<std::ptrdiff_t>((range.count + 63) / 64);
+    const auto after = std::upper_bound(first, last, word);
+    if (after == first)
+        return Instruction::no_symbol;
+    auto k = static_cast<std::uint32_t>(after - first - 1) * 64;
+    std::uint32_t at = *(after - 1);
+    while (at < word && ++k < range.count) {
+        const auto position = found->first + k;
+        std::uint32_t step = streamed_steps[position];
+        if (step == 255)
+            step = std::lower_bound(streamed_long_steps.begin(), streamed_long_steps.end(),
+                                    std::pair<std::uint32_t, std::uint32_t>{position, 0})
+                       ->second;
+        at += step;
+    }
+    return at == word && k < range.count ? packed_symbol(range.offset + k) : Instruction::no_symbol;
+}
 Instruction LinkedPackage::decode_streamed_instruction(const Package &package,
                                                        std::size_t code_index,
                                                        std::size_t pc,
@@ -457,6 +524,11 @@ Instruction LinkedPackage::decode_streamed_instruction(const Package &package,
     const BinaryView view(window, target.origin + window_offset);
     Instruction ins =
         decode_one(view, pc, target.byte_length, target.bytecode_version, window_offset);
+    if (references_packed) {
+        if (const auto symbol = streamed_symbol(program_index, pc); symbol != Instruction::no_symbol)
+            ins.symbol_id = symbol;
+        return ins;
+    }
     const auto range = program_reference_ranges.at(program_index);
     const auto begin = reference_addresses.begin() + static_cast<std::ptrdiff_t>(range.offset);
     const auto end = begin + static_cast<std::ptrdiff_t>(range.count);
@@ -504,6 +576,29 @@ Program &LinkedPackage::program(const Package &package, std::size_t index) {
     if (program_index >= program_reference_ranges.size())
         throw Error(ErrorKind::malformed, "program has no compact reference range", target.origin);
     const auto range = program_reference_ranges[program_index];
+    if (references_packed) {
+        if (range.offset > packed_symbols.size() || range.count > packed_symbols.size() - range.offset)
+            throw Error(ErrorKind::malformed, "compact program reference range is invalid", target.origin);
+        std::size_t next = range.offset;
+        const auto last = next + range.count;
+        for (auto &ins : decoded.instructions) {
+            // The instructions link_legacy_package made an entry for, in the same order.
+            if (!variable_reference(ins) && !function_reference(ins, target.bytecode_version))
+                continue;
+            if (next == last)
+                throw Error(ErrorKind::malformed, "decoded code has more references than its compact table",
+                            decoded.origin + ins.offset);
+            if (const auto symbol = packed_symbol(next++); symbol != Instruction::no_symbol)
+                ins.symbol_id = symbol;
+        }
+        if (next != last)
+            throw Error(ErrorKind::malformed, "decoded code has fewer references than its compact table",
+                        target.origin);
+        target = std::move(decoded);
+        decoded_program_bytes += target.instructions.capacity() * sizeof(Instruction) +
+                                 target.index_by_word.capacity() * sizeof(std::uint32_t);
+        return target;
+    }
     if (range.offset > reference_symbols.size() || range.count > reference_symbols.size() - range.offset)
         throw Error(ErrorKind::malformed, "compact program reference range is invalid", target.origin);
     if (range.offset > reference_addresses.size() || range.count > reference_addresses.size() - range.offset)

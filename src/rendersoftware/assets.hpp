@@ -1,6 +1,7 @@
 #pragma once
 #include "canvas.hpp"
 #include "package.hpp"
+#include <cmath>
 #include <array>
 #include <bitset>
 #include <cstdint>
@@ -108,6 +109,18 @@ class GameAssets {
                    double sy,
                    unsigned color,
                    std::uint32_t tile_data = 0);
+    // A sprite's frame looked up once, for the natives that draw it many times in one event.
+    struct SpriteFrame {
+        const void *region = nullptr; // null: draw_sprite as usual
+        std::uint32_t index = 0;
+        int id = -1, origin_x = 0, origin_y = 0;
+        double frame = 0;
+        bool known = false;
+    };
+    SpriteFrame sprite_frame(int id, double frame) const;
+    // draw_sprite without rotation.
+    void draw_frame(Canvas &canvas, const SpriteFrame &piece, double x, double y, double sx, double sy, unsigned color,
+                    double alpha);
 #if REGML_DSI
     // What draw_tile_dsi_fast works out once per tile and keeps between frames.
     struct DsiTileFast {
@@ -117,6 +130,39 @@ class GameAssets {
         bool usable = false;
     };
     // A filled circle at room coordinates on the DSi GPU, in integers. False: use draw_circle.
+    // True when a circle there is wholly off the screen (false when it may show, or is not known).
+    bool outside_view_dsi_fast(const Canvas &canvas, double x, double y, double radius) {
+        update_outside(canvas);
+        if (!outside_usable_ || !(std::fabs(x) < 1e6 && std::fabs(y) < 1e6 && radius >= 0 && radius < 1e6))
+            return false;
+        const int ix = static_cast<int>(x), iy = static_cast<int>(y), r = static_cast<int>(radius) + 1;
+        return ix + r < outside_x0_ || ix - r > outside_x1_ || iy + r < outside_y0_ || iy - r > outside_y1_;
+    }
+    // The room columns the view shows (a little more); false when not known.
+    bool view_columns_dsi_fast(const Canvas &canvas, int &left, int &right) {
+        update_outside(canvas);
+        left = outside_x0_;
+        right = outside_x1_;
+        return outside_usable_;
+    }
+    void update_outside(const Canvas &canvas) {
+        if (view_generation_ != outside_generation_ || canvas.width() != outside_w_ || canvas.height() != outside_h_) {
+            outside_generation_ = view_generation_;
+            outside_w_ = canvas.width();
+            outside_h_ = canvas.height();
+            const bool plain = view_sx_ > 0 && view_sy_ > 0;
+            const double left = (-port_x_) / view_sx_ + view_x_, right = (outside_w_ - port_x_) / view_sx_ + view_x_;
+            const double top = (-port_y_) / view_sy_ + view_y_, bottom = (outside_h_ - port_y_) / view_sy_ + view_y_;
+            outside_usable_ = plain && std::fabs(left) < 1e6 && std::fabs(right) < 1e6 && std::fabs(top) < 1e6 &&
+                              std::fabs(bottom) < 1e6;
+            if (outside_usable_) {
+                outside_x0_ = static_cast<int>(left) - 2;
+                outside_x1_ = static_cast<int>(right) + 2;
+                outside_y0_ = static_cast<int>(top) - 2;
+                outside_y1_ = static_cast<int>(bottom) + 2;
+            }
+        }
+    }
     bool draw_circle_dsi_fast(Canvas &canvas, double x, double y, double radius);
     // Filled circles of one radius at (xs[i], ys[i]), in order; false (nothing drawn) when the
     // fast path does not apply.
@@ -229,6 +275,17 @@ class GameAssets {
     void rectangle(Canvas &canvas, double x1, double y1, double x2, double y2, bool outline) const;
     void evict_cpu_caches() noexcept;
     // evict_cpu_caches() plus every other cache that only saves reads (after an allocation failed).
+    // Between frames only: forgets the collision masks read so far, if they hold more than `keep`.
+    void trim_masks(std::size_t keep) noexcept {
+#if REGML_LAZY_MASKS
+        if (lazy_mask_bytes_ > keep) {
+            std::unordered_map<std::uint64_t, std::vector<std::uint8_t>>{}.swap(lazy_mask_frames_);
+            lazy_mask_bytes_ = 0;
+        }
+#else
+        (void)keep;
+#endif
+    }
     void release_memory() noexcept;
 
   private:
@@ -300,6 +357,11 @@ class GameAssets {
     std::uint32_t view_generation_ = 1;
 #if REGML_DSI
     // View transform in 16.16 fixed point of v16 units (1/32 pixel), for draw_tile_dsi_fast.
+    int draw_sprite_dsi_fast(Canvas &canvas, const Region &region, std::uint32_t region_index, int origin_x,
+                             int origin_y, double x, double y, double sx, double sy, unsigned color, double alpha);
+    std::uint32_t outside_generation_ = 0;
+    int outside_w_ = 0, outside_h_ = 0, outside_x0_ = 0, outside_x1_ = 0, outside_y0_ = 0, outside_y1_ = 0;
+    bool outside_usable_ = false;
     std::uint32_t dsi_fast_view_generation_ = 0;
     std::uint64_t dsi_fast_scale_bits_ = 0;
     bool dsi_fast_view_usable_ = false;
@@ -308,6 +370,17 @@ class GameAssets {
     std::vector<Sprite> sprites_;
     std::vector<std::uint32_t> sprite_frame_regions_;
     std::vector<std::uint8_t> mask_data_;
+#ifndef REGML_LAZY_MASKS
+#define REGML_LAZY_MASKS REGML_DSI
+#endif
+#if REGML_LAZY_MASKS
+    // Collision masks read from data.win one frame at a time, the first time each is tested
+    // (Sprite::mask_offset is the place in the file). All of Undertale's took 1.9 MB of the DSi's
+    // RAM, and a room tests a few dozen.
+    bool lazy_masks_ = false;
+    mutable std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> lazy_mask_frames_;
+    mutable std::size_t lazy_mask_bytes_ = 0;
+#endif
     std::vector<Page> pages_;
     Page scratch_page_;
     Page scratch_region_;

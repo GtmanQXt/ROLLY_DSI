@@ -564,6 +564,110 @@ struct Tile {
     mutable int cull_width = 0, cull_height = 0;
     mutable std::uint64_t cull_x_bits = 0, cull_y_bits = 0, cull_sx_bits = 0, cull_sy_bits = 0;
 };
+// A room's tiles in blocks of 32 (6 KB on the DSi). In one vector, a big room (1,600 tiles) asked
+// for 400 KB in one piece while it was read; coming back from a battle, with the RAM in pieces,
+// that failed and ended the game ("out of memory during room entry").
+class TileList {
+    static constexpr std::size_t kShift = 5, kBlock = std::size_t{1} << kShift;
+    std::vector<std::unique_ptr<Tile[]>> blocks_;
+    std::size_t size_ = 0;
+    template <class List, class Item> class Iterator {
+        List *list_ = nullptr;
+        std::size_t at_ = 0;
+
+      public:
+        using iterator_category = std::random_access_iterator_tag;
+        using value_type = Tile;
+        using difference_type = std::ptrdiff_t;
+        using pointer = Item *;
+        using reference = Item &;
+        Iterator() = default;
+        Iterator(List *list, std::size_t at) : list_(list), at_(at) {}
+        reference operator*() const { return (*list_)[at_]; }
+        pointer operator->() const { return &(*list_)[at_]; }
+        reference operator[](difference_type n) const { return (*list_)[at_ + static_cast<std::size_t>(n)]; }
+        Iterator &operator++() { ++at_; return *this; }
+        Iterator operator++(int) { auto old = *this; ++at_; return old; }
+        Iterator &operator--() { --at_; return *this; }
+        Iterator operator--(int) { auto old = *this; --at_; return old; }
+        Iterator &operator+=(difference_type n) { at_ += static_cast<std::size_t>(n); return *this; }
+        Iterator &operator-=(difference_type n) { at_ -= static_cast<std::size_t>(n); return *this; }
+        friend Iterator operator+(Iterator i, difference_type n) { return i += n; }
+        friend Iterator operator+(difference_type n, Iterator i) { return i += n; }
+        friend Iterator operator-(Iterator i, difference_type n) { return i -= n; }
+        friend difference_type operator-(const Iterator &a, const Iterator &b) {
+            return static_cast<difference_type>(a.at_) - static_cast<difference_type>(b.at_);
+        }
+        bool operator==(const Iterator &other) const { return at_ == other.at_; }
+        auto operator<=>(const Iterator &other) const { return at_ <=> other.at_; }
+        std::size_t index() const { return at_; }
+    };
+
+  public:
+    using iterator = Iterator<TileList, Tile>;
+    using const_iterator = Iterator<const TileList, const Tile>;
+    std::size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    // Identifies the storage: changes when the tiles are other ones.
+    const void *data() const { return blocks_.empty() ? nullptr : blocks_.front().get(); }
+    Tile &operator[](std::size_t i) { return blocks_[i >> kShift][i & (kBlock - 1)]; }
+    const Tile &operator[](std::size_t i) const { return blocks_[i >> kShift][i & (kBlock - 1)]; }
+    iterator begin() { return {this, 0}; }
+    iterator end() { return {this, size_}; }
+    const_iterator begin() const { return {this, 0}; }
+    const_iterator end() const { return {this, size_}; }
+    void reserve(std::size_t count) { blocks_.reserve((count + kBlock - 1) >> kShift); }
+    void push_back(const Tile &tile) {
+        if ((size_ >> kShift) == blocks_.size())
+            blocks_.push_back(std::make_unique<Tile[]>(kBlock));
+        (*this)[size_] = tile;
+        ++size_;
+    }
+    void truncate(std::size_t count) {
+        size_ = std::min(size_, count);
+        blocks_.resize((size_ + kBlock - 1) >> kShift);
+    }
+    void erase(iterator at) {
+        std::move(at + 1, end(), at);
+        truncate(size_ - 1);
+    }
+    void insert(iterator at, const Tile &tile) {
+        const auto index = static_cast<std::ptrdiff_t>(at.index());
+        push_back(tile);
+        std::rotate(begin() + index, end() - 1, end());
+    }
+    template <class Predicate> void erase_if(Predicate predicate) {
+        truncate(static_cast<std::size_t>(std::remove_if(begin(), end(), predicate) - begin()));
+    }
+    // Deepest first, tiles of one depth in the order they were. Sorts positions, then moves each
+    // tile once: std::stable_sort asks for a buffer as large as half the tiles.
+    void sort_by_depth() {
+        const auto deeper = [](const Tile &a, const Tile &b) { return a.depth > b.depth; };
+        if (std::is_sorted(begin(), end(), deeper))
+            return;
+        std::vector<std::uint32_t> from(size_);
+        for (std::size_t i = 0; i < size_; ++i)
+            from[i] = static_cast<std::uint32_t>(i);
+        std::sort(from.begin(), from.end(), [&](std::uint32_t a, std::uint32_t b) {
+            const int da = (*this)[a].depth, db = (*this)[b].depth;
+            return da != db ? da > db : a < b;
+        });
+        for (std::size_t start = 0; start < size_; ++start) {
+            if (from[start] == start)
+                continue;
+            const Tile kept = (*this)[start];
+            std::size_t hole = start;
+            while (from[hole] != start) {
+                const std::size_t next = from[hole];
+                (*this)[hole] = (*this)[next];
+                from[hole] = static_cast<std::uint32_t>(hole);
+                hole = next;
+            }
+            (*this)[hole] = kept;
+            from[hole] = static_cast<std::uint32_t>(hole);
+        }
+    }
+};
 struct Room {
     std::size_t source_offset = 0;
     bool payload_loaded = false, has_layers = false;
@@ -577,7 +681,7 @@ struct Room {
     std::unordered_map<int, std::size_t> layer_indices;
     VariableStore views;
     std::vector<Background> backgrounds;
-    std::vector<Tile> tiles;
+    TileList tiles;
 };
 using Matrix4 = std::array<double, 16>;
 constexpr Matrix4 identity_matrix() {
@@ -771,6 +875,95 @@ struct Instance {
     }
     const Value &cached_or(const Value *cached, std::string_view key) const {
         return cached ? *cached : vars.at(key);
+    }
+    Instance() = default;
+    Instance(const Instance &) = default;
+    ~Instance() { retire(vars); }
+    [[gnu::noinline]] static void retire(VariableStore &vars) noexcept { retired_stores().put(vars); }
+
+    // The variables every instance is born with (Impl::make), in the order they are added.
+    static constexpr std::array<std::string_view, 44> birth_names = {
+        "x", "y", "xprevious", "yprevious", "xstart", "ystart", "id", "object_index", "layer", "sprite_index",
+        "mask_index", "visible", "persistent", "solid", "depth", "image_index", "image_speed", "image_xscale",
+        "image_yscale", "image_angle", "image_alpha", "image_blend", "hspeed", "vspeed", "speed", "direction",
+        "friction", "gravity", "gravity_direction", "path_index", "path_position", "path_speed", "alarm[0]",
+        "alarm[1]", "alarm[2]", "alarm[3]", "alarm[4]", "alarm[5]", "alarm[6]", "alarm[7]", "alarm[8]", "alarm[9]",
+        "alarm[10]", "alarm[11]"};
+    using BirthSlots = std::array<Value *, birth_names.size()>;
+    // The variable tables of the last instances that went away, for the next ones: rain, sparks and
+    // bullets come and go several a frame, and each table is some 46 allocations and as many hashed
+    // inserts (most of what a raindrop cost on the DSi, and what broke its heap into pieces).
+    class RetiredStores {
+        static constexpr std::size_t kMost = 32;
+        std::vector<VariableStore> stores_;
+        // The names in the order a table lists them, the same for every table filled like make does
+        // (the names are literals, so their addresses tell them apart).
+        std::array<const char *, birth_names.size()> order_{};
+        std::array<std::uint8_t, birth_names.size()> slot_{};
+        std::size_t buckets_ = 0;
+
+      public:
+        void put(VariableStore &vars) noexcept {
+            if (buckets_ != 0 && stores_.size() < stores_.capacity() && vars.size() >= birth_names.size() &&
+                vars.bucket_count() == buckets_ && keep_birth_names(vars))
+                stores_.push_back(std::move(vars)); // within the capacity: cannot throw
+        }
+        void clear() noexcept { stores_.clear(); }
+        // Drops the object's own variables; false when the rest is not listed as expected.
+        [[gnu::noinline]] bool keep_birth_names(VariableStore &vars) noexcept {
+            std::size_t at = 0;
+            for (auto it = vars.begin(); it != vars.end();) {
+                if (at < order_.size() && it->first.data() == order_[at]) {
+                    ++at;
+                    ++it;
+                } else {
+                    it = vars.erase(it);
+                }
+            }
+            return at == order_.size();
+        }
+        // Fills vars (empty) with the birth variables, whatever their values, and slots with where each is.
+        [[gnu::noinline]] void take(VariableStore &vars, BirthSlots &slots) {
+            if (!stores_.empty()) {
+                vars = std::move(stores_.back());
+                stores_.pop_back();
+                std::size_t at = 0;
+                for (auto &entry : vars)
+                    slots[slot_[at++]] = &entry.second;
+                return;
+            }
+            // Straight into the reserved table (the keys are literals, so they need no interning).
+            vars.reserve(48);
+            for (std::size_t k = 0; k < birth_names.size(); ++k)
+                slots[k] = &vars.try_emplace(birth_names[k]).first->second;
+            if (buckets_ == 0) {
+                stores_.reserve(kMost);
+                std::size_t at = 0;
+                for (const auto &entry : vars) {
+                    order_[at] = entry.first.data();
+                    for (std::size_t k = 0; k < birth_names.size(); ++k)
+                        if (birth_names[k].data() == entry.first.data())
+                            slot_[at] = static_cast<std::uint8_t>(k);
+                    ++at;
+                }
+                buckets_ = vars.bucket_count();
+            }
+        }
+    };
+    static RetiredStores &retired_stores() {
+        static RetiredStores &stores = *new RetiredStores; // outlives every instance
+        return stores;
+    }
+    [[gnu::noinline]] void birth_cached_vars(const BirthSlots &s) {
+        auto &cv = cached_vars;
+        cv.x = s[0], cv.y = s[1], cv.xprevious = s[2], cv.yprevious = s[3], cv.layer = s[8], cv.sprite_index = s[9];
+        cv.mask_index = s[10], cv.visible = s[11], cv.depth = s[14], cv.image_index = s[15], cv.image_speed = s[16];
+        cv.image_xscale = s[17], cv.image_yscale = s[18], cv.image_angle = s[19], cv.image_alpha = s[20];
+        cv.image_blend = s[21], cv.hspeed = s[22], cv.vspeed = s[23], cv.speed = s[24], cv.direction = s[25];
+        cv.friction = s[26], cv.gravity = s[27], cv.gravity_direction = s[28], cv.path_index = s[29];
+        for (std::size_t a = 0; a < 12; ++a)
+            cv.alarm[a] = s[32 + a];
+        cv.ready = true;
     }
 };
 using InstancePtr = regml::IntrusivePtr<Instance>;
@@ -2634,12 +2827,24 @@ struct GameSession::Impl {
                     list.push_back(k);
             }
         }
-        return true;
+        if (tick_few_targets.size() <= 96)
+            return true;
+        // More targets still pay when the sources with long lists are few: Waterfall's tall grass
+        // is 73 sources with one target (the player), who has a hundred walls and doors.
+        std::size_t pairs = 0;
+        for (const auto &t : collision_instances)
+            if (t->alive && t->object >= 0 && static_cast<std::size_t>(t->object) < objects.size() &&
+                objects[static_cast<std::size_t>(t->object)].has_collision_events)
+                pairs += few_targets_of(t->object).size();
+        return pairs <= 1024;
     }
     std::vector<std::vector<std::size_t>> tick_few_by_source;
     std::vector<std::uint32_t> tick_few_stamp;
     std::vector<std::uint8_t> tick_few_verdict;
     std::uint32_t tick_few_generation = 0;
+    // Counts instance_change: the only thing that makes a taken list of targets stale (one that
+    // dies is skipped when it is visited, and new instances wait for the next frame's pass).
+    std::uint32_t object_change_serial = 0;
     const std::vector<std::size_t> &few_targets_of(int object) const {
         for (std::size_t s = 0; s < tick_few_sources.size(); ++s)
             if (tick_few_sources[s] == object)
@@ -2688,6 +2893,8 @@ struct GameSession::Impl {
     struct SavedRoom {
         std::vector<InstancePtr> instances;
         VariableStore engine;
+        std::unordered_set<int> hidden_tile_layers;
+        std::unordered_map<int, std::pair<double, double>> tile_layer_offsets;
     };
     std::unordered_map<int, SavedRoom> saved_rooms;
     VariableStore globals, engine;
@@ -3176,8 +3383,12 @@ struct GameSession::Impl {
                             [&] {
                                 if (package.is_gmrt())
                                     return LinkedPackage{};
-                                return link_legacy_package(package, {}, false, build_instruction_index,
-                                                           lazy_programs);
+                                auto linked = link_legacy_package(package, {}, false, build_instruction_index,
+                                                                  lazy_programs);
+#if REGML_LOW_MEMORY || REGML_DSI
+                                linked.pack_references();
+#endif
+                                return linked;
                             })),
           assets(load_stage("graphics metadata",
                             [&] {
@@ -4207,7 +4418,9 @@ struct GameSession::Impl {
             for (std::size_t f = 0; f < 14; ++f)
                 room.views[std::string(fields[f]) + "[" + std::to_string(v) + "]"] = vr.i32(f * 4);
         }
-        for (auto q : list(r.u32(48), *ro)) {
+        const auto placement_list = list(r.u32(48), *ro);
+        room.instances.reserve(placement_list.size()); // no regrowth: see TileList
+        for (auto q : placement_list) {
             const auto ir = record(q, *ro, linked.shared_code ? 48 : 40);
             Placement placement;
             placement.x = ir.i32(0);
@@ -4418,7 +4631,9 @@ struct GameSession::Impl {
             slot.stretch = b.i32(36) != 0;
             room.backgrounds.push_back(slot);
         }
-        for (auto q : list(r.u32(52), *ro)) {
+        const auto tile_list = list(r.u32(52), *ro);
+        room.tiles.reserve(room.tiles.size() + tile_list.size());
+        for (auto q : tile_list) {
             const auto t = record(q, *ro, 48);
             Tile tile;
             tile.id = t.i32(8);
@@ -4435,8 +4650,7 @@ struct GameSession::Impl {
             tile.color = t.u32(44);
             room.tiles.push_back(tile);
         }
-        std::stable_sort(room.tiles.begin(), room.tiles.end(),
-                         [](const Tile &a, const Tile &b) { return a.depth > b.depth; });
+        room.tiles.sort_by_depth();
         room.payload_loaded = true;
     }
 #if REGML_DSI && REGML_BLOCKSDS
@@ -4512,6 +4726,8 @@ struct GameSession::Impl {
     __attribute__((noinline, cold)) void dsi_recover_memory() {
         linked.release_programs({}, true, true);
         assets.release_memory();
+        assets.trim_masks(0);
+        Instance::retired_stores().clear();
         std::unordered_map<std::string, std::vector<std::uint8_t>>{}.swap(load_chunks);
         std::unordered_map<std::uint64_t, CollisionRoute>{}.swap(collision_routes);
         for (auto &memo : collision_route_memo)
@@ -4568,10 +4784,13 @@ struct GameSession::Impl {
         return true;
     }
 #endif
-    InstancePtr make(const Placement &p) {
-        static constexpr std::array<std::string_view, 12> alarm_variables = {
-            "alarm[0]", "alarm[1]", "alarm[2]", "alarm[3]", "alarm[4]",  "alarm[5]",
-            "alarm[6]", "alarm[7]", "alarm[8]", "alarm[9]", "alarm[10]", "alarm[11]"};
+    // The interpreter's errors, thrown out of line: each throw in place was some 60 bytes of the
+    // DSi's full ITCM.
+    template <class... Offset>
+    [[noreturn, gnu::noinline, gnu::cold]] static void fail_vm(ErrorKind kind, const char *text, Offset... offset) {
+        throw Error(kind, text, offset...);
+    }
+    [[gnu::noinline]] InstancePtr make(const Placement &p) {
         if (instances.size() >= 10000)
             throw Error(ErrorKind::vm, "instance limit reached");
         const auto &obj = objects.at(static_cast<std::size_t>(p.object));
@@ -4584,44 +4803,43 @@ struct GameSession::Impl {
         auto inst = InstancePtr(new Instance());
         inst->id = p.id;
         inst->object = p.object;
-        // Straight into the reserved table (assigning a list built a second table and rehashed it);
-        // the keys are literals, so they need no interning.
-        auto &vars = inst->vars;
-        vars.reserve(48);
-        vars.try_emplace(std::string_view{"x"}, p.x);
-        vars.try_emplace(std::string_view{"y"}, p.y);
-        vars.try_emplace(std::string_view{"xprevious"}, p.x);
-        vars.try_emplace(std::string_view{"yprevious"}, p.y);
-        vars.try_emplace(std::string_view{"xstart"}, p.x);
-        vars.try_emplace(std::string_view{"ystart"}, p.y);
-        vars.try_emplace(std::string_view{"id"}, std::int32_t{p.id});
-        vars.try_emplace(std::string_view{"object_index"}, std::int32_t{p.object});
-        vars.try_emplace(std::string_view{"layer"}, std::int32_t{p.layer});
-        vars.try_emplace(std::string_view{"sprite_index"}, std::int32_t{obj.sprite});
-        vars.try_emplace(std::string_view{"mask_index"}, std::int32_t{obj.mask});
-        vars.try_emplace(std::string_view{"visible"}, std::int32_t{obj.visible});
-        vars.try_emplace(std::string_view{"persistent"}, std::int32_t{obj.persistent});
-        vars.try_emplace(std::string_view{"solid"}, std::int32_t{obj.solid});
-        vars.try_emplace(std::string_view{"depth"}, initial_depth);
-        vars.try_emplace(std::string_view{"image_index"}, p.image_index);
-        vars.try_emplace(std::string_view{"image_speed"}, p.image_speed);
-        vars.try_emplace(std::string_view{"image_xscale"}, p.sx);
-        vars.try_emplace(std::string_view{"image_yscale"}, p.sy);
-        vars.try_emplace(std::string_view{"image_angle"}, p.rotation);
-        vars.try_emplace(std::string_view{"image_alpha"}, static_cast<double>((p.color >> 24) & 0xff) / 255.0);
-        vars.try_emplace(std::string_view{"image_blend"}, static_cast<std::int32_t>(p.color & 0xffffffU));
-        vars.try_emplace(std::string_view{"hspeed"}, 0.0);
-        vars.try_emplace(std::string_view{"vspeed"}, 0.0);
-        vars.try_emplace(std::string_view{"speed"}, 0.0);
-        vars.try_emplace(std::string_view{"direction"}, 0.0);
-        vars.try_emplace(std::string_view{"friction"}, 0.0);
-        vars.try_emplace(std::string_view{"gravity"}, 0.0);
-        vars.try_emplace(std::string_view{"gravity_direction"}, 270.0);
-        vars.try_emplace(std::string_view{"path_index"}, std::int32_t{-1});
-        vars.try_emplace(std::string_view{"path_position"}, 0.0);
-        vars.try_emplace(std::string_view{"path_speed"}, 0.0);
-        for (const auto name : alarm_variables)
-            vars.try_emplace(name, std::int32_t{-1});
+        Instance::BirthSlots born;
+        Instance::retired_stores().take(inst->vars, born);
+        *born[0] = p.x; // x
+        *born[1] = p.y; // y
+        *born[2] = p.x; // xprevious
+        *born[3] = p.y; // yprevious
+        *born[4] = p.x; // xstart
+        *born[5] = p.y; // ystart
+        *born[6] = std::int32_t{p.id}; // id
+        *born[7] = std::int32_t{p.object}; // object_index
+        *born[8] = std::int32_t{p.layer}; // layer
+        *born[9] = std::int32_t{obj.sprite}; // sprite_index
+        *born[10] = std::int32_t{obj.mask}; // mask_index
+        *born[11] = std::int32_t{obj.visible}; // visible
+        *born[12] = std::int32_t{obj.persistent}; // persistent
+        *born[13] = std::int32_t{obj.solid}; // solid
+        *born[14] = initial_depth; // depth
+        *born[15] = p.image_index; // image_index
+        *born[16] = p.image_speed; // image_speed
+        *born[17] = p.sx; // image_xscale
+        *born[18] = p.sy; // image_yscale
+        *born[19] = p.rotation; // image_angle
+        *born[20] = static_cast<double>((p.color >> 24) & 0xff) / 255.0; // image_alpha
+        *born[21] = static_cast<std::int32_t>(p.color & 0xffffffU); // image_blend
+        *born[22] = 0.0; // hspeed
+        *born[23] = 0.0; // vspeed
+        *born[24] = 0.0; // speed
+        *born[25] = 0.0; // direction
+        *born[26] = 0.0; // friction
+        *born[27] = 0.0; // gravity
+        *born[28] = 270.0; // gravity_direction
+        *born[29] = std::int32_t{-1}; // path_index
+        *born[30] = 0.0; // path_position
+        *born[31] = 0.0; // path_speed
+        for (std::size_t a = 32; a < born.size(); ++a) // the alarms
+            *born[a] = std::int32_t{-1};
+        inst->birth_cached_vars(born);
         instances.push_back(inst);
         inst->spatial_order = instances.size() - 1;
         register_instance_store(inst);
@@ -4655,7 +4873,7 @@ struct GameSession::Impl {
     std::uint32_t tiles_generation = 1, tile_chunks_generation = 0;
     const void *tile_chunks_data = nullptr;
     std::size_t tile_chunks_size = 0;
-    void build_tile_chunks(const std::vector<Tile> &tiles) {
+    void build_tile_chunks(const TileList &tiles) {
         tile_chunks.clear();
         tile_chunks_generation = tiles_generation;
         tile_chunks_data = tiles.data();
@@ -4715,17 +4933,22 @@ struct GameSession::Impl {
         std::vector<std::uint32_t> always;
         std::vector<std::array<int, 4>> boxes; // each tile's box at build time (x0, y0, x1, y1)
         std::vector<std::uint64_t> bits;
-        std::uint32_t view_generation = 0;
+        // Each tile's layer as an index into layer_ids, for the layers that tile_layer_shift moves.
+        std::vector<std::uint8_t> layers;
+        std::vector<int> layer_ids;
+        std::uint32_t view_generation = 0, offsets_serial = 0;
         bool marked = false;
         int marked_rect[4] = {0, 0, 0, 0}; // the rectangle the bits were marked for
     } tile_grid;
-    void build_tile_grid(const std::vector<Tile> &tiles) {
+    void build_tile_grid(const TileList &tiles) {
         auto &g = tile_grid;
         g.usable = false;
         g.marked = false;
         g.cells.clear();
         g.always.clear();
         g.boxes.clear();
+        g.layers.clear();
+        g.layer_ids.clear();
         if (tiles.size() < 128 || tiles.size() >= 0xffffffffu)
             return;
         constexpr double limit = 1e9;
@@ -4762,8 +4985,22 @@ struct GameSession::Impl {
         try {
             g.cells.assign(static_cast<std::size_t>(g.cols) * g.rows, {});
             g.boxes.assign(tiles.size(), {0, 0, 0, 0});
+            g.layers.assign(tiles.size(), 0);
             for (std::size_t k = 0; k < tiles.size(); ++k) {
                 const auto &t = tiles[k];
+                const int layer_id = t.layer_id < 0 ? t.id : t.layer_id;
+                std::size_t layer = k > 0 ? g.layers[k - 1] : 0;
+                if (layer >= g.layer_ids.size() || g.layer_ids[layer] != layer_id)
+                    layer = static_cast<std::size_t>(std::find(g.layer_ids.begin(), g.layer_ids.end(), layer_id) - g.layer_ids.begin());
+                if (layer == g.layer_ids.size()) {
+                    if (layer == 255) { // (no such room: Undertale's have a handful)
+                        g.cells.clear();
+                        g.boxes.clear();
+                        return;
+                    }
+                    g.layer_ids.push_back(layer_id);
+                }
+                g.layers[k] = static_cast<std::uint8_t>(layer);
                 double ax, ay, bx, by;
                 box(t, ax, ay, bx, by);
                 if (!cullable(t, ax, ay, bx, by)) {
@@ -4788,17 +5025,27 @@ struct GameSession::Impl {
             g.boxes.clear();
         }
     }
-    // Marks the tiles that can show in the cull rectangle [x0, x1) x [y0, y1).
-    void mark_tile_grid(int x0, int y0, int x1, int y1) {
+    // Marks the tiles that can show in the cull rectangle [x0, x1) x [y0, y1). A layer moved by
+    // tile_layer_shift (the slow far scenery in Waterfall) is looked up with the rectangle moved
+    // the other way; without this those rooms walked their whole map every frame. False when an
+    // offset is out of reach.
+    bool mark_tile_grid(int x0, int y0, int x1, int y1) {
         auto &g = tile_grid;
         // The same view as last frame (standing still): the bits still hold.
         if (g.marked && g.marked_rect[0] == x0 && g.marked_rect[1] == y0 && g.marked_rect[2] == x1 &&
-            g.marked_rect[3] == y1)
-            return;
-        g.marked_rect[0] = x0;
-        g.marked_rect[1] = y0;
-        g.marked_rect[2] = x1;
-        g.marked_rect[3] = y1;
+            g.marked_rect[3] == y1 && g.offsets_serial == tile_offsets_serial)
+            return true;
+        g.marked = false;
+        std::array<bool, 256> moved{};
+        for (const auto &[layer_id, offset] : tile_layer_offsets) {
+            if (!(std::fabs(offset.first) < 1e6 && std::fabs(offset.second) < 1e6))
+                return false;
+            if (offset.first == 0 && offset.second == 0)
+                continue;
+            const auto found = std::find(g.layer_ids.begin(), g.layer_ids.end(), layer_id);
+            if (found != g.layer_ids.end())
+                moved[static_cast<std::size_t>(found - g.layer_ids.begin())] = true;
+        }
         std::fill(g.bits.begin(), g.bits.end(), 0);
         const auto set = [&](std::uint32_t k) { g.bits[k >> 6] |= std::uint64_t{1} << (k & 63); };
         for (const auto k : g.always)
@@ -4807,17 +5054,37 @@ struct GameSession::Impl {
             const int d = v - origin;
             return d >= 0 ? d / TileGrid::kCell : -((-d + TileGrid::kCell - 1) / TileGrid::kCell);
         };
-        const int c0 = std::max(0, cell_of(x0, g.x0)), c1 = std::min(g.cols - 1, cell_of(x1, g.x0));
-        const int r0 = std::max(0, cell_of(y0, g.y0)), r1 = std::min(g.rows - 1, cell_of(y1, g.y0));
-        for (int r = r0; r <= r1; ++r)
-            for (int c = c0; c <= c1; ++c)
-                for (const auto k : g.cells[static_cast<std::size_t>(r) * g.cols + c]) {
-                    // The same test as the chunks' (a tile wholly outside the view is skipped).
-                    const auto &b = g.boxes[k];
-                    if (!(b[2] <= x0 || b[0] >= x1 || b[3] <= y0 || b[1] >= y1))
-                        set(k);
-                }
+        const auto mark = [&](int rx0, int ry0, int rx1, int ry1, int only) {
+            const int c0 = std::max(0, cell_of(rx0, g.x0)), c1 = std::min(g.cols - 1, cell_of(rx1, g.x0));
+            const int r0 = std::max(0, cell_of(ry0, g.y0)), r1 = std::min(g.rows - 1, cell_of(ry1, g.y0));
+            for (int r = r0; r <= r1; ++r)
+                for (int c = c0; c <= c1; ++c)
+                    for (const auto k : g.cells[static_cast<std::size_t>(r) * g.cols + c]) {
+                        const auto layer = g.layers[k];
+                        if (only < 0 ? moved[layer] : layer != only)
+                            continue;
+                        // The same test as the chunks' (a tile wholly outside the view is skipped).
+                        const auto &b = g.boxes[k];
+                        if (!(b[2] <= rx0 || b[0] >= rx1 || b[3] <= ry0 || b[1] >= ry1))
+                            set(k);
+                    }
+        };
+        mark(x0, y0, x1, y1, -1);
+        for (std::size_t layer = 0; layer < g.layer_ids.size(); ++layer) {
+            if (!moved[layer])
+                continue;
+            // One more pixel around: the loop's own test has the exact offset.
+            const auto &offset = tile_layer_offsets.at(g.layer_ids[layer]);
+            const int ox = static_cast<int>(std::floor(offset.first)), oy = static_cast<int>(std::floor(offset.second));
+            mark(x0 - ox - 1, y0 - oy - 1, x1 - ox + 1, y1 - oy + 1, static_cast<int>(layer));
+        }
+        g.marked_rect[0] = x0;
+        g.marked_rect[1] = y0;
+        g.marked_rect[2] = x1;
+        g.marked_rect[3] = y1;
+        g.offsets_serial = tile_offsets_serial;
         g.marked = true;
+        return true;
     }
     // The first marked tile at or after k (count when none).
     std::size_t next_marked_tile(std::size_t k, std::size_t count) const {
@@ -5121,10 +5388,97 @@ struct GameSession::Impl {
             instance.spatial_large = false;
         }
     }
+    // The objects some query of this room has asked for. Only their instances are in the grid:
+    // Waterfall's rain and glowing specks (130 instances that move, appear and go every frame, and
+    // that nothing ever collides with) used to have it built again each frame.
+    std::vector<std::uint8_t> spatial_wanted;        // per object
+    std::vector<std::uint8_t> spatial_target_known;  // per query target: its objects are in spatial_wanted
+    std::vector<std::uint8_t> spatial_source_known;  // per collision source: the same
+    bool spatial_want_all = false;
+    void reset_spatial_wanted() {
+        spatial_wanted.assign(objects.size(), 0);
+        spatial_target_known.assign(objects.size(), 0);
+        spatial_source_known.assign(objects.size(), 0);
+        spatial_want_all = false;
+    }
+    bool spatial_wants(const Instance &instance) const noexcept {
+        return spatial_want_all || instance.object < 0 ||
+               static_cast<std::size_t>(instance.object) >= spatial_wanted.size() ||
+               spatial_wanted[static_cast<std::size_t>(instance.object)] != 0;
+    }
+    template <typename Test> void want_spatial_objects(const Test &test) {
+        bool added = false;
+        for (std::size_t o = 0; o < objects.size(); ++o)
+            if (!spatial_wanted[o] && test(static_cast<int>(o))) {
+                spatial_wanted[o] = 1;
+                added = true;
+            }
+        if (added)
+            spatial_grid_built = false;
+    }
+    void want_all_spatial() {
+        if (!spatial_want_all) {
+            spatial_want_all = true;
+            spatial_grid_built = false;
+        }
+    }
+    // What place_meeting(.., target) can match: an object and its descendants, or one instance.
+    void want_spatial_target(int target) {
+        if (spatial_want_all)
+            return;
+        if (spatial_wanted.size() != objects.size())
+            reset_spatial_wanted();
+        if (target < 0 || static_cast<std::size_t>(target) >= objects.size()) {
+            want_all_spatial();
+            return;
+        }
+        auto &known = spatial_target_known[static_cast<std::size_t>(target)];
+        if (known)
+            return;
+        known = 1;
+        want_spatial_objects([&](int o) {
+            for (std::size_t guard = 0; o >= 0 && static_cast<std::size_t>(o) < objects.size() && guard < objects.size();
+                 ++guard) {
+                if (o == target)
+                    return true;
+                o = objects[static_cast<std::size_t>(o)].parent;
+            }
+            return false;
+        });
+    }
+    // What a collision source has an event with.
+    void want_spatial_source(int source) {
+        if (spatial_want_all)
+            return;
+        if (spatial_wanted.size() != objects.size())
+            reset_spatial_wanted();
+        auto &known = spatial_source_known[static_cast<std::size_t>(source)];
+        if (known)
+            return;
+        known = 1;
+        // Not collision_event: every object of the game would go through its small memo.
+        std::vector<std::uint8_t> direct(objects.size(), 0);
+        for (std::size_t guard = 0;
+             source >= 0 && static_cast<std::size_t>(source) < objects.size() && guard < objects.size(); ++guard) {
+            for (std::size_t o = 0; o < objects.size(); ++o)
+                if (!direct[o] && find_event(objects[static_cast<std::size_t>(source)], {4, static_cast<int>(o)}))
+                    direct[o] = 1;
+            source = objects[static_cast<std::size_t>(source)].parent;
+        }
+        want_spatial_objects([&](int o) {
+            for (std::size_t guard = 0; o >= 0 && static_cast<std::size_t>(o) < objects.size() && guard < objects.size();
+                 ++guard) {
+                if (direct[static_cast<std::size_t>(o)])
+                    return true;
+                o = objects[static_cast<std::size_t>(o)].parent;
+            }
+            return false;
+        });
+    }
     void insert_spatial_instance(Instance &instance) {
         instance.spatial_cells.clear();
         instance.spatial_large = false;
-        if (!instance.alive)
+        if (!instance.alive || !spatial_wants(instance))
             return;
         const int sprite = collision_sprite(instance);
         if (sprite < 0)
@@ -5163,10 +5517,12 @@ struct GameSession::Impl {
         ++instance.geometry_serial;
         if (!spatial_grid_built)
             return;
+        if (instance.spatial_cells.empty() && !instance.spatial_large && !spatial_wants(instance))
+            return;
         ++spatial_frame_updates;
         // Still over the same cells (a walk moves less than a cell a frame): nothing to redo.
         // Queries sort what they find by instance order, so where it sits in a bucket is moot.
-        if (instance.alive && !instance.spatial_large && !instance.spatial_cells.empty()) {
+        if (instance.alive && !instance.spatial_large && !instance.spatial_cells.empty() && spatial_wants(instance)) {
             const int sprite = collision_sprite(instance);
             if (sprite >= 0 && assets.sprite_exists(sprite)) {
                 const auto box = bounds(instance);
@@ -5334,7 +5690,7 @@ struct GameSession::Impl {
         for (std::size_t index = 0; index < instances.size(); ++index) {
             auto &instance = *instances[index];
             instance.spatial_order = index;
-            if (!instance.alive)
+            if (!instance.alive || !spatial_wants(instance))
                 continue;
             const int sprite = collision_sprite(instance);
             if (sprite < 0)
@@ -5950,6 +6306,17 @@ struct GameSession::Impl {
         return i.object >= 0 && static_cast<std::size_t>(i.object) < objects.size() &&
                objects[static_cast<std::size_t>(i.object)].step_owners[static_cast<std::size_t>(subtype)] >= 0;
     }
+    // The passes of a tick an object takes part in (see tick_needs).
+    static constexpr std::uint8_t kNeedsAlarm = 1, kNeedsStep = 2, kNeedsEndStep = 4, kNeedsOutside = 8;
+    std::vector<std::uint8_t> tick_needs;
+    std::uint8_t object_tick_needs(int object) const noexcept {
+        if (object < 0 || static_cast<std::size_t>(object) >= objects.size())
+            return 0;
+        const auto &o = objects[static_cast<std::size_t>(object)];
+        return static_cast<std::uint8_t>((o.alarm_events ? kNeedsAlarm : 0) | (o.step_owners[0] >= 0 ? kNeedsStep : 0) |
+                                         (o.step_owners[2] >= 0 ? kNeedsEndStep : 0) |
+                                         (o.has_outside_room_event ? kNeedsOutside : 0));
+    }
     // has_event for the draw passes, from the object's precomputed bits.
     bool has_draw_pass_event(const Instance &i, int subtype) const noexcept {
         if (i.object < 0 || static_cast<std::size_t>(i.object) >= objects.size())
@@ -6199,12 +6566,15 @@ struct GameSession::Impl {
                     if (key.starts_with("view_") || key == "room_width" || key == "room_height" ||
                         key == "room_speed" || key == "room_persistent")
                         saved.engine[key] = value;
+                saved.hidden_tile_layers = hidden_tile_layers;
+                saved.tile_layer_offsets = tile_layer_offsets;
                 saved_rooms[current_room] = std::move(saved);
             } else
                 saved_rooms.erase(current_room);
         }
         object_instance_index_dirty = true;
         spatial_grid_built = false;
+        reset_spatial_wanted();
         std::erase_if(instances, [&](const auto &i) {
             const bool remove = !i->alive || number(i->vars.at("persistent")) == 0;
             if (remove)
@@ -6220,7 +6590,7 @@ struct GameSession::Impl {
             std::unordered_map<int, std::size_t>{}.swap(previous_room.layer_indices);
             VariableStore{}.swap(previous_room.views);
             std::vector<Background>{}.swap(previous_room.backgrounds);
-            std::vector<Tile>{}.swap(previous_room.tiles);
+            previous_room.tiles = {};
             previous_room.payload_loaded = false;
         }
         wiiu_load_trace("room-payload.begin");
@@ -6243,7 +6613,7 @@ struct GameSession::Impl {
                 std::unordered_map<int, std::size_t>{}.swap(target.layer_indices);
                 VariableStore{}.swap(target.views);
                 std::vector<Background>{}.swap(target.backgrounds);
-                std::vector<Tile>{}.swap(target.tiles);
+                target.tiles = {};
                 target.payload_loaded = false;
                 linked.release_programs(running, true, true);
                 assets.release_memory();
@@ -6317,7 +6687,15 @@ struct GameSession::Impl {
         if (instances.size() < 10000)
             instances.reserve(std::min<std::size_t>(10000, instances.size() + room.instances.size()));
         const auto saved = saved_rooms.find(id);
+        // A room starts with its tile layers shown and where they were placed (tile_layer_hide and
+        // tile_layer_shift belong to the visit): Waterfall's far scenery, which each visit shifts
+        // from there, came back displaced.
+        hidden_tile_layers.clear();
+        tile_layer_offsets.clear();
+        ++tile_offsets_serial;
         if (saved != saved_rooms.end()) {
+            hidden_tile_layers = std::move(saved->second.hidden_tile_layers);
+            tile_layer_offsets = std::move(saved->second.tile_layer_offsets);
             instances.insert(instances.end(), saved->second.instances.begin(), saved->second.instances.end());
             for (const auto &instance : saved->second.instances)
                 register_instance_store(instance);
@@ -6670,12 +7048,29 @@ struct GameSession::Impl {
         native_normalplink_code = detect_native_script("gml_Object_obj_normalplink_Step_0", 0x9c30f6b062280877ULL, "normalplink");
         native_plinkcreate_code =
             detect_native_script("gml_Object_obj_normalplink_Create_0", 0xa4696c35835aa820ULL, "plinkcreate");
+        native_plink_object = -1;
+        if (native_normalplink_code >= 0 && native_plinkcreate_code >= 0)
+            for (std::size_t k = 0; k < objects.size(); ++k)
+                if (objects[k].name == "obj_normalplink")
+                    native_plink_object = static_cast<int>(k);
         native_dropsplash_code =
             detect_native_script("gml_Object_obj_normaldrop_Other_11", 0xa8ec873014347768ULL, "dropsplash");
+        native_glowgen_code =
+            detect_native_script("gml_Object_obj_glowparticlegen_1_Alarm_0", 0x9cd854ddb854fdabULL, "glowgen");
+        native_seedpuzzle_code =
+            detect_native_script("gml_Object_obj_waterboardpuzzle1_Step_0", 0x2ce56165a3c14f6fULL, "seedpuzzle");
+        native_tallgrass_code = detect_native_script("gml_Object_obj_tallgrass_Step_0", 0xfab415667e6b4a10ULL, "tallgrass");
+        native_rainer_code = detect_native_script("gml_Object_obj_rainer_Alarm_1", 0x26d7e1e50f7838f5ULL, "rainer");
+        native_customext_code = detect_native_script("gml_Script_draw_custom_ext", 0x65f26b62d9d26679ULL, "customext");
+        native_boxsiner_code = detect_native_script("gml_Object_obj_boxsiner_Draw_0", 0xe78e0894a517cf7eULL, "boxsiner");
+        native_paralava_code = detect_native_script("gml_Object_obj_hotlandparalava_Draw_0", 0x24b14577ac75809bULL, "paralava");
+        native_pollen_code = detect_native_script("gml_Object_obj_pollener_Draw_0", 0x8e623bde61fe3ed8ULL, "pollen");
         native_divot_code = detect_native_script("gml_Object_obj_waterdivot_test_Step_0", 0xd89b226db43847e0ULL, "divot");
         native_waterstar_code =
             detect_native_script("gml_Object_obj_waterstar_bg_Other_10", 0x17f9475a52aee23cULL, "waterstar");
         native_depth_code = detect_native_script("gml_Script_scr_depth", 0xa1980fb30d5769ddULL, "depth");
+        native_dropcreate_code = native_depth_code < 0 ? -1
+            : detect_native_script("gml_Object_obj_normaldrop_Create_0", 0x18b9e18a516b9764ULL, "dropcreate");
         native_specialtile_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_specialtile_Draw_0", 0x8c0b2c8a1b506f31ULL, "specialtile");
         native_xoxo_code = detect_native_script("gml_Object_obj_xoxo_Step_0", 0xe05bc655b6524667ULL, "xoxo");
@@ -6684,6 +7079,10 @@ struct GameSession::Impl {
             native_xoxo_code = -1;
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
+        native_script_bits = 0;
+        for (const int script : {native_border_code, native_ossafe_code, native_gettext_code, native_depth_code, native_customext_code})
+            if (script >= 0)
+                native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
     }
     // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
     // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
@@ -6705,6 +7104,7 @@ struct GameSession::Impl {
     }
     bool native_ossafe_fill_ok = false;
     int native_ossafe_code = -1;
+    std::uint32_t native_script_bits = 0; // bit code % 32 of each script native_script runs
     // Scripts run natively (kept out of execute(), which lives in the DSi's full ITCM).
     [[gnu::noinline]] bool native_script(int code, const InstancePtr &self, std::span<const Value> arguments,
                                          Value &result) {
@@ -6714,6 +7114,10 @@ struct GameSession::Impl {
             return self && native_scr_depth(*self);
         if (code == native_ossafe_code)
             return native_ossafe_script(arguments);
+        if (code == native_customext_code)
+            return self && native_customext_draw(*self, arguments);
+        if (code != native_gettext_code)
+            return false;
         if (auto text = native_gettext(self, arguments)) {
             result = std::move(*text);
             return true;
@@ -7416,7 +7820,7 @@ struct GameSession::Impl {
     // Waterfall's rain (obj_normaldrop), each step:
     //   if (y > goal) event_user(1)
     //   if (dont == 0) { if (x < view_xview[0] - 40) x += 361; if (x > view_xview[0] + 360) x -= 361 }
-    int native_normaldrop_code = -1, native_normalplink_code = -1;
+    int native_normaldrop_code = -1, native_normalplink_code = -1, native_plink_object = -1;
     EngineRefCache normaldrop_view_ref;
     [[gnu::noinline]] bool native_normaldrop_step(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("goal", "dont"))
@@ -7473,7 +7877,12 @@ struct GameSession::Impl {
         auto &cv = self->ensure_cached_vars();
         if (!native_plain(*cv.x) || !native_plain(*cv.y))
             return false;
-        for (int k = 0; k < 3; ++k) {
+#if REGML_DSI
+        constexpr int splashes = 2; // one fewer: a third of what rain costs, a pixel on this screen
+#else
+        constexpr int splashes = 3;
+#endif
+        for (int k = 0; k < splashes; ++k) {
             const std::array<Value, 3> args{*cv.x, Value{value_number(*cv.y) + 5}, Value{std::int32_t{1153}}};
             call_with_target(native_create_target, "instance_create", args, self, InstancePtr{});
         }
@@ -7498,9 +7907,10 @@ struct GameSession::Impl {
         const double speed = 1 + canonical_double(random) * 2;
         *cv.speed = speed;
         // What the two writes leave in hspeed and vspeed (the second redoes the first's).
-        const double rad = direction * 3.141592653589793 / 180;
-        *cv.hspeed = speed * std::cos(rad);
-        *cv.vspeed = -speed * std::sin(rad);
+        double sine = 0, cosine = 0;
+        cosmetic_sincos(direction, sine, cosine);
+        *cv.hspeed = speed * cosine;
+        *cv.vspeed = -speed * sine;
         *cv.gravity_direction = std::int32_t{270};
         *cv.gravity = 0.2;
         *cv.image_alpha = std::int32_t{1};
@@ -7510,6 +7920,456 @@ struct GameSession::Impl {
     //   if (ap == 0) image_alpha += 0.25; if (image_alpha > 0.6) ap = 1
     //   direction += random(6) - 3; speed += random(0.04) - 0.02
     //   image_alpha -= 0.01; if (image_alpha < 0.02) instance_destroy()
+    // sine and cosine of an angle in degrees, to about 1e-7, in integers: these are positions of
+    // specks and drops on a 256 pixel screen, and std::sin and std::cos cost 30 us on the DSi.
+#if REGML_DSI
+    [[gnu::noinline, gnu::target("arm")]] static void cosmetic_sincos(double degrees, double &sine, double &cosine) {
+        if (!(degrees > -1e6 && degrees < 1e6)) {
+            const double rad = degrees * 3.141592653589793 / 180;
+            sine = std::sin(rad);
+            cosine = std::cos(rad);
+            return;
+        }
+        // 2^32 to the turn.
+        const auto phase = static_cast<std::uint32_t>(static_cast<std::int64_t>(degrees * (4294967296.0 / 360.0)));
+        const std::uint32_t quarter = (phase + (1u << 29)) >> 30;
+        const auto rest = static_cast<std::int32_t>(phase - (quarter << 30));
+        const auto mul = [](std::int32_t a, std::int32_t b) {
+            return static_cast<std::int32_t>((static_cast<std::int64_t>(a) * b) >> 30);
+        };
+        constexpr auto q = [](double v) { return static_cast<std::int32_t>(v * 1073741824.0); };
+        const auto z = static_cast<std::int32_t>((static_cast<std::int64_t>(rest) * q(1.5707963267948966)) >> 30);
+        const std::int32_t z2 = mul(z, z);
+        const std::int32_t sn = mul(z, (1 << 30) + mul(z2, q(-1.0 / 6) + mul(z2, q(1.0 / 120) + mul(z2, q(-1.0 / 5040)))));
+        const std::int32_t cs = (1 << 30) + mul(z2, q(-0.5) + mul(z2, q(1.0 / 24) + mul(z2, q(-1.0 / 720) + mul(z2, q(1.0 / 40320)))));
+        const std::int32_t s4 = quarter & 1 ? cs : sn, c4 = quarter & 1 ? sn : cs;
+        constexpr double unit = 1.0 / 1073741824.0;
+        sine = (quarter & 2 ? -s4 : s4) * unit;
+        cosine = ((quarter + 1) & 2 ? -c4 : c4) * unit;
+    }
+#else
+    static void cosmetic_sincos(double degrees, double &sine, double &cosine) {
+        const double rad = degrees * 3.141592653589793 / 180;
+        sine = std::sin(rad);
+        cosine = std::cos(rad);
+    }
+#endif
+    // The makers of those specks (obj_glowparticlegen_1), every 10 steps:
+    //   if (x > view_xview[0] - 100 && x < view_xview[0] + view_wview[0] + 100 && (the same for y))
+    //     instance_create(x + random(60) - 20, y - 15, 115)
+    //   alarm[0] = 10
+    int native_glowgen_code = -1;
+    EngineRefCache glowgen_refs[4];
+    [[gnu::noinline]] bool native_glowgen_alarm(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("x", "y"))
+            return false;
+        Value *const vx = engine_ref(glowgen_refs[0], "view_xview[0]"), *const vy = engine_ref(glowgen_refs[1], "view_yview[0]");
+        Value *const vw = engine_ref(glowgen_refs[2], "view_wview[0]"), *const vh = engine_ref(glowgen_refs[3], "view_hview[0]");
+        auto &cv = self->ensure_cached_vars();
+        if (!vx || !vy || !vw || !vh || !native_plain(*vx) || !native_plain(*vy) || !native_plain(*vw) ||
+            !native_plain(*vh) || !native_plain(*cv.x) || !native_plain(*cv.y))
+            return false;
+#if REGML_DSI
+        // Only those that can come into view: a speck starts within 20 to the left and 40 to the
+        // right, lives some 60 steps and rises up to 40. A third of them never showed.
+        constexpr double left = 70, right = 50, above = 25, below = 55;
+#else
+        constexpr double left = 100, right = 100, above = 100, below = 100;
+#endif
+        const double x = value_number(*cv.x), y = value_number(*cv.y);
+        const double view_x = value_number(*vx), view_y = value_number(*vy);
+        if (x > view_x - left && x < view_x + value_number(*vw) + right && y > view_y - above &&
+            y < view_y + value_number(*vh) + below) {
+            const double at = x + canonical_double(random) * 60 - 20;
+            const std::array<Value, 3> args{Value{at}, Value{y - 15}, Value{std::int32_t{115}}};
+            call_with_target(native_create_target, "instance_create", args, self, InstancePtr{});
+        }
+        *self->ensure_cached_vars().alarm[0] = std::int32_t{10};
+        return true;
+    }
+    // Waterfall's bridge seed puzzles (obj_waterboardpuzzle1), each step: looks for four seeds in a
+    // line, with 12 instance_position calls per seed (12 ms on the DSi). What it finds depends only on
+    // the seeds' places and their "using": while those are as when it last ran, and it had not
+    // been won, it would write the same values again.
+    int native_seedpuzzle_code = -1;
+    std::vector<std::uint64_t> seedpuzzle_seen, seedpuzzle_now;
+    [[gnu::noinline]] bool native_seedpuzzle_unchanged(Instance &self) {
+        constexpr int kSeed = 1116;
+        const auto won = self.vars.find("won");
+        if (won == self.vars.end() || !native_plain(won->second) || value_number(won->second) != 0) {
+            seedpuzzle_seen.clear();
+            return false;
+        }
+        auto &now = seedpuzzle_now;
+        now.clear();
+        now.push_back(static_cast<std::uint64_t>(self.id));
+        now.push_back(static_cast<std::uint64_t>(current_room));
+        const auto number_bits = [](const Value &value) { return std::bit_cast<std::uint64_t>(value_number(value)); };
+        for (const auto &i : instances) {
+            if (!i->alive || i->deactivated || (i->object != kSeed && !matches(*i, kSeed)))
+                continue;
+            const auto &cv = i->ensure_cached_vars();
+            const auto using_it = i->vars.find("using");
+            if (using_it == i->vars.end() || !native_plain(using_it->second) || !native_plain(*cv.x) ||
+                !native_plain(*cv.y) || !native_plain(*cv.sprite_index) || !native_plain(*cv.image_xscale) ||
+                !native_plain(*cv.image_yscale) || !native_plain(*cv.image_angle)) {
+                seedpuzzle_seen.clear();
+                return false;
+            }
+            now.push_back(static_cast<std::uint64_t>(i->id));
+            for (const Value *value : {&using_it->second, cv.x, cv.y, cv.sprite_index, cv.image_xscale, cv.image_yscale, cv.image_angle})
+                now.push_back(number_bits(*value));
+            now.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(collision_sprite(*i))));
+        }
+        if (now == seedpuzzle_seen)
+            return true;
+        seedpuzzle_seen.swap(now);
+        return false;
+    }
+    // Waterfall's floating pollen (obj_pollener), 100 yellow specks in arrays, each frame (42 ms of
+    // bytecode on the DSi):
+    //   draw_set_circle_precision(0); draw_set_color(c_yellow)
+    //   for (i = 0; i < 100; i++) {
+    //     pollenalpha[i] += 0.03; truepollenalpha[i] = pollenalpha[i]
+    //     if (pollenalpha[i] >= 2) truepollenalpha[i] = 4 - pollenalpha[i]
+    //     pollenx[i] += pollenhspeed[i] * truepollenalpha[i] / 4; polleny[i] += (the same with vspeed)
+    //     if (truepollenalpha[i] <= 0) { pollenx[i] = random(room_width); polleny[i] = random(room_height)
+    //       pollensize[i] = random(3) + 1; pollenhspeed[i] = random(2) - 1; pollenvspeed[i] = random(2) - 1
+    //       pollenalpha[i] = 0 }
+    //     draw_set_alpha(truepollenalpha[i]); draw_circle(pollenx[i], polleny[i], pollensize[i], 0) }
+    //   draw_set_alpha(1)
+    int native_pollen_code = -1;
+    // Hotland's far lava (obj_hotlandparalava): five rows of a 20 pixel piece across the whole room,
+    // each at its own pace (33 ms of bytecode on the DSi, most of it for pieces off the screen):
+    //   maximum = room_width / 20
+    //   for each row { xx[row] += pace; for (i = -1; i < maximum + 1; i++) {
+    //       draw_sprite[_ext](1966, 0, xx[row] + i * 20, room_height - up[, 1, 1, 0, c_white, alpha]);
+    //       lastx = xx[row] + i * 20 }
+    //     if (xx[row] >= 20) xx[row] -= 20 }
+    int native_paralava_code = -1;
+    EngineRefCache paralava_refs[2];
+    [[gnu::noinline]] bool native_paralava_draw(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("maximum", "xx", "i", "lastx"))
+            return false;
+        Value *const room_w = engine_ref(paralava_refs[0], "room_width"), *const room_h = engine_ref(paralava_refs[1], "room_height");
+        const auto found = self->vars.find("xx");
+        ArrayPtr *xx = found == self->vars.end() ? nullptr : std::get_if<ArrayPtr>(&found->second);
+        if (!room_w || !room_h || !native_plain(*room_w) || !native_plain(*room_h) || !xx || !*xx)
+            return false;
+        const auto length = (*xx)->row_lengths.find(0);
+        if (length == (*xx)->row_lengths.end() || length->second < 5)
+            return false;
+        const double maximum = value_number(*room_w) / 20.0, height = value_number(*room_h);
+        if (!(maximum >= 0 && maximum < 10000))
+            return false;
+        for (int k = 0; k < 5; ++k)
+            if (const Value *at = (*xx)->elements.find(k); !at || !native_plain(*at))
+                return false;
+        if (xx->use_count() > 1)
+            *xx = ArrayPtr(new ArrayValue(**xx));
+        int end = -1; // the first i that is not below maximum + 1
+        while (compare_numbers(end, maximum + 1, 1, comparison_epsilon))
+            ++end;
+        struct Row {
+            int index;
+            double pace;
+            int up;
+            double alpha; // 0: draw_sprite, with the alpha set
+        };
+        static constexpr Row rows[] = {{4, 0.25, 80, 0.5}, {3, 0.5, 68, 0.75}, {2, 0.8, 54, 0}, {1, 0.9, 38, 0}, {0, 1, 20, 0}};
+        Canvas &target = builtin_prologue();
+        const auto piece = assets.sprite_frame(1966, 0);
+        double last = 0;
+        for (const auto &row : rows) {
+            Value &at = *(*xx)->elements.find(row.index);
+            if (row.pace == 1)
+                native_add_int(at, 1);
+            else
+                at = value_number(at) + row.pace;
+            const double x = value_number(at), y = height - row.up;
+            int first = -1, stop = end;
+#if REGML_DSI
+            int left = 0, right = 0;
+            if (assets.view_columns_dsi_fast(target, left, right) && std::fabs(x) < 1e6) {
+                // (a piece is under 60 pixels wide, from its origin)
+                first = std::max(first, (left - static_cast<int>(x)) / 20 - 4);
+                stop = std::min(stop, (right - static_cast<int>(x)) / 20 + 5);
+            }
+#endif
+            for (int i = first; i < stop; ++i)
+                assets.draw_frame(target, piece, x + i * 20, y, 1, 1, 0xffffff, row.alpha != 0 ? row.alpha : draw_alpha);
+            last = x + (end - 1) * 20;
+            if (native_compare(at, Value{std::int32_t{20}}, 5))
+                native_add_int(at, -20);
+        }
+        self->vars["maximum"] = maximum;
+        self->vars["i"] = std::int32_t{end};
+        self->vars["lastx"] = last;
+        return true;
+    }
+    // The green frames that sway behind a boss (obj_boxsiner), 12 of them:
+    //   draw_set_color(c_green); yoff = 0; siner += 1; if (fade == 1) alpha -= 0.01
+    //   if (alpha <= 0) instance_destroy()
+    //   repeat (2) { for (i = 0; i < 6; i++) { draw_set_alpha(alpha); ysin = sin((i * 3 + siner / 2) / 8) * 20
+    //       draw_rectangle(20 + i * 100, 16 + yoff + ysin, 20 + (i + 1) * 100, 136 + yoff + ysin, true) }
+    //     yoff = 120 }
+    //   draw_set_alpha(1)
+    int native_boxsiner_code = -1;
+    [[gnu::noinline]] bool native_boxsiner_draw(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("yoff", "siner", "fade", "alpha", "i", "ysin"))
+            return false;
+#if REGML_BLOCKSDS
+        if (dsi_hide_dialogue_box)
+            return false;
+#endif
+        auto &vars = self->vars;
+        const auto siner = vars.find("siner"), fade = vars.find("fade"), alpha = vars.find("alpha");
+        if (siner == vars.end() || fade == vars.end() || alpha == vars.end() || !native_plain(siner->second) ||
+            !native_plain(fade->second) || !native_plain(alpha->second))
+            return false;
+        Canvas &target = builtin_prologue();
+        draw_color = 32768;
+        target.color(draw_color);
+        native_add_int(siner->second, 1);
+        if (native_compare(fade->second, Value{std::int32_t{1}}, 3))
+            alpha->second = value_number(alpha->second) - 0.01;
+        const double shown = value_number(alpha->second), phase = value_number(siner->second) / 2.0;
+        if (native_compare(alpha->second, Value{std::int32_t{0}}, 2))
+            call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
+        draw_alpha = shown;
+        target.alpha(draw_alpha);
+        // Both rows sway alike.
+        std::array<double, 6> sway;
+        for (int i = 0; i < 6; ++i)
+            sway[static_cast<std::size_t>(i)] = std::sin((i * 3 + phase) / 8.0) * 20;
+        for (int row = 0; row < 2; ++row)
+            for (int i = 0; i < 6; ++i) {
+                const double ysin = sway[static_cast<std::size_t>(i)];
+                assets.rectangle(target, 20 + i * 100, 16 + row * 120 + ysin, 20 + (i + 1) * 100, 136 + row * 120 + ysin, true);
+            }
+        vars["yoff"] = std::int32_t{120};
+        vars["i"] = std::int32_t{6};
+        vars["ysin"] = sway[5];
+        draw_alpha = 1;
+        target.alpha(draw_alpha);
+        return true;
+    }
+    // Tall grass, each step: if (c == 0) image_index = 0; else c -= 1
+    int native_tallgrass_code = -1, native_rainer_code = -1, native_dropcreate_code = -1, native_customext_code = -1;
+    [[gnu::noinline]] bool native_tallgrass_step(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("c", "image_index"))
+            return false;
+        static constexpr std::array<const char *, 1> names{"c"};
+        Value *const c = var_slots(*self, names)[0];
+        if (!c || !native_plain(*c))
+            return false;
+        if (!native_compare(*c, Value{std::int32_t{0}}, 3)) {
+            native_add_int(*c, -1);
+            return true;
+        }
+        Value &index = *self->ensure_cached_vars().image_index;
+        if (!native_plain(index) || std::bit_cast<std::uint64_t>(value_number(index)) != 0) {
+            index = std::int32_t{0};
+            note_instance_geometry_write(&self->vars, "image_index");
+        }
+        return true;
+    }
+    // Waterfall's rain maker (obj_rainer), each step, in rooms 106 and 107 (109 runs the script):
+    //   alarm[1] = 1; repeat (2) {
+    //     if (room == 106) instance_create(view_xview[0] - 40 + random(360), view_yview[0] - random(50) - 70, 1155)
+    //     if (room == 107) instance_create(120 + random(60), view_yview[0] - random(240), 1155) }
+    EngineRefCache rainer_refs[2];
+    [[gnu::noinline]] bool native_rainer_alarm(const InstancePtr &self) {
+        if (current_room == 109)
+            return false;
+        Value *const vx = engine_ref(rainer_refs[0], "view_xview[0]"), *const vy = engine_ref(rainer_refs[1], "view_yview[0]");
+        if (!vx || !vy || !native_plain(*vx) || !native_plain(*vy))
+            return false;
+        *self->ensure_cached_vars().alarm[1] = std::int32_t{1};
+        const double view_x = value_number(*vx), view_y = value_number(*vy);
+#if REGML_DSI
+        // Half the drops (some 40 falling at a time): each one costs 0.1 ms a frame here, and with
+        // the script's 75 and their splashes these rooms ran at 25 fps.
+        constexpr int drops = 1;
+#else
+        constexpr int drops = 2;
+#endif
+        for (int k = 0; k < drops; ++k) {
+            double x = 0, y = 0;
+            if (current_room == 106) {
+                y = view_y - canonical_double(random) * 50 - 70;
+                x = view_x - 40 + canonical_double(random) * 360;
+            } else if (current_room == 107) {
+                y = view_y - canonical_double(random) * 240;
+                x = 120 + canonical_double(random) * 60;
+            } else {
+                break;
+            }
+            const std::array<Value, 3> args{Value{x}, Value{y}, Value{std::int32_t{1155}}};
+            call_with_target(native_create_target, "instance_create", args, self, InstancePtr{});
+        }
+        return true;
+    }
+    // A raindrop's Create (obj_normaldrop):
+    //   vspeed = 2 + random(1); gravity = 0.2; gravity_direction = 270; y += 245; scr_depth(); y -= 245
+    //   dont = 0; goal = ystart + 240; if (room == 107) goal = ystart + random(480)
+    [[gnu::noinline]] bool native_normaldrop_create(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("vspeed", "gravity", "gravity_direction", "y", "dont", "goal", "ystart", "depth",
+                                 "sprite_height"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        const auto ystart = self->vars.find("ystart");
+        if (ystart == self->vars.end() || !native_plain(ystart->second) || !native_plain(*cv.y) ||
+            !native_plain(*cv.sprite_index) || !native_plain(*cv.image_yscale) || !native_plain(*cv.hspeed) ||
+            value_number(*cv.hspeed) != 0)
+            return false;
+        const double start = value_number(ystart->second);
+        const double fall = canonical_double(random) + 2;
+        *cv.vspeed = fall;
+        *cv.speed = fall;
+        *cv.direction = 270.0;
+        *cv.gravity = 0.2;
+        *cv.gravity_direction = std::int32_t{270};
+        native_add_int(*cv.y, 245);
+        native_scr_depth(*self);
+        native_add_int(*cv.y, -245);
+        native_geometry_write(*self);
+        self->vars["dont"] = std::int32_t{0};
+        self->vars["goal"] = current_room == 107 ? start + canonical_double(random) * 480 : start + 240;
+        return true;
+    }
+    // draw_custom_ext(x1, x2, y1, y2, sprite, frame, xscale, yscale, alpha, x, y): the sprite cut to a
+    // box (the reflections in Waterfall's puddles, up to eight a frame). Works in instance variables.
+    [[gnu::noinline]] bool native_customext_draw(Instance &self, std::span<const Value> a) {
+        if (a.size() < 11 || REGML_ENGINE_HAS_ANY("l", "t", "w", "h", "ll", "tt", "ww", "hh"))
+            return false;
+        for (std::size_t k = 0; k < 11; ++k)
+            if (!native_plain(a[k]))
+                return false;
+        auto &cv = self.ensure_cached_vars();
+        for (const Value *value : {cv.sprite_index, cv.image_index, cv.image_xscale, cv.image_yscale})
+            if (!native_plain(*value))
+                return false;
+        const auto cmp = [&](double p, double q, std::uint8_t kind) { return compare_numbers(p, q, kind, comparison_epsilon); };
+        const auto or_default = [&](std::size_t k, double other) {
+            const double v = value_number(a[k]);
+            return cmp(v, 0, 3) ? other : v;
+        };
+        const int sprite = static_cast<int>(or_default(4, value_number(*cv.sprite_index)));
+        const int own = number(*cv.sprite_index);
+        if (!assets.sprite_exists(sprite) || !assets.sprite_exists(own))
+            return false;
+        const double frame_at = or_default(5, value_number(*cv.image_index)), xscale = or_default(6, 1), yscale = or_default(7, 1);
+        const double at_x = value_number(a[9]), at_y = value_number(a[10]);
+        double l = 0, t = 0;
+        double w = assets.sprite(own).width * value_number(*cv.image_xscale);
+        double h = assets.sprite(own).height * value_number(*cv.image_yscale);
+        const double ll = value_number(a[0]) - at_x + 1, tt = value_number(a[2]) - at_y + 1;
+        const double ww = at_x + w - value_number(a[1]) - 1, hh = at_y + h - value_number(a[3]) - 1;
+        if (cmp(ll, 0, 6))
+            l = ll;
+        if (cmp(tt, 0, 6))
+            t = tt;
+        if (cmp(ww, 0, 6))
+            w -= ww;
+        if (cmp(hh, 0, 6))
+            h -= hh;
+        w = std::nearbyint(w);
+        h = std::nearbyint(h);
+        l = std::nearbyint(l);
+        t = std::nearbyint(t);
+        const double sprite_w = assets.sprite(sprite).width, sprite_h = assets.sprite(sprite).height;
+        if (cmp(w, sprite_w, 6))
+            w = sprite_w;
+        if (cmp(h, sprite_h, 6))
+            h = sprite_h;
+        static constexpr std::array<const char *, 8> names{"l", "t", "w", "h", "ll", "tt", "ww", "hh"};
+        const std::array<double, 8> values{l, t, w, h, ll, tt, ww, hh};
+        Value **const slot = var_slots(self, names);
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            if (!slot[k])
+                slot[k] = &self.vars[names[k]];
+            *slot[k] = values[k];
+        }
+        if (cmp(w, 0, 6) && cmp(h, 0, 6) && cmp(l, w, 1) && cmp(t, h, 1))
+            assets.draw_sprite_part(builtin_prologue(), sprite, frame_at < 0 ? value_number(*cv.image_index) : frame_at, l, t,
+                                    w - l, h - t, at_x + l, at_y + t, xscale, yscale, 0xffffff, value_number(a[8]));
+        return true;
+    }
+    EngineRefCache pollen_refs[2];
+    [[gnu::noinline]] bool native_pollen_draw(const InstancePtr &self) {
+        constexpr int kSpecks = 100;
+        if (REGML_ENGINE_HAS_ANY("i", "pollenalpha", "truepollenalpha", "pollenx", "polleny", "pollensize",
+                                 "pollenhspeed", "pollenvspeed"))
+            return false;
+        Value *const room_w = engine_ref(pollen_refs[0], "room_width"), *const room_h = engine_ref(pollen_refs[1], "room_height");
+        if (!room_w || !room_h || !native_plain(*room_w) || !native_plain(*room_h))
+            return false;
+        auto &vars = self->vars;
+        static constexpr std::array<const char *, 7> names{"pollenalpha", "truepollenalpha", "pollenx", "polleny",
+                                                           "pollensize", "pollenhspeed", "pollenvspeed"};
+        std::array<ArrayPtr *, 7> arrays{};
+        std::array<std::array<Value *, kSpecks>, 7> cells;
+        for (std::size_t a = 0; a < names.size(); ++a) {
+            const auto found = vars.find(names[a]);
+            auto *array = found == vars.end() ? nullptr : std::get_if<ArrayPtr>(&found->second);
+            if (!array || !*array)
+                return false;
+            const auto length = (*array)->row_lengths.find(0);
+            if (length == (*array)->row_lengths.end() || length->second < kSpecks)
+                return false;
+            arrays[a] = array;
+        }
+        for (std::size_t a = 0; a < names.size(); ++a) {
+            if (arrays[a]->use_count() > 1)
+                *arrays[a] = ArrayPtr(new ArrayValue(**arrays[a]));
+            for (int k = 0; k < kSpecks; ++k) {
+                Value *cell = (*arrays[a])->elements.find(k);
+                if (!cell || !native_plain(*cell))
+                    return false;
+                cells[a][static_cast<std::size_t>(k)] = cell;
+            }
+        }
+        const double room_width = value_number(*room_w), room_height = value_number(*room_h);
+        Canvas &target = builtin_prologue();
+        draw_color = 65535;
+        target.color(draw_color);
+        for (std::size_t k = 0; k < kSpecks; ++k) {
+            const double alpha = value_number(*cells[0][k]) + 0.03;
+            const double shown = compare_numbers(alpha, 2, 5, comparison_epsilon) ? 4 - alpha : alpha;
+            *cells[0][k] = alpha;
+            *cells[1][k] = shown;
+            double x = value_number(*cells[2][k]) + value_number(*cells[5][k]) * shown / 4;
+            double y = value_number(*cells[3][k]) + value_number(*cells[6][k]) * shown / 4;
+            double size = value_number(*cells[4][k]);
+            if (compare_numbers(shown, 0, 2, comparison_epsilon)) {
+                x = canonical_double(random) * room_width;
+                y = canonical_double(random) * room_height;
+                size = canonical_double(random) * 3 + 1;
+                *cells[4][k] = size;
+                *cells[5][k] = canonical_double(random) * 2 - 1;
+                *cells[6][k] = canonical_double(random) * 2 - 1;
+                *cells[0][k] = std::int32_t{0};
+            }
+            *cells[2][k] = x;
+            *cells[3][k] = y;
+#if REGML_DSI
+            if (assets.outside_view_dsi_fast(target, x, y, size))
+                continue;
+#endif
+            draw_alpha = shown;
+            target.alpha(draw_alpha);
+#if REGML_DSI
+            if (assets.draw_circle_dsi_fast(target, x, y, size))
+                continue;
+#endif
+            assets.draw_circle(target, x, y, size, false);
+        }
+        draw_alpha = 1;
+        target.alpha(draw_alpha);
+        vars["i"] = std::int32_t{kSpecks};
+        return true;
+    }
     int native_glowparticle_code = -1;
     [[gnu::noinline]] bool native_glowparticle_step(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("ap", "image_alpha", "direction", "speed"))
@@ -7529,9 +8389,26 @@ struct GameSession::Impl {
         *cv.direction = value_number(*cv.direction) + turn;
         const double push = canonical_double(random) * 0.04 - 0.02;
         *cv.speed = value_number(*cv.speed) + push;
-        const double rad = value_number(*cv.direction) * 3.141592653589793 / 180, speed = value_number(*cv.speed);
-        *cv.hspeed = speed * std::cos(rad);
-        *cv.vspeed = -speed * std::sin(rad);
+        const double speed = value_number(*cv.speed);
+        double sine = 0, cosine = 0;
+        cosmetic_sincos(value_number(*cv.direction), sine, cosine);
+        const double h = speed * cosine, v = -speed * sine;
+        *cv.hspeed = h;
+        *cv.vspeed = v;
+#if REGML_DSI
+        // The movement need not work speed and direction out again from hspeed and vspeed.
+        double heading = value_number(*cv.direction) + (speed < 0 ? 180 : 0);
+        if (heading >= 360)
+            heading -= 360;
+        else if (heading < 0)
+            heading += 360;
+        if (heading >= 0 && heading < 360 && speed != 0) {
+            self->motion_in[0] = std::bit_cast<std::uint64_t>(h);
+            self->motion_in[1] = std::bit_cast<std::uint64_t>(v);
+            self->motion_out[0] = std::fabs(speed);
+            self->motion_out[1] = heading;
+        }
+#endif
         alpha = value_number(alpha) - 0.01;
         if (native_compare(alpha, Value{0.02}, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
@@ -8488,9 +9365,9 @@ struct GameSession::Impl {
         const double anim_now = value_number(anim);
         Canvas &target = builtin_prologue();
         std::int32_t i = 0;
+        const auto falling = assets.sprite_frame(static_cast<int>(*sprite), 0);
         for (i = 0; i < 20; ++i)
-            assets.draw_sprite(target, static_cast<int>(*sprite), 0, *x, *y + -210 + i * 30 + anim_now, 2, 2, 0,
-                               0xffffff, 0.2);
+            assets.draw_frame(target, falling, *x, *y + -210 + i * 30 + anim_now, 2, 2, 0xffffff, 0.2);
         if (anim_now > 180)
             native_add_int(anim, -180);
         const double view_x = value_number(xview->second);
@@ -8862,6 +9739,22 @@ struct GameSession::Impl {
             return native_glowparticle_step(self);
         if (code == native_normalplink_code)
             return native_normalplink_step(self);
+        if (code == native_paralava_code)
+            return native_paralava_draw(self);
+        if (code == native_boxsiner_code)
+            return native_boxsiner_draw(self);
+        if (code == native_tallgrass_code)
+            return native_tallgrass_step(self);
+        if (code == native_rainer_code)
+            return native_rainer_alarm(self);
+        if (code == native_dropcreate_code)
+            return native_normaldrop_create(self);
+        if (code == native_pollen_code)
+            return native_pollen_draw(self);
+        if (code == native_glowgen_code)
+            return native_glowgen_alarm(self);
+        if (code == native_seedpuzzle_code)
+            return native_seedpuzzle_unchanged(*self);
         if (code == native_plinkcreate_code)
             return native_normalplink_create(self);
         if (code == native_dropsplash_code)
@@ -8926,25 +9819,48 @@ struct GameSession::Impl {
         const double frame = frame_arg < 0 ? value_number(index_it->second) : frame_arg;
         const double x = value_number(x_it->second), y = value_number(y_it->second);
         Canvas &target = builtin_prologue();
-        const auto draw = [&](int sprite, double xx, double yy) {
-            assets.draw_sprite(target, sprite, frame, xx, yy, 1, 1, 0, 0xffffff, draw_alpha);
+        std::array<GameAssets::SpriteFrame, 11> frames{};
+        const auto draw_piece = [&](const int &sprite, double xx, double yy) {
+            auto &piece = frames[static_cast<std::size_t>(&sprite - sp.data())];
+            if (!piece.known)
+                piece = assets.sprite_frame(sprite, frame);
+            assets.draw_frame(target, piece, xx, yy, 1, 1, 0xffffff, draw_alpha);
         };
         const auto is = [&](std::int32_t v, const Value &right, std::uint8_t kind) {
             return native_compare(Value{v}, right, kind);
         };
         const Value one{std::int32_t{1}};
         std::optional<std::int32_t> last_i, last_j;
+        // Whole scales (the rooms' own): the loops below in integers, piece by piece the same.
+        const int columns = static_cast<int>(xsn), rows = static_cast<int>(ysn);
+        if (columns == xsn && rows == ysn && columns > 1 && rows > 1 && comparison_epsilon < 0.5) {
+            draw_piece(sp[1], x, y);
+            for (int i = 1; i < columns; ++i)
+                draw_piece(sp[2], x + i * 20, y);
+            draw_piece(sp[3], x + columns * 20 - 20, y);
+            for (int j = 1; j <= rows; ++j) {
+                const bool last_row = j == rows;
+                const double row_y = last_row ? y + j * 20 - 20 : y + j * 20;
+                draw_piece(sp[last_row ? 6 : 5], x, row_y);
+                for (int i = 1; i < columns; ++i)
+                    draw_piece(sp[last_row ? 10 : 8], x + i * 20, row_y);
+                draw_piece(sp[last_row ? 9 : 7], x + columns * 20 - 20, row_y);
+            }
+            vars["i"] = std::int32_t{columns + 1};
+            vars["j"] = std::int32_t{rows + 1};
+            return true;
+        }
         if (native_compare(xs, one, 3))
-            draw(sp[0], x, y);
+            draw_piece(sp[0], x, y);
         if (native_compare(xs, one, 6)) {
-            draw(sp[1], x, y);
+            draw_piece(sp[1], x, y);
             const Value limit{xsn + 1};
             std::int32_t i = 1;
             for (; is(i, limit, 1); ++i) {
                 if (is(i, xs, 1)) {
-                    draw(sp[2], x + i * 20.0, y);
+                    draw_piece(sp[2], x + i * 20.0, y);
                 } else {
-                    draw(sp[3], x + i * 20.0 - 20, y);
+                    draw_piece(sp[3], x + i * 20.0 - 20, y);
                     break;
                 }
             }
@@ -8953,7 +9869,7 @@ struct GameSession::Impl {
         if (native_compare(ys, one, 6) && native_compare(xs, one, 3)) {
             std::int32_t i = 1;
             for (; is(i, ys, 2); ++i)
-                draw(sp[4], x, y + i * 20.0);
+                draw_piece(sp[4], x, y + i * 20.0);
             last_i = i;
         }
         if (native_compare(ys, one, 6) && native_compare(xs, one, 6)) {
@@ -8961,23 +9877,23 @@ struct GameSession::Impl {
             for (; is(j, ys, 2); ++j) {
                 const bool before_last = is(j, ys, 1), last_row = is(j, ys, 3);
                 if (before_last)
-                    draw(sp[5], x, y + j * 20.0);
+                    draw_piece(sp[5], x, y + j * 20.0);
                 if (last_row)
-                    draw(sp[6], x, y + j * 20.0 - 20);
+                    draw_piece(sp[6], x, y + j * 20.0 - 20);
                 std::int32_t i = 1;
                 for (; is(i, xs, 2); ++i) {
                     const bool last_column = is(i, xs, 3);
                     if (before_last) {
                         if (last_column)
-                            draw(sp[7], x + i * 20.0 - 20, y + j * 20.0);
+                            draw_piece(sp[7], x + i * 20.0 - 20, y + j * 20.0);
                         else
-                            draw(sp[8], x + i * 20.0, y + j * 20.0);
+                            draw_piece(sp[8], x + i * 20.0, y + j * 20.0);
                     }
                     if (last_row) {
                         if (last_column)
-                            draw(sp[9], x + i * 20.0 - 20, y + j * 20.0 - 20);
+                            draw_piece(sp[9], x + i * 20.0 - 20, y + j * 20.0 - 20);
                         else
-                            draw(sp[10], x + i * 20.0, y + j * 20.0 - 20);
+                            draw_piece(sp[10], x + i * 20.0, y + j * 20.0 - 20);
                     }
                 }
                 last_i = i;
@@ -9297,9 +10213,19 @@ struct GameSession::Impl {
         return native_call(nf_random, "random", {value}, self, other);
     }
 
+    // global.flag when it has an entry 20 (null: the bytecode writes it).
+    ArrayPtr *writer_mouth_flag() {
+        const auto found = globals.find("flag");
+        auto *flag = found == globals.end() ? nullptr : std::get_if<ArrayPtr>(&found->second);
+        if (!flag || !*flag)
+            return nullptr;
+        const auto length = (*flag)->row_lengths.find(0);
+        return length != (*flag)->row_lengths.end() && length->second > 20 && (*flag)->elements.find(20) ? flag : nullptr;
+    }
+
     // Walks the text the way the event will, without side effects, and says whether every
     // control code on the way is one the native event handles.
-    bool native_writer_supported(std::string_view text, const Value &stringpos) const {
+    bool native_writer_supported(std::string_view text, const Value &stringpos) {
         const auto at = [&](double n) -> char {
             const int i = std::max(0, static_cast<int>(n) - 1);
             return static_cast<std::size_t>(i) < text.size() ? text[static_cast<std::size_t>(i)] : '\0';
@@ -9322,9 +10248,11 @@ struct GameSession::Impl {
             } else if (ch == '\\') {
                 n += 1;
                 const char code = at(n);
-                if (code == 'C' || code == 'M' || code == 'z' || code == '*' || code == '>')
+                if (code == 'C' || code == 'z' || code == '*' || code == '>')
                     return false;
-                if (code == 'E' || code == 'F' || code == 'S' || code == 'T')
+                if (code == 'M' && !writer_mouth_flag())
+                    return false;
+                if (code == 'M' || code == 'E' || code == 'F' || code == 'S' || code == 'T')
                     n += 1;
             } else if (ch == '&') {
             } else if (ch == '/') {
@@ -9488,6 +10416,14 @@ struct GameSession::Impl {
                     n += 1;
                     globals["facechoice"] = native_call(nf_real, "real", {letter_value(ch_at(n))}, self, other);
                     globals["facechange"] = std::int32_t{1};
+                } else if (ch == 'M') { // global.flag[20] = real(the next letter): who moves the mouth
+                    n += 1;
+                    Value mouth = native_call(nf_real, "real", {letter_value(ch_at(n))}, self, other);
+                    if (ArrayPtr *flag = writer_mouth_flag()) {
+                        if (flag->use_count() > 1)
+                            *flag = ArrayPtr(new ArrayValue(**flag));
+                        (*flag)->elements[20] = std::move(mouth);
+                    }
                 } else if (ch == 'S') {
                     n += 1;
                 } else if (ch == 'T') {
@@ -9509,7 +10445,7 @@ struct GameSession::Impl {
                         refresh();
                     }
                 }
-                // C, M, z, * and > never get here (native_writer_supported); other letters do nothing.
+                // C, z, * and > never get here (native_writer_supported); other letters do nothing.
             } else if (ch == '&') {
                 newline();
                 if (native_writer_patched)
@@ -10146,9 +11082,8 @@ struct GameSession::Impl {
             if (code == native_writer_code && self && !struct_self && native_writer_draw(self, other))
                 return std::monostate{};
         }
-        if ((code == native_border_code || code == native_ossafe_code || code == native_gettext_code ||
-             code == native_depth_code) &&
-            !struct_self) {
+        // One bit test here (this function fills the DSi's ITCM); native_script tells them apart.
+        if ((native_script_bits >> (static_cast<unsigned>(code) & 31u) & 1u) && !struct_self) {
             Value result;
             if (native_script(code, self, arguments, result))
                 return result;
@@ -10158,7 +11093,7 @@ struct GameSession::Impl {
             report_wii_memory(package.code_name(static_cast<std::size_t>(code)));
 #endif
         if (depth >= 128)
-            throw Error(ErrorKind::vm, "script call depth exceeded");
+            fail_vm(ErrorKind::vm, "script call depth exceeded");
 #if REGML_WIIU
         static std::size_t wiiu_trace_calls = 0;
         if (depth < 6 && event_budget < 10000 && wiiu_trace_calls < 200) {
@@ -10196,7 +11131,7 @@ struct GameSession::Impl {
                 ~TargetScratchGuard() { targets.clear(); }
             } target_scratch_guard{target_scratch};
             if (static_cast<std::size_t>(code) >= gmrt_code_refs.size())
-                throw Error(ErrorKind::vm, "GMIR code reference is out of range");
+                fail_vm(ErrorKind::vm, "GMIR code reference is out of range");
             const auto reference = gmrt_code_refs[static_cast<std::size_t>(code)];
             std::vector<StructPtr> handles;
             auto instance_value = [&](const InstancePtr &instance) -> Value {
@@ -10512,7 +11447,7 @@ struct GameSession::Impl {
         }
 #if REGML_DSI
         const auto &skel = linked.program_skeleton(static_cast<std::size_t>(code));
-        const bool streamed = skel.byte_length > 32768;
+        const bool streamed = skel.byte_length > LinkedPackage::streamed_program_bytes;
         const auto &program =
             streamed ? skel : linked.program(package, static_cast<std::size_t>(code));
         auto &scratch_ref = scratch_at(depth - 1);
@@ -10637,12 +11572,12 @@ struct GameSession::Impl {
             } else {
                 const auto entry_instruction = program.instruction_at(pc);
                 if (!entry_instruction)
-                    throw Error(ErrorKind::vm, "code entry is not an instruction boundary", program.origin + pc);
+                    fail_vm(ErrorKind::vm, "code entry is not an instruction boundary", program.origin + pc);
                 instruction_index = *entry_instruction;
                 entry_plus_one = static_cast<std::uint32_t>(instruction_index + 1);
             }
         } else if (pc >= program.byte_length) {
-            throw Error(ErrorKind::vm, "code entry is out of range", program.origin + pc);
+            fail_vm(ErrorKind::vm, "code entry is out of range", program.origin + pc);
         }
         if (scratch.branch_cache_code != static_cast<std::size_t>(code)) {
             if (++scratch.branch_cache_generation == 0) {
@@ -10673,7 +11608,7 @@ struct GameSession::Impl {
         DataType current_stack_type = DataType::variable;
         auto pop_entry = [&]() {
             if (stack.empty())
-                throw Error(ErrorKind::vm, "native VM stack underflow", program.origin + pc);
+                fail_vm(ErrorKind::vm, "native VM stack underflow", program.origin + pc);
             auto v = std::move(stack.back());
             stack.pop_back();
             const auto type = stack_types.back();
@@ -10682,7 +11617,7 @@ struct GameSession::Impl {
         };
         auto pop = [&]() {
             if (stack.empty())
-                throw Error(ErrorKind::vm, "native VM stack underflow", program.origin + pc);
+                fail_vm(ErrorKind::vm, "native VM stack underflow", program.origin + pc);
             auto value = std::move(stack.back());
             stack.pop_back();
             stack_types.pop_back();
@@ -10690,7 +11625,7 @@ struct GameSession::Impl {
         };
         auto push = [&](Value v, std::optional<DataType> type = std::nullopt) {
             if (stack.size() >= 4096)
-                throw Error(ErrorKind::vm, "native VM stack limit", program.origin + pc);
+                fail_vm(ErrorKind::vm, "native VM stack limit", program.origin + pc);
             stack.push_back(std::move(v));
             stack_types.push_back(type.value_or(current_stack_type));
         };
@@ -10848,7 +11783,7 @@ struct GameSession::Impl {
             if (kind == 0 || kind == 0x10 || kind == 0x90) {
                 array_index = number(pop());
                 if (array_index < 0 || array_index >= 32000 * 32000)
-                    throw Error(ErrorKind::vm, "array index out of range");
+                    fail_vm(ErrorKind::vm, "array index out of range");
                 scope = scope_number(pop());
                 // Reading the engine's view arrays (view_xview[0] and the like, kept under
                 // "name[i]" keys): the value the generic path below finds, remembered per
@@ -11035,7 +11970,7 @@ struct GameSession::Impl {
                         if (array->use_count() > 1)
                             *array = ArrayPtr(new ArrayValue(**array));
                         if ((*array)->elements.size() >= 1'000'000)
-                            throw Error(ErrorKind::vm, "array element limit reached");
+                            fail_vm(ErrorKind::vm, "array element limit reached");
                         (*array)->elements[array_index] = value;
                         auto &length = (*array)->row_lengths[row];
                         length = std::max<std::int32_t>(length, static_cast<std::int32_t>(col + 1));
@@ -11202,7 +12137,7 @@ struct GameSession::Impl {
                 // Check the runaway-event budget in batches to keep the guard
                 // cheaper in the opcode loop. Overshoot is bounded to 63 ops.
                 if ((event_budget & 63U) == 0 && event_budget > 20'000'000)
-                    throw Error(ErrorKind::vm, "event instruction budget exhausted", program.origin + pc);
+                    fail_vm(ErrorKind::vm, "event instruction budget exhausted", program.origin + pc);
                 ++executed_in_code;
 #if REGML_DSI
                 const auto &ins = streamed ? fetch_streamed(pc) : program.instructions[instruction_index];
@@ -11251,11 +12186,11 @@ struct GameSession::Impl {
                     else if (ins.immediate_kind == Instruction::ImmediateKind::int64)
                         push(static_cast<double>(ins.immediate_i64()), ins.type1);
                     else
-                        throw Error(ErrorKind::unsupported, "unsupported native push");
+                        fail_vm(ErrorKind::unsupported, "unsupported native push");
                     break;
                 case Opcode::pop: {
                     if (ins.type1 == DataType::int16)
-                        throw Error(ErrorKind::unsupported, "native stack swap pending");
+                        fail_vm(ErrorKind::unsupported, "native stack swap pending");
                     // store.v.* leaves the value on top of scope/index; store.*.v puts it underneath
                     if (ins.type1 != DataType::variable) {
                         auto v = pop();
@@ -11342,7 +12277,7 @@ struct GameSession::Impl {
                         while (bytes > 0 && count < end) {
                             const auto size = type_size(stack_types[end - count - 1]);
                             if (size == 0)
-                                throw Error(ErrorKind::vm, "DUP stack size mismatch", program.origin + pc);
+                                fail_vm(ErrorKind::vm, "DUP stack size mismatch", program.origin + pc);
                             // The host stack stores one complete Value per slot. Newer
                             // GameMaker bytecode can request a byte span that ends inside
                             // a host slot, so round up to the containing value instead of
@@ -11351,7 +12286,7 @@ struct GameSession::Impl {
                             ++count;
                         }
                         if (bytes != 0) {
-                            throw Error(ErrorKind::vm, "DUP stack underflow", program.origin + pc);
+                            fail_vm(ErrorKind::vm, "DUP stack underflow", program.origin + pc);
                         }
                         return count;
                     };
@@ -11372,7 +12307,7 @@ struct GameSession::Impl {
                             entries_for_size(stack.size(), (duplicate_size + 1) * type_size(type));
                         const auto original_size = stack.size();
                         if (duplicate_count > 4096 - original_size)
-                            throw Error(ErrorKind::vm, "native VM stack limit", program.origin + pc);
+                            fail_vm(ErrorKind::vm, "native VM stack limit", program.origin + pc);
                         const auto first = original_size - duplicate_count;
                         stack.reserve(original_size + duplicate_count);
                         stack_types.reserve(original_size + duplicate_count);
@@ -11447,7 +12382,7 @@ struct GameSession::Impl {
                         const auto b = value_string_view(right);
                         if (opcode == Opcode::add) {
                             if (a.size() + b.size() > 1'048'576)
-                                throw Error(ErrorKind::vm, "string limit");
+                                fail_vm(ErrorKind::vm, "string limit");
                             std::string result;
                             result.reserve(a.size() + b.size());
                             result.append(a).append(b);
@@ -11461,7 +12396,7 @@ struct GameSession::Impl {
                                  : ins.comparison() == 5 ? c >= 0
                                                          : c > 0);
                         } else
-                            throw Error(ErrorKind::unsupported, "string arithmetic");
+                            fail_vm(ErrorKind::unsupported, "string arithmetic");
                         break;
                     }
                     if (opcode == Opcode::cmp && (value_is_string(left) || value_is_string(right))) {
@@ -11540,12 +12475,12 @@ struct GameSession::Impl {
                         break;
                     case Opcode::rem:
                         if (b == 0)
-                            throw Error(ErrorKind::vm, "integer division by zero");
+                            fail_vm(ErrorKind::vm, "integer division by zero");
                         push(std::trunc(a / b));
                         break;
                     case Opcode::mod:
                         if (b == 0)
-                            throw Error(ErrorKind::vm, "modulo by zero");
+                            fail_vm(ErrorKind::vm, "modulo by zero");
                         push(std::fmod(a, b));
                         break;
                     case Opcode::cmp:
@@ -11600,7 +12535,7 @@ struct GameSession::Impl {
                     auto &args = scratch.arguments;
                     args.clear();
                     if (count > stack.size())
-                        throw Error(ErrorKind::vm, "call argument stack underflow", program.origin + pc);
+                        fail_vm(ErrorKind::vm, "call argument stack underflow", program.origin + pc);
                     args.reserve(count);
                     for (std::size_t i = 0; i < count; ++i)
                         args.push_back(pop());
@@ -11635,7 +12570,7 @@ struct GameSession::Impl {
                     [&]() REGML_NOINLINE_LAMBDA {
                         const auto count = static_cast<std::size_t>(ins.word & 0xff);
                         if (stack.size() < count + 2)
-                            throw Error(ErrorKind::vm, "CALLV argument stack underflow", program.origin + pc);
+                            fail_vm(ErrorKind::vm, "CALLV argument stack underflow", program.origin + pc);
                         const auto function = pop();
                         const auto receiver = pop();
                         auto &args = scratch.arguments;
@@ -16464,9 +17399,7 @@ struct GameSession::Impl {
                         for (auto &tile : tiles)
                             if (tile.layer_id == layer_id)
                                 tile.depth = depth;
-                        std::stable_sort(tiles.begin(), tiles.end(), [](const Tile &left, const Tile &right) {
-                            return left.depth > right.depth;
-                        });
+                        tiles.sort_by_depth();
                     }
                 }
                 return std::monostate{};
@@ -16533,8 +17466,7 @@ struct GameSession::Impl {
                         instance->alive = false;
                     }
                 }
-                std::erase_if(current.tiles,
-                              [layer_id](const Tile &tile) { return tile.layer_id == layer_id; });
+                current.tiles.erase_if([layer_id](const Tile &tile) { return tile.layer_id == layer_id; });
                 std::erase_if(current.layers,
                               [layer_id](const RoomLayer &layer) { return layer.id == layer_id; });
                 current.layer_indices.clear();
@@ -16745,8 +17677,7 @@ struct GameSession::Impl {
                     return std::monostate{};
                 if (name == "tilemap_clear") {
                     auto &tiles = rooms[static_cast<std::size_t>(current_room)].tiles;
-                    std::erase_if(
-                        tiles, [&](const Tile &tile) { return tile.element_id == layer->tile_element_id; });
+                    tiles.erase_if([&](const Tile &tile) { return tile.element_id == layer->tile_element_id; });
                     return std::monostate{};
                 }
                 if (name == "tilemap_set_width" || name == "tilemap_set_height") {
@@ -16756,7 +17687,7 @@ struct GameSession::Impl {
                     else
                         layer->tilemap_height = size;
                     auto &tiles = rooms[static_cast<std::size_t>(current_room)].tiles;
-                    std::erase_if(tiles, [&](const Tile &tile) {
+                    tiles.erase_if([&](const Tile &tile) {
                         return tile.element_id == layer->tile_element_id &&
                                (tile.cell_x < 0 || tile.cell_y < 0 || tile.cell_x >= layer->tilemap_width ||
                                 tile.cell_y >= layer->tilemap_height);
@@ -18772,6 +19703,7 @@ struct GameSession::Impl {
                            value_number(instance.vars.at("solid")) != 0 && collision_sprite(instance) >= 0 &&
                            collides(*self, x, y, instance);
                 };
+                want_all_spatial(); // "solid" is a variable of each instance
                 if (collect_spatial_candidates(bounds(*self, x, y))) {
                     for (const auto *instance : spatial_query_candidates)
                         if (blocked_by(*instance))
@@ -18794,6 +19726,8 @@ struct GameSession::Impl {
                         return std::nullopt;
                     return name == "place_meeting" ? Value{true} : Value{std::int32_t{instance.id}};
                 };
+                if (target != -1 && target != -2)
+                    want_spatial_target(target);
                 if (target != -1 && target != -2 && collect_spatial_candidates(bounds(*self, x, y))) {
                     for (auto *instance : spatial_query_candidates)
                         if (auto result = collided_with(*instance))
@@ -18853,6 +19787,7 @@ struct GameSession::Impl {
                         }
                     };
                     const auto *additional_bounds = advanced ? &previous_bounds : nullptr;
+                    want_all_spatial();
                     if (collect_spatial_candidates(own_bounds, additional_bounds)) {
                         for (auto *candidate : spatial_query_candidates)
                             process_candidate(candidate);
@@ -19918,7 +20853,10 @@ struct GameSession::Impl {
                         return std::monostate{};
                 }
                 self->object = object;
+                ++object_change_serial;
+                std::fill(tick_needs.begin(), tick_needs.end(), std::uint8_t{0xff});
                 frame_draw_mask = 0xffu;
+                update_spatial_instance(*self); // the grid may want only one of the two objects
                 self->vars["object_index"] = std::int32_t{object};
                 note_collision_geometry_change();
                 object_instance_index_dirty = true;
@@ -20901,6 +21839,7 @@ struct GameSession::Impl {
         if (dsi_memory_guard_tripped())
             dsi_recover_memory();
         dsi_memory_guard_poll();
+        assets.trim_masks(256u * 1024u);
         dsi_hide_dialogue_box = false;
 #endif
 #if REGML_DSI
@@ -20998,6 +21937,12 @@ struct GameSession::Impl {
             } snapshot_guard{frame_instances};
             const auto &snapshot = frame_instances;
             allocation_stage = "step and alarm events";
+            // What each instance's object may need below, so the passes with nothing to do for most
+            // of a room skip them without reading the instance and its object (main RAM is slow and
+            // the DSi's cache small). instance_change sets every bit: the passes then look again.
+            tick_needs.resize(snapshot.size());
+            for (std::size_t k = 0; k < snapshot.size(); ++k)
+                tick_needs[k] = object_tick_needs(snapshot[k]->object);
             for (auto &i : snapshot) {
                 if (!i->alive || i->deactivated)
                     continue;
@@ -21009,8 +21954,8 @@ struct GameSession::Impl {
                     copy_plain_value(*cv.yprevious, *cv.y);
                 }
             }
-            for (auto &i : snapshot)
-                if (i->alive && !i->deactivated) {
+            for (std::size_t k = 0; k < snapshot.size(); ++k)
+                if (const auto &i = snapshot[k]; (tick_needs[k] & kNeedsAlarm) && i->alive && !i->deactivated) {
                     // Only alarms with an event count down (as in GameMaker), so an object
                     // with none skips 12 scattered variable reads.
                     if (i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size())
@@ -21034,7 +21979,10 @@ struct GameSession::Impl {
                         }
                     }
                 }
-            for (auto &i : snapshot) {
+            for (std::size_t k = 0; k < snapshot.size(); ++k) {
+                if (!(tick_needs[k] & kNeedsStep))
+                    continue;
+                const auto &i = snapshot[k];
                 if (!i->alive || i->deactivated)
                     continue;
                 if (has_step_event(*i, 0))
@@ -21050,10 +21998,25 @@ struct GameSession::Impl {
                     double h = quick_number(*cv.hspeed), v = quick_number(*cv.vspeed);
                     const double friction = quick_number(*cv.friction);
                     if (friction != 0 && (h != 0 || v != 0)) {
+#if REGML_DSI
+                        const bool known = i->motion_in[0] == std::bit_cast<std::uint64_t>(h) &&
+                                           i->motion_in[1] == std::bit_cast<std::uint64_t>(v);
+                        const double speed = known ? i->motion_out[0] : gml_length(h, v);
+                        const double next = std::max(0.0, speed - friction);
+                        const double kept = next / speed;
+                        h *= kept;
+                        v *= kept;
+                        if (known) { // slower, the same way
+                            i->motion_in[0] = std::bit_cast<std::uint64_t>(h);
+                            i->motion_in[1] = std::bit_cast<std::uint64_t>(v);
+                            i->motion_out[0] = next;
+                        }
+#else
                         const double speed = gml_length(h, v);
                         const double next = std::max(0.0, speed - friction);
                         h *= next / speed;
                         v *= next / speed;
+#endif
                     }
                     const double gravity = quick_number(*cv.gravity);
                     if (gravity != 0) {
@@ -21076,6 +22039,11 @@ struct GameSession::Impl {
                     store_double(*cv.vspeed, v);
                     if (h == 0 && v == 0) {
                         store_double(*cv.speed, 0.0);
+#if REGML_DSI
+                    } else if (native_plink_object >= 0 && i->object == native_plink_object) {
+                        // Rain splashes: nothing reads their speed and direction, and working
+                        // them out was most of what 60 of them cost.
+#endif
                     } else {
                         const auto hb = std::bit_cast<std::uint64_t>(h), vb = std::bit_cast<std::uint64_t>(v);
                         if (i->motion_in[0] != hb || i->motion_in[1] != vb) {
@@ -21196,10 +22164,11 @@ struct GameSession::Impl {
             const double room_width = value_number(engine.at("room_width")),
                          room_height = value_number(engine.at("room_height"));
             allocation_stage = "outside-room checks";
-            for (const auto &i : snapshot)
+            for (std::size_t k = 0; k < snapshot.size(); ++k)
                 // Only objects with an Outside Room event need the bounds test; its
                 // outside_room flag is read nowhere else.
-                if (i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
+                if (const auto &i = snapshot[k];
+                    (tick_needs[k] & kNeedsOutside) && i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
                     objects[static_cast<std::size_t>(i->object)].has_outside_room_event) {
                     const auto &cv = i->ensure_cached_vars();
                     const auto b = bounds(*i, value_number(*cv.x), value_number(*cv.y), true);
@@ -21251,7 +22220,7 @@ struct GameSession::Impl {
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
                 if (few_targets < 0)
-                    few_targets = collect_few_collision_targets(96) ? 1 : 0;
+                    few_targets = collect_few_collision_targets(512) ? 1 : 0;
                 if (!collision_brute_force && few_targets == 0) {
                     if (collision_grid_dirty)
                         rebuild_collision_grid();
@@ -21379,8 +22348,10 @@ struct GameSession::Impl {
                     const auto &few_list = few_targets_of(i->object);
                     for (std::size_t n = 0; n < few_list.size(); ++n) {
                         const auto target_index = few_list[n];
+                        const auto objects_before = object_change_serial;
                         const auto [collided, geometry_changed] = process_pair(target_index, true);
-                        if (!collided)
+                        // The list holds whatever moved: each pair is tested when visited.
+                        if (!collided || (object_change_serial == objects_before && !gmrt_project))
                             continue;
                         // Objects or geometry can have changed: the rest in instance order, as
                         // the grid path visits them (without the route cache after a geometry
@@ -21415,6 +22386,7 @@ struct GameSession::Impl {
                     // spatial grid place_meeting uses (an instance's spatial_order is its index
                     // here), in the same ascending order. Anything unexpected (a candidate that
                     // is not where it should be, no grid) takes the full pass below.
+                    want_spatial_source(i->object);
                     if (const auto source_box = bounds(*i);
                         source_box.valid && collect_spatial_candidates(source_box)) {
                         tick_spatial_targets.clear();
@@ -21504,7 +22476,10 @@ struct GameSession::Impl {
                 }
             }
             allocation_stage = "end-step events";
-            for (const auto &i : snapshot) {
+            for (std::size_t k = 0; k < snapshot.size(); ++k) {
+                if (!(tick_needs[k] & kNeedsEndStep))
+                    continue;
+                const auto &i = snapshot[k];
                 if (!i->alive || i->deactivated)
                     continue;
                 if (has_step_event(*i, 2))
@@ -22044,10 +23019,10 @@ struct GameSession::Impl {
             // Runs are skipped only where tile_offscreen could cull each of their tiles.
             const bool tile_chunks_usable = tile_cull.usable && !tile_chunks.empty() &&
                                             room.layer_indices.empty() && tile_layer_offsets.empty();
-            bool tile_grid_on = tile_chunks_usable && tile_grid.usable &&
+            bool tile_grid_on = tile_cull.usable && room.layer_indices.empty() && tile_grid.usable &&
                                 tile_grid.bits.size() == (room.tiles.size() + 63) / 64;
             if (tile_grid_on) {
-                mark_tile_grid(tile_cull.x0, tile_cull.y0, tile_cull.x1, tile_cull.y1);
+                tile_grid_on = mark_tile_grid(tile_cull.x0, tile_cull.y0, tile_cull.x1, tile_cull.y1);
                 tile_grid.view_generation = tile_cull.view_generation;
             }
             std::size_t layer_visual = 0;
@@ -22055,7 +23030,7 @@ struct GameSession::Impl {
             allocation_stage = "draw-list allocation";
             auto instance_draw_depth = [&](const InstancePtr &instance) {
                 const auto &cv = instance->ensure_cached_vars();
-                if (!instance->manual_depth) {
+                if (!instance->manual_depth && !room.layer_indices.empty()) {
                     const int layer_id = number(*cv.layer);
                     if (const auto layer = room.layer_indices.find(layer_id);
                         layer != room.layer_indices.end())
@@ -22187,6 +23162,7 @@ struct GameSession::Impl {
                         if (tile_grid_on) {
                             ensure_tile_cull();
                             if (tile_cull.view_generation != tile_grid.view_generation || !tile_cull.usable ||
+                                tile_grid.offsets_serial != tile_offsets_serial ||
                                 tiles_generation != tile_chunks_generation || tile_chunks_data != room.tiles.data() ||
                                 tile_chunks_size != room.tiles.size()) {
                                 tile_grid_on = false;
@@ -22243,10 +23219,11 @@ struct GameSession::Impl {
                 if (i->alive && !i->deactivated && i->frame_visible) {
                     auto &cv = i->ensure_cached_vars();
                     const int previous_shader = active_shader;
-                    const auto layer_id = static_cast<int>(number(*cv.layer));
-                    const auto layer = room.layer_indices.find(layer_id);
-                    const RoomLayer *draw_layer =
-                        layer == room.layer_indices.end() ? nullptr : &room.layers[layer->second];
+                    const RoomLayer *draw_layer = nullptr;
+                    if (!room.layer_indices.empty())
+                        if (const auto layer = room.layer_indices.find(static_cast<int>(number(*cv.layer)));
+                            layer != room.layer_indices.end())
+                            draw_layer = &room.layers[layer->second];
                     const bool apply_layer_shader = draw_layer && draw_layer->shader >= 0;
                     if (apply_layer_shader) {
                         active_shader = draw_layer->shader;

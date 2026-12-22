@@ -239,6 +239,40 @@ Instruction decode_one(BinaryView code,
     code.require(local, ins.size);
     return ins;
 }
+namespace {
+// How many instructions a well-formed blob holds (the sizes decode_one gives), so the program is
+// allocated at its real size: one instruction per 4 bytes was half as much again as needed, and on
+// the DSi decoded scripts are the largest thing in RAM.
+std::size_t count_instructions(BinaryView code) {
+    std::size_t count = 0;
+    for (std::size_t offset = 0; offset + 4 <= code.size(); ++count) {
+        const auto word = code.u32(offset);
+        const auto type = static_cast<DataType>((word >> 16) & 0xff);
+        std::size_t size = 4;
+        switch (static_cast<Opcode>(word >> 24)) {
+        case Opcode::push:
+        case Opcode::push_local:
+        case Opcode::push_global:
+        case Opcode::push_builtin:
+            size = type == DataType::int16 ? 4 : type == DataType::real || type == DataType::int64 ? 12 : 8;
+            break;
+        case Opcode::pop:
+            size = static_cast<DataType>((word >> 16) & 0xf) == DataType::int16 ? 4 : 8;
+            break;
+        case Opcode::call:
+            size = 8;
+            break;
+        case Opcode::extended:
+            size = type == DataType::int32 ? 8 : 4;
+            break;
+        default:
+            break;
+        }
+        offset += size;
+    }
+    return count;
+}
+} // namespace
 Program decode(BinaryView code, std::uint8_t version, DecodeLimits limits) {
     if (version != 15 && version != 16 && version != 17)
         throw Error(ErrorKind::unsupported, "instruction decoding currently supports bytecode 15, 16, and 17",
@@ -254,7 +288,7 @@ Program decode(BinaryView code, std::uint8_t version, DecodeLimits limits) {
     program.bytecode_version = version;
     if (limits.build_index)
         program.index_by_word.assign(code.size() / 4 + 1, std::numeric_limits<std::uint32_t>::max());
-    program.instructions.reserve(code.size() / 4);
+    program.instructions.reserve(count_instructions(code));
     for (std::size_t offset = 0; offset < code.size();) {
         if (program.instructions.size() >= limits.max_instructions)
             throw Error(ErrorKind::unsupported, "instruction count exceeds configured limit",

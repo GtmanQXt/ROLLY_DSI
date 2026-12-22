@@ -88,6 +88,7 @@ std::list<std::uint64_t> s_tex_lru;
 std::size_t s_tex_vram_bytes = 0;
 std::uint64_t s_last_cache_key = 0;
 CachedTexture *s_last_cache_tex = nullptr;
+std::uint32_t s_tex_epoch = 1; // counts the textures dropped (see DsiImageHandle)
 int s_bound_gl_id = -1;
 std::uint32_t s_bound_poly_fmt = 0xFFFFFFFFu;
 std::uint32_t s_bound_color = 0xFFFFFFFFu;
@@ -655,6 +656,7 @@ bool evict_one_stale_lru() noexcept {
             }
             s_tex_vram_bytes = (s_tex_vram_bytes >= found->second.bytes) ? (s_tex_vram_bytes - found->second.bytes) : 0;
             remember_size(found->first, found->second);
+            ++s_tex_epoch;
             s_tex_cache.erase(found);
             s_tex_lru.erase(std::next(it).base());
             if (gl_id > 0) {
@@ -682,6 +684,7 @@ void evict_one_lru() noexcept {
             s_pending_delete_textures.push_back(it->second.gl_id);
         s_tex_vram_bytes = (s_tex_vram_bytes >= it->second.bytes) ? (s_tex_vram_bytes - it->second.bytes) : 0;
         remember_size(it->first, it->second);
+        ++s_tex_epoch;
         s_tex_cache.erase(it);
     }
 }
@@ -768,6 +771,7 @@ void resize_textures() noexcept {
         s_tex_lru.erase(it->second.lru_it);
         s_tex_vram_bytes = (s_tex_vram_bytes >= it->second.bytes) ? (s_tex_vram_bytes - it->second.bytes) : 0;
         remember_size(key, it->second);
+        ++s_tex_epoch;
         s_tex_cache.erase(it);
     }
     s_resize_keys.clear();
@@ -1452,6 +1456,7 @@ void dsi_gpu_invalidate_cached_image(std::uint64_t key) {
     }
     s_tex_vram_bytes = (s_tex_vram_bytes >= it->second.bytes) ? (s_tex_vram_bytes - it->second.bytes) : 0;
     s_tex_lru.erase(it->second.lru_it);
+    ++s_tex_epoch;
     s_tex_cache.erase(it);
 }
 
@@ -1756,6 +1761,60 @@ bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, flo
         ++s_flush_draw_calls;
         s_last_texture_id = static_cast<std::uint32_t>(gl_id);
     }
+    return true;
+}
+
+bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
+                       unsigned tint, unsigned alpha) {
+    if (image.epoch != s_tex_epoch || image.texture == nullptr) {
+        image.texture = lookup_cached_tex(image.key);
+        image.epoch = s_tex_epoch;
+        if (image.texture == nullptr) {
+            return false;
+        }
+    }
+    auto &tex = *static_cast<CachedTexture *>(image.texture);
+    if (tex.measured_frame != s_frame_seq || tex.resize_pending) {
+        note_draw_size(image.key, tex, width, height, 1.0f, 1.0f);
+    }
+    touch_lru(tex);
+    if (tex.gl_id <= 0) {
+        return true;
+    }
+    ensure_hw_initialized();
+    bool visible = false;
+    const std::uint32_t fmt = make_poly_fmt(static_cast<std::uint8_t>(alpha), visible);
+    if (!visible) {
+        return true;
+    }
+    if (s_bound_gl_id != tex.gl_id) {
+        s_bound_gl_id = tex.gl_id;
+        glBindTexture(0, tex.gl_id);
+    }
+    if (s_bound_poly_fmt != fmt) {
+        s_bound_poly_fmt = fmt;
+        glPolyFmt(fmt);
+    }
+    if (s_bound_color != (tint & 0xFFFFFFu)) {
+        s_bound_color = tint & 0xFFFFFFu;
+        glColor3b((tint >> 16) & 0xFFu, (tint >> 8) & 0xFFu, tint & 0xFFu);
+    }
+    const t16 s1 = static_cast<t16>(std::min(tex.used_w << 4, 32767));
+    const t16 t1 = static_cast<t16>(std::min(tex.used_h << 4, 32767));
+    const v16 z = next_depth();
+    glBegin(GL_QUAD);
+    glTexCoord2t16(0, 0);
+    glVertex3v16(static_cast<v16>(x0), static_cast<v16>(y0), z);
+    glTexCoord2t16(s1, 0);
+    glVertex3v16(static_cast<v16>(x1), static_cast<v16>(y0), z);
+    glTexCoord2t16(s1, t1);
+    glVertex3v16(static_cast<v16>(x1), static_cast<v16>(y1), z);
+    glTexCoord2t16(0, t1);
+    glVertex3v16(static_cast<v16>(x0), static_cast<v16>(y1), z);
+    glEnd();
+    ++s_frame_draw_calls;
+    ++s_flush_draw_calls;
+    s_last_texture_id = static_cast<std::uint32_t>(tex.gl_id);
     return true;
 }
 

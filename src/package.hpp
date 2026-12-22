@@ -63,6 +63,8 @@ class Package {
     [[nodiscard]] bool is_gmrt() const noexcept { return gmrt_; }
     [[nodiscard]] std::vector<std::uint8_t> read_bytes(std::size_t offset, std::size_t length) const;
     void read_into(std::size_t offset, std::span<std::uint8_t> output) const;
+    // read_into without the 64 KB read-ahead (30 ms from the DSi's SD card): for lone small reads.
+    void read_small(std::size_t offset, std::span<std::uint8_t> output) const;
     [[nodiscard]] const std::vector<Chunk> &chunks() const noexcept { return chunks_; }
     [[nodiscard]] const Chunk *find_chunk(std::string_view name) const noexcept;
     [[nodiscard]] const std::optional<GeneralInfo> &general_info() const noexcept { return info_; }
@@ -103,6 +105,24 @@ class Package {
     // STRG record indices are enough for the sorted pointer lookup; storing
     // another pointer for each one would cost 4 bytes per string
     std::vector<std::uint32_t> string_lookup_;
+    // Empty when the strings are in file order already (the usual file): the position is the index.
+    [[nodiscard]] std::size_t string_at_position(std::size_t position) const noexcept {
+        return string_lookup_.empty() ? position : string_lookup_[position];
+    }
+    // The first position whose record is not before `offset`.
+    [[nodiscard]] std::size_t string_position(std::size_t offset) const noexcept {
+        std::size_t low = 0, count = strings_.size();
+        while (count > 0) {
+            const auto half = count / 2;
+            if (strings_[string_at_position(low + half)].record_offset < offset) {
+                low += half + 1;
+                count -= half + 1;
+            } else {
+                count = half;
+            }
+        }
+        return low;
+    }
 #if REGML_LAZY_STRINGS
     // Text read on demand: a page is a run of strings, in file order, spanning about 4 KB. A page
     // once read stays (the VM hands out views into it), so this grows with the text the game used.

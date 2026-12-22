@@ -778,9 +778,15 @@ GameAssets::GameAssets(const Package &package, const std::filesystem::path &dire
         if (mask_size > 64ULL * 1024 * 1024 || (mask_size && mask_count > sp->size / mask_size))
             throw Error(ErrorKind::malformed, "sprite collision mask size exceeds chunk", mask_at);
         const auto masks = rec(mask_at + 4, *sp, mask_size * mask_count).bytes();
-        sprite.mask_offset = mask_data_.size();
         sprite.mask_count = mask_count;
+#if REGML_LAZY_MASKS
+        lazy_masks_ = true;
+        sprite.mask_offset = mask_at + 4;
+        (void)masks;
+#else
+        sprite.mask_offset = mask_data_.size();
         mask_data_.insert(mask_data_.end(), masks.begin(), masks.end());
+#endif
         sprites_.push_back(std::move(sprite));
     }
     for (std::size_t i = 0; i < sprites_.size(); ++i) {
@@ -1441,6 +1447,17 @@ std::span<const std::uint8_t> GameAssets::mask_frame(int id, std::size_t frame) 
         throw Error(ErrorKind::vm, "sprite mask frame out of range");
     const auto mask_size = ((static_cast<std::size_t>(s.width) + 7) / 8) * static_cast<std::size_t>(s.height);
     const auto offset = s.mask_offset + frame * mask_size;
+#if REGML_LAZY_MASKS
+    if (lazy_masks_) {
+        auto &kept = lazy_mask_frames_[(static_cast<std::uint64_t>(static_cast<std::uint32_t>(id)) << 32) | frame];
+        if (kept.size() != mask_size) {
+            kept.resize(mask_size);
+            package_.read_small(offset, kept);
+            lazy_mask_bytes_ += mask_size + 64;
+        }
+        return kept;
+    }
+#endif
     return std::span<const std::uint8_t>(mask_data_).subspan(offset, mask_size);
 }
 std::pair<int, int> GameAssets::background_size(int id) const {
@@ -2497,6 +2514,97 @@ __attribute__((target("arm"))) bool GameAssets::draw_circles_dsi_fast(Canvas &ca
     dsi_gpu_circles_v16(cxs, cys, kept, static_cast<std::int32_t>(r), rgba);
     return true;
 }
+// draw_sprite without rotation in integers: what a sprite's scale gives (its offset and size, the
+// texture's key) is kept, and each draw then costs a few multiplies where blit made some thirty
+// double operations (25 us; Waterfall's rain and waterfalls draw 365 sprites a frame).
+// 1 when done (or off the screen), 0 when the texture is not cached, -1 for the general path.
+__attribute__((target("arm"))) int GameAssets::draw_sprite_dsi_fast(Canvas &canvas, const Region &r, std::uint32_t region_index,
+                                                                   int origin_x, int origin_y, double x, double y, double sx,
+                                                                   double sy, unsigned color, double alpha) {
+    if (!canvas.gpu_target() || dsi_battle_on() || dsi_battle_routing || !ensure_dsi_fast_view(canvas))
+        return -1;
+    struct Memo {
+        std::uint32_t region = ~0u, generation = 0, view_generation = 0;
+        int origin_x = 0, origin_y = 0;
+        std::uint64_t sx = 0, sy = 0;
+        std::int64_t ox = 0, oy = 0, w = 0, h = 0; // room units, 16.16
+        double shown_w = 0, shown_h = 0;
+        bool usable = false;
+        DsiImageHandle image;
+    };
+    static std::array<Memo, 64> memos;
+    const auto sx_bits = std::bit_cast<std::uint64_t>(sx), sy_bits = std::bit_cast<std::uint64_t>(sy);
+    auto &m = memos[(region_index ^ static_cast<std::uint32_t>(sx_bits >> 47) ^ static_cast<std::uint32_t>(sy_bits >> 49)) & 63u];
+    if (m.region != region_index || m.sx != sx_bits || m.sy != sy_bits || m.origin_x != origin_x ||
+        m.origin_y != origin_y || m.generation != cache_generation_) {
+        m.region = region_index;
+        m.generation = cache_generation_;
+        m.sx = sx_bits;
+        m.sy = sy_bits;
+        m.origin_x = origin_x;
+        m.origin_y = origin_y;
+        m.view_generation = view_generation_ - 1;
+        const double ox = (r.tx - origin_x) * sx * 65536.0, oy = (r.ty - origin_y) * sy * 65536.0;
+        const double w = r.tw * sx * 65536.0, h = r.th * sy * 65536.0;
+        constexpr double limit = 65536.0 * 16384.0;
+        m.usable = sx != 0 && sy != 0 && r.w > 0 && r.h > 0 && std::fabs(ox) < limit && std::fabs(oy) < limit &&
+                   std::fabs(w) < limit && std::fabs(h) < limit;
+        if (m.usable) {
+            m.ox = std::llround(ox);
+            m.oy = std::llround(oy);
+            m.w = std::llround(w);
+            m.h = std::llround(h);
+        }
+        m.image = DsiImageHandle{};
+        m.image.key = image_cache_key(r);
+    }
+    if (!m.usable)
+        return -1;
+    std::uint32_t alpha8 = 255;
+    if (alpha != 1.0) {
+        if (!(alpha > 0))
+            return 1;
+        std::int64_t fixed = 0;
+        if (alpha < 1.0) {
+            if (!fixed16_from_double(alpha, fixed))
+                return 1; // under 2^-16
+            alpha8 = (static_cast<std::uint32_t>(fixed) * 255u + 0x8000u) >> 16;
+        }
+    }
+    const auto to_fixed = [](double v, std::int64_t &out) {
+        if (fixed16_from_double(v, out))
+            return true;
+        out = 0;
+        return std::fabs(v) < 1.0 / 65536.0; // as good as 0
+    };
+    std::int64_t xf = 0, yf = 0;
+    if (!to_fixed(x, xf) || !to_fixed(y, yf))
+        return -1;
+    xf += m.ox;
+    yf += m.oy;
+    // Both edges from room positions, so a tile's right edge is its neighbour's left one exactly.
+    const auto edge = [](std::int64_t room, std::int64_t a, std::int64_t b) {
+        return (((room * a) >> 16) + b + 0x8000) >> 16;
+    };
+    const std::int64_t x0 = edge(xf, dsi_fast_ax_, dsi_fast_bx_), x1 = edge(xf + m.w, dsi_fast_ax_, dsi_fast_bx_);
+    const std::int64_t y0 = edge(yf, dsi_fast_ay_, dsi_fast_by_), y1 = edge(yf + m.h, dsi_fast_ay_, dsi_fast_by_);
+    const std::int64_t max_x = static_cast<std::int64_t>(canvas.width()) * 32,
+                       max_y = static_cast<std::int64_t>(canvas.height()) * 32;
+    if (std::max(x0, x1) <= 0 || std::max(y0, y1) <= 0 || std::min(x0, x1) >= max_x || std::min(y0, y1) >= max_y)
+        return 1;
+    if (std::min(x0, x1) < -32736 || std::max(x0, x1) > 32736 || std::min(y0, y1) < -32736 || std::max(y0, y1) > 32736)
+        return -1;
+    if (m.view_generation != view_generation_) {
+        m.view_generation = view_generation_;
+        m.shown_w = r.tw * sx * view_sx_ * canvas.render_scale();
+        m.shown_h = r.th * sy * view_sy_ * canvas.render_scale();
+    }
+    const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+    return dsi_gpu_image_v16(m.image, static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(x1),
+                             static_cast<int>(y1), m.shown_w, m.shown_h, tint, alpha8)
+               ? 1
+               : 0;
+}
 bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
                                     DsiTileFast &fast,
                                     int id,
@@ -3501,12 +3609,17 @@ void GameAssets::draw_sprite(Canvas &canvas,
     if (region_index == std::numeric_limits<std::uint32_t>::max())
         return;
     const auto &r = regions_[region_index].region;
-    const double ox = (r.tx - spr.ox) * sx, oy = (r.ty - spr.oy) * sy;
 #if REGML_BLOCKSDS
     if (angle == 0 &&
         dsi_subtext_sprite(unpack_sprite_reference(id), static_cast<unsigned>(index), x, y, sx, sy, alpha))
         return;
 #endif
+#if REGML_BLOCKSDS
+    if (angle == 0 &&
+        draw_sprite_dsi_fast(canvas, r, region_index, spr.ox, spr.oy, x, y, sx, sy, color, alpha) == 1)
+        return;
+#endif
+    const double ox = (r.tx - spr.ox) * sx, oy = (r.ty - spr.oy) * sy;
     if (angle == 0) {
         blit(canvas, r, x + ox, y + oy, sx, sy, 0, color, alpha);
         return;
@@ -3515,6 +3628,33 @@ void GameAssets::draw_sprite(Canvas &canvas,
     const double cs = std::cos(rad), sn = std::sin(rad);
     blit(canvas, r, x + ox * cs + oy * sn, y - ox * sn + oy * cs,
          sx, sy, angle, color, alpha);
+}
+GameAssets::SpriteFrame GameAssets::sprite_frame(int id, double frame) const {
+    SpriteFrame piece;
+    piece.id = id;
+    piece.frame = frame;
+    piece.known = true;
+#if REGML_BLOCKSDS
+    // (Bottom screen copies of sprites, dsi_subtext_sprite, are for dialogue: not what this draws.)
+    if (sprite_exists(unpack_sprite_reference(id)) && !sprite(id).frames.empty()) {
+        const auto &spr = sprite(id);
+        piece.index = spr.frames[frame_index(frame, spr.frames.size())];
+        piece.origin_x = spr.ox;
+        piece.origin_y = spr.oy;
+        if (piece.index != std::numeric_limits<std::uint32_t>::max())
+            piece.region = &regions_[piece.index].region;
+    }
+#endif
+    return piece;
+}
+void GameAssets::draw_frame(Canvas &canvas, const SpriteFrame &piece, double x, double y, double sx, double sy,
+                            unsigned color, double alpha) {
+#if REGML_BLOCKSDS
+    if (piece.region && draw_sprite_dsi_fast(canvas, *static_cast<const Region *>(piece.region), piece.index, piece.origin_x,
+                                             piece.origin_y, x, y, sx, sy, color, alpha) == 1)
+        return;
+#endif
+    draw_sprite(canvas, piece.id, piece.frame, x, y, sx, sy, 0, color, alpha);
 }
 void GameAssets::draw_sprite_stretched(Canvas &canvas,
                                        int id,
