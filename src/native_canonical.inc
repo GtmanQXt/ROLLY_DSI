@@ -65,6 +65,7 @@
             {"gml_Object_obj_sinefire_asghelix_Step_0", 0x101b03448f2e313dULL},
             {"gml_Object_obj_snowfloor_Draw_0", 0xf075f624a8fa2850ULL},
             {"gml_Object_obj_spearblocker_Draw_0", 0x5ada243ff9635006ULL},
+            {"gml_Object_obj_speartile_Step_0", 0xd17c54879f02d4eaULL},
             {"gml_Object_obj_specialtile_Draw_0", 0x6b879f28e838360bULL},
             {"gml_Object_obj_spiderstrand_Draw_0", 0x43f6b8a7faa425c4ULL},
             {"gml_Object_obj_spiderstrand_Step_2", 0xe45f7829035932bdULL},

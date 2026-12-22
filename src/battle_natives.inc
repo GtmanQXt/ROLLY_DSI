@@ -2564,6 +2564,52 @@
         return true;
     }
 
+    // The spears of Undyne's bridge chases (8 every few frames): fading in over the bridge, and
+    // the waits. The moves with the keys, the void, the stab and the end stay in the bytecode.
+    [[gnu::noinline]] bool battle_speartile(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("con", "facer", "duty", "active"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 4> names{"con", "facer", "duty", "active"};
+        Value **const s = bvars(*self, names);
+        if (!s || !bplain({cv.x, cv.y, cv.image_alpha}) || bv(s[2]) != 0 || bv(s[3]) != 1)
+            return false;
+        const double con = bv(s[0]);
+        if (con == 1 || con == 3)
+            return true;
+        if (con != 0)
+            return false;
+        const double facer = bv(s[1]);
+        if (facer != 0) {
+            const InstancePtr keys = bfirst(1575, self);
+            static constexpr std::array<const char *, 4> sides{"down", "up", "left", "right"};
+            std::array<Value *, 4> k;
+            if (facer != 1 || !keys || !bfind(*keys, sides, k))
+                return false;
+            for (const Value *side : k)
+                if (!native_plain(*side) || value_number(*side) != 0)
+                    return false;
+        }
+        const double x = bv(cv.x) + 9, y = bv(cv.y) + 35;
+        const bool on_void = visit_target_candidates(1043, [&](const InstancePtr &instance) {
+            if (!instance->alive || instance->deactivated || instance == self)
+                return false;
+            const auto b = bounds(*instance);
+            return b.valid && x >= b.left && x < b.right && y >= b.top && y < b.bottom && mask_touches(*instance, b, x, y, x, y);
+        });
+        if (on_void)
+            return false;
+        *s[1] = std::int32_t{0};
+        const double alpha = bv(cv.image_alpha) + 0.070000000000000007;
+        *cv.image_alpha = alpha;
+        if (bcmp(alpha, 0.90000000000000002, 6)) {
+            *cv.image_alpha = std::int32_t{1};
+            *s[0] = std::int32_t{1};
+            *cv.alarm[4] = std::int32_t{10};
+        }
+        return true;
+    }
+
     using BattleNative = bool (Impl::*)(const InstancePtr &);
     using BattleScript = bool (Impl::*)(const InstancePtr &, std::span<const Value>);
     int battle_bordercross_code = -1, battle_bonecut_code = -1, battle_monstersum_code = -1;
@@ -2621,6 +2667,7 @@
             {"gml_Object_obj_mettfodder_Step_0", 0x45ff80d582bba36fULL, "b_mettfodder", &Impl::battle_mettfodder},
             {"gml_Object_obj_plusbomb_Step_0", 0xf33a059336941854ULL, "b_plusbomb", &Impl::battle_plusbomb},
             {"gml_Object_obj_mettb_body_Draw_0", 0x4799c2b91096cc79ULL, "b_mettex", &Impl::battle_mettex},
+            {"gml_Object_obj_speartile_Step_0", 0x2b06da07fb7709cfULL, "b_speartile", &Impl::battle_speartile},
             {"gml_Object_obj_spearblocker_Draw_0", 0xaabd17e04b02826bULL, "b_spearblocker", &Impl::battle_spearblocker},
             {"gml_Object_obj_undynex_body_Draw_0", 0x8516ba8f5c9dbfa2ULL, "b_undynex", &Impl::battle_undynex},
             {"gml_Object_obj_afinal_body_Draw_0", 0x2c65fef6e993b980ULL, "b_afinal", &Impl::battle_afinal},

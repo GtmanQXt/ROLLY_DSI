@@ -603,3 +603,23 @@ Menus en la pantalla de abajo. Medido en el simulador, no en una consola.
 - En las tiendas, arriba queda en negro la mitad que tapaba la ventana. Si un nombre no cabe en su columna, se juntan sus letras.
 - Al abrir el menu hay un frame suelto mas largo (34,7 ms en el pueblo de Snowdin).
 - **Persecucion de Undyne sin lanzas:** `collision_point`, `collision_rectangle` y `collision_line` ignoraban el argumento `prec` y miraban solo la caja del sprite. obj_nospear (el vacio alrededor de los puentes) es un sprite de 97x62 ampliado 20 veces con el camino recortado: cada lanza se creia sobre el vacio y se destruia al nacer. Ahora se mira la mascara (`mask_touches`). Lo usan ademas las lanzas que siguen al corazon: rozar la esquina de su caja ya no hace dano.
+
+## v73: persecuciones de Undyne
+
+room_water_undynebridge tiene ~260 instancias, casi todas muros. En el simulador la parte de la
+persecucion con mas gasto baja de 23,6 a 15,2 ms de media (toda la prueba: 18,9 -> 13,5 ms).
+
+- **Chocar con un muro:** tras cada choque la geometria cambia y el resto de la sala se miraba
+  instancia por instancia. Ahora se pregunta otra vez a la rejilla y se sigue con las cercanas
+  posteriores, en el mismo orden.
+- **`collision_point` / `_rectangle` / `_line`** usan la rejilla (`visit_collision_targets`) si el
+  objeto buscado tiene 24 instancias o mas. obj_mainchara lo hace en cada Step con obj_solidparent.
+- **Muros quietos (`Instance::still`):** un objeto invisible sin Step, Alarm, Draw ni raton cuyo
+  paso de movimiento no cambia nada se salta hasta que algo escribe su posicion o su velocidad.
+- **Teclas:** cada objeto guarda que grupos de teclas atiende (`key_words`); antes cada muro
+  buscaba las flechas pulsadas por el evento de depuracion de la tecla V.
+- **Nativo de obj_speartile_Step_0:** aparicion y esperas de las lanzas; el resto sigue en bytecode.
+
+Comprobado: todas las variables de todas las instancias, frame a frame, iguales a la v72 en 211
+salas (200 frames caminando) y en dos persecuciones; 112 combates; 6 hashes; ctest 8/8. Media de 26
+salas: 15,2 -> 14,9 ms.
