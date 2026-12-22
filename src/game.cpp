@@ -5249,6 +5249,36 @@ struct GameSession::Impl {
             mask.pixels[static_cast<std::size_t>(py) * mask.stride + static_cast<std::size_t>(px) / 8];
         return (byte & (0x80U >> (px & 7))) != 0;
     }
+    // Whether the instance's mask has a pixel in the rectangle (a point when its corners are the
+    // same), which touches its bounds b. A sprite without a precise mask is its box.
+    bool mask_touches(const Instance &i, const Bounds &b, double x1, double y1, double x2, double y2) const {
+        const int id = collision_sprite(i);
+        if (id < 0 || !assets.sprite(id).precise || assets.sprite(id).mask_count == 0)
+            return true;
+        const auto mask = collision_mask(i, value_number(i.cached_or(i.cached_vars.x, "x")),
+                                         value_number(i.cached_or(i.cached_vars.y, "y")));
+        if (!mask.sprite)
+            return false;
+        x1 = std::max(x1, b.left);
+        x2 = std::min(x2, b.right);
+        y1 = std::max(y1, b.top);
+        y2 = std::min(y2, b.bottom);
+        // A step per mask pixel (at least one room pixel), and the far edges.
+        const double step_x = std::max(1.0, std::floor(std::fabs(mask.sx))),
+                     step_y = std::max(1.0, std::floor(std::fabs(mask.sy)));
+        const double step = mask.sn == 0 ? 0 : std::min(step_x, step_y);
+        for (double py = y1;; py = std::min(y2, py + (step != 0 ? step : step_y))) {
+            for (double px = x1;; px = std::min(x2, px + (step != 0 ? step : step_x))) {
+                if (mask_contains(mask, px, py))
+                    return true;
+                if (px >= x2)
+                    break;
+            }
+            if (py >= y2)
+                break;
+        }
+        return false;
+    }
     bool collides(const Instance &a, double x, double y, const Instance &b) const {
         const auto first = bounds(a, x, y), second = bounds(b);
         if (!first.valid || !second.valid || first.left >= second.right || first.right <= second.left ||
@@ -20089,7 +20119,7 @@ struct GameSession::Impl {
             switch (jump) { case 1: goto jump_1; case 2: goto jump_2; case 3: goto jump_3; case 4: goto jump_4; case 5: goto jump_5; case 6: goto jump_6; case 7: goto jump_7; case 8: goto jump_8; case 9: goto jump_9; case 10: goto jump_10; case 11: goto jump_11; case 12: goto jump_12; case 13: goto jump_13; case 14: goto jump_14; case 15: goto jump_15; case 16: goto jump_16; case 17: goto jump_17; default: break; } // gen-jump
             if (name == "collision_line") {
                 const double x = n(0), y = n(1), dx = n(2) - x, dy = n(3) - y;
-                const bool exclude = n(6) != 0;
+                const bool precise = n(5) != 0, exclude = n(6) != 0;
                 for (const auto &i : targets(static_cast<int>(n(4)), self, other)) {
                     if (exclude && i == self)
                         continue;
@@ -20107,8 +20137,20 @@ struct GameSession::Impl {
                         hi = std::min(hi, z);
                         return lo <= hi;
                     };
-                    if (clip(x, dx, b.left, b.right) && clip(y, dy, b.top, b.bottom))
-                        return std::int32_t{i->id};
+                    if (!clip(x, dx, b.left, b.right) || !clip(y, dy, b.top, b.bottom))
+                        continue;
+                    if (precise) { // the prec argument: along the part of the line in the box
+                        const double steps = std::ceil((hi - lo) * std::max(std::fabs(dx), std::fabs(dy)));
+                        bool hit = false;
+                        for (double k = 0; k <= steps && !hit; ++k) {
+                            const double t = steps > 0 ? lo + (hi - lo) * k / steps : lo;
+                            const double px = x + dx * t, py = y + dy * t;
+                            hit = mask_touches(*i, b, px, py, px, py);
+                        }
+                        if (!hit)
+                            continue;
+                    }
+                    return std::int32_t{i->id};
                 }
                 return std::int32_t{-4};
             }
@@ -20117,17 +20159,23 @@ struct GameSession::Impl {
                 const bool point = name == "collision_point";
                 const double x1 = n(0), y1 = n(1), x2 = point ? x1 : n(2), y2 = point ? y1 : n(3);
                 const auto object = static_cast<int>(n(point ? 2 : 4));
-                const bool exclude = n(point ? 4 : 6) != 0;
+                const bool precise = n(point ? 3 : 5) != 0, exclude = n(point ? 4 : 6) != 0;
                 for (const auto &i : targets(object, self, other)) {
                     if (exclude && i == self)
                         continue;
                     const auto b = bounds(*i);
                     if (!b.valid)
                         continue;
-                    if (point ? (x1 >= b.left && x1 < b.right && y1 >= b.top && y1 < b.bottom)
-                              : (std::max(x1, x2) >= b.left && std::min(x1, x2) < b.right &&
-                                 std::max(y1, y2) >= b.top && std::min(y1, y2) < b.bottom))
-                        return std::int32_t{i->id};
+                    if (!(point ? (x1 >= b.left && x1 < b.right && y1 >= b.top && y1 < b.bottom)
+                                : (std::max(x1, x2) >= b.left && std::min(x1, x2) < b.right &&
+                                   std::max(y1, y2) >= b.top && std::min(y1, y2) < b.bottom)))
+                        continue;
+                    // The prec argument: the sprite's own shape, not its box (the void around
+                    // Undyne's bridges is one sprite 20 times its size, with the way cut out).
+                    if (precise && !mask_touches(*i, b, std::min(x1, x2), std::min(y1, y2), std::max(x1, x2),
+                                                 std::max(y1, y2)))
+                        continue;
+                    return std::int32_t{i->id};
                 }
                 return std::int32_t{-4};
             }
