@@ -65,14 +65,15 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
    On Windows: `regml-windows.exe pack-dsi data.win out`
 
-   This writes `regml-dsi.texpack` (textures resized for the DSi screens), `regml-dsi.fontpack` and
+   This writes `regml-dsi.texpack` (textures), `regml-dsi.fontpack` and
    `regml-dsi.sndpack` (sound effects and music) into `out/`.
 
    Options:
    * `--audio-rate 16000`: smaller sound pack, lower quality (default 22050 Hz).
    * `--no-audio`: textures and fonts only.
    * `--audio-only`: rebuild only the sound pack.
-   * `--scale 0.8`, `--max-dim 2048`: texture scale (defaults shown).
+   * `--scale 1`, `--max-dim 2048`: texture scale (defaults shown). Since v71 the map and the battles
+     show a texel per pixel: packs made with an older version (scale 0.8) work but look blurry.
 
 2. Copy the files to the SD card:
 
@@ -92,7 +93,9 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
 Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
 
-* The game is drawn on the top screen.
+* The game is drawn on the top screen, at its original resolution: it shows 256x192 of the game's 320x240
+  view, following the player.
+* Outside battles, drag on the touch screen to look at the rest of that view; **L** goes back to the player.
 * Dialogue, menus and messages from the runner (packs found, skipped script errors, memory) appear on
   the bottom screen.
 * Saves go to `sd:/reGML/saves/`.

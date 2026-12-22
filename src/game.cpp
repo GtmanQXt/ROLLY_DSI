@@ -6137,6 +6137,69 @@ struct GameSession::Impl {
                 return instance;
         return {};
     }
+#if REGML_BLOCKSDS
+    // The map's window: 256x192 of the game's 320x240 view, a texel a pixel on the DSi's screen,
+    // so nothing is shrunk. It follows the player inside the view, whose variables stay as the
+    // game's scripts set them. Views of other sizes (battles) and rooms without the player show whole.
+    int map_window_player = -2, map_window_room = -1;
+    double map_window_x = 0, map_window_y = 0; // offset in the view
+    // Dragging on the touch screen looks around, up to the edges of the game's own view; L goes
+    // back to the player, as does another room.
+    double map_pan_x = 0, map_pan_y = 0, map_touch_x = 0, map_touch_y = 0;
+    bool map_touching = false;
+    void dsi_map_window(double &x, double &y, double &width, double &height) {
+        if (width != 320 || height != 240)
+            return;
+        if (map_window_player == -2) {
+            map_window_player = -1;
+            for (std::size_t i = 0; i < objects.size(); ++i)
+                if (objects[i].name == "obj_mainchara")
+                    map_window_player = static_cast<int>(i);
+        }
+        const auto player = find_first_alive_exact_object(map_window_player);
+        if (!player) {
+            map_window_room = -1;
+            map_touching = false;
+            return;
+        }
+        const auto &vars = player->ensure_cached_vars();
+        // About the middle of the 20x30 sprite; out of the view (a scene elsewhere): the centre.
+        const double px = value_number(*vars.x) + 10 - x, py = value_number(*vars.y) + 15 - y;
+        const bool inside = px >= 0 && px <= width && py >= 0 && py <= height;
+        const double follow_x = inside ? std::clamp(px - 128, 0.0, 64.0) : 32;
+        const double follow_y = inside ? std::clamp(py - 96, 0.0, 48.0) : 24;
+        const bool entered = map_window_room != current_room;
+        if (entered || gamepad.buttons[4]) // L
+            map_pan_x = map_pan_y = 0;
+        const bool touching = (mouse_buttons & 1U) != 0;
+        const double touch_x = mouse_window_x * 256 / canvas.logical_width(),
+                     touch_y = mouse_window_y * 192 / canvas.logical_height();
+        double dragged_x = 0, dragged_y = 0;
+        if (touching && map_touching && !entered && !gamepad.buttons[4]) { // the map goes with the stylus
+            dragged_x = map_touch_x - touch_x;
+            dragged_y = map_touch_y - touch_y;
+            map_pan_x = std::clamp(follow_x + map_pan_x + dragged_x, 0.0, 64.0) - follow_x;
+            map_pan_y = std::clamp(follow_y + map_pan_y + dragged_y, 0.0, 48.0) - follow_y;
+        }
+        map_touching = touching;
+        map_touch_x = touch_x;
+        map_touch_y = touch_y;
+        const double want_x = std::clamp(follow_x + map_pan_x, 0.0, 64.0);
+        const double want_y = std::clamp(follow_y + map_pan_y, 0.0, 48.0);
+        if (entered || dragged_x != 0 || dragged_y != 0) {
+            map_window_room = current_room;
+            map_window_x = want_x;
+            map_window_y = want_y;
+        } else { // a little over the player's speed: no jumps when the scene takes the view
+            map_window_x += std::clamp(want_x - map_window_x, -7.0, 7.0);
+            map_window_y += std::clamp(want_y - map_window_y, -7.0, 7.0);
+        }
+        x = std::floor(x + map_window_x);
+        y = std::floor(y + map_window_y);
+        width = 256;
+        height = 192;
+    }
+#endif
     InstancePtr find_first_alive_exact_object(int object) {
         ensure_object_instance_index();
         if (object < 0 || static_cast<std::size_t>(object) >= object_instance_indices.size())
@@ -9767,7 +9830,7 @@ struct GameSession::Impl {
         const double right = value_number(*found[1]->ensure_cached_vars().x);
         const double top = value_number(*found[2]->ensure_cached_vars().y);
         const double bottom = value_number(*found[3]->ensure_cached_vars().y);
-        // The menus' box is about 575 wide; the window below is 427 by 320 room units.
+        // The menus' box is about 575 wide; the window below is 512 by 384 room units.
         // The monster's turn (global.mnfight 1: its speech, 2: its attack), whatever the box's size
         // (Papyrus's bones run in a wide box); or a box small enough for an attack.
         int mnfight = 0;
@@ -22951,9 +23014,13 @@ struct GameSession::Impl {
                 }
                 const double surface_scale_x = port_width > 0 ? canvas.logical_width() / port_width : 1.0;
                 const double surface_scale_y = port_height > 0 ? canvas.logical_height() / port_height : 1.0;
-                assets.view(value_number(engine.at("view_xview[0]")),
-                            value_number(engine.at("view_yview[0]")), port_width / w * surface_scale_x,
-                            port_height / h * surface_scale_y, port_x * surface_scale_x,
+                double shown_x = value_number(engine.at("view_xview[0]")), shown_y = value_number(engine.at("view_yview[0]"));
+                double shown_w = w, shown_h = h;
+#if REGML_BLOCKSDS
+                dsi_map_window(shown_x, shown_y, shown_w, shown_h);
+#endif
+                assets.view(shown_x, shown_y, port_width / shown_w * surface_scale_x,
+                            port_height / shown_h * surface_scale_y, port_x * surface_scale_x,
                             port_y * surface_scale_y);
             } else {
                 const auto &active_room = rooms.at(static_cast<std::size_t>(current_room));

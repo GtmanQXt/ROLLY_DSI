@@ -192,12 +192,12 @@ void choose_tex_size(int width, int height, int cap_w, int cap_h, int &tex_w, in
     }
 }
 
-// True when an image of size texels shows at cap pixels or fewer, at most 60% of its size (a
-// 640x480 battle shows at 40%). The texture then holds the image at exactly the size it shows,
+// True when an image of size texels shows at cap pixels or fewer, at most 85% of its size (a
+// 640x480 battle shows at 40%, a 320x240 view shown whole at 80%). The texture then holds the image at exactly the size it shows,
 // shrunk by shrink_soft: the DS samples without filtering, and dropping 3 texels in 5 breaks
 // the strokes of letters.
 [[nodiscard]] bool strong_shrink(int size, int cap) noexcept {
-    return cap > 0 && cap * 5 <= size * 3;
+    return cap > 0 && cap * 20 <= size * 17;
 }
 
 // The texels of an image of width x height that a texture of tex_w x tex_h holds for an image
@@ -698,7 +698,7 @@ void evict_one_lru() noexcept {
     choose_tex_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, tex.bits);
     choose_used_size(tex.orig_w, tex.orig_h, tex.need_w, tex.need_h, want_w, want_h, want_used_w, want_used_h);
     return want_w * want_h * 2 <= tex.tex_w * tex.tex_h || want_w > tex.tex_w || want_h > tex.tex_h ||
-           want_used_w * want_used_h * 2 <= tex.used_w * tex.used_h || want_used_w > tex.used_w ||
+           want_used_w * want_used_h * 4 <= tex.used_w * tex.used_h * 3 || want_used_w > tex.used_w ||
            want_used_h > tex.used_h;
 }
 
@@ -728,7 +728,8 @@ void note_draw_size(std::uint64_t key, CachedTexture &tex, double dw, double dh,
     const float sh = std::fabs(static_cast<float>(dh)) * to_screen_y / fv;
     if (!(sw < 4096.0f) || !(sh < 4096.0f))
         return;
-    const int need_w = static_cast<int>(sw) + 1, need_h = static_cast<int>(sh) + 1;
+    // Rounded up, but 16.01 (a 20-pixel tile at 80%, computed in floats) is 16.
+    const int need_w = static_cast<int>(sw + 0.95f), need_h = static_cast<int>(sh + 0.95f);
     if (need_w <= tex.need_w && need_h <= tex.need_h)
         return;
     tex.need_w = std::max(tex.need_w, need_w);
@@ -1764,6 +1765,36 @@ bool dsi_gpu_cached_sub_image_many(double dw, double dh, float u0, float v0, flo
     return true;
 }
 
+namespace {
+// One axis of a whole image: its two vertices (v16 units) and texture coordinates (1/16 texel).
+// The hardware draws from whole pixel to whole pixel and samples at the pixels' corners, right
+// on the edge of two texels when they are as big as a pixel, as the texpack makes them. So:
+// - sample half a texel in (away from the first edge, also in a mirrored image), except in an
+//   image enlarged over twice, where that would pass the last texel;
+// - an image left a pixel smaller than its texture by the rounding gets that pixel back: it lost
+//   a whole row or column of texels, such as Frisk's eyes.
+inline void align_axis(int &v0, int &v1, int used, int viewport, int &c0, int &c1) noexcept {
+    const int unit = viewport >> 3; // of a screen pixel: 32 a viewport pixel, 256 screen pixels wide
+    c0 = 0;
+    c1 = used << 4;
+    const bool back = v1 < v0;
+    const int size = back ? v0 - v1 : v1 - v0;
+    if (unit <= 0 || size > 2 * used * unit)
+        return;
+    c0 += back ? -8 : 8;
+    c1 += back ? -8 : 8;
+    if (size >= used * unit || size <= (used - 2) * unit)
+        return;
+    int &low = back ? v1 : v0, &high = back ? v0 : v1;
+    constexpr int far = 1024; // screen pixels: keeps the divisions' operands positive
+    const unsigned step = static_cast<unsigned>(unit), base = static_cast<unsigned>(far * unit);
+    const int pixels = static_cast<int>((static_cast<unsigned>(high) + base) / step) -
+                       static_cast<int>((static_cast<unsigned>(low) + base) / step);
+    if (pixels == used - 1 && high + unit <= 32767)
+        high += unit;
+}
+} // namespace
+
 bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
                        unsigned tint, unsigned alpha) {
     if (image.epoch != s_tex_epoch || image.texture == nullptr) {
@@ -1799,17 +1830,20 @@ bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, do
         s_bound_color = tint & 0xFFFFFFu;
         glColor3b((tint >> 16) & 0xFFu, (tint >> 8) & 0xFFu, tint & 0xFFu);
     }
-    const t16 s1 = static_cast<t16>(std::min(tex.used_w << 4, 32767));
-    const t16 t1 = static_cast<t16>(std::min(tex.used_h << 4, 32767));
+    int cs0, cs1, ct0, ct1;
+    align_axis(x0, x1, tex.used_w, s_viewport_w, cs0, cs1);
+    align_axis(y0, y1, tex.used_h, s_viewport_w, ct0, ct1); // square pixels: 256x192 of a 4:3 view
+    const t16 s0 = static_cast<t16>(cs0), s1 = static_cast<t16>(std::min(cs1, 32767));
+    const t16 t0 = static_cast<t16>(ct0), t1 = static_cast<t16>(std::min(ct1, 32767));
     const v16 z = next_depth();
     glBegin(GL_QUAD);
-    glTexCoord2t16(0, 0);
+    glTexCoord2t16(s0, t0);
     glVertex3v16(static_cast<v16>(x0), static_cast<v16>(y0), z);
-    glTexCoord2t16(s1, 0);
+    glTexCoord2t16(s1, t0);
     glVertex3v16(static_cast<v16>(x1), static_cast<v16>(y0), z);
     glTexCoord2t16(s1, t1);
     glVertex3v16(static_cast<v16>(x1), static_cast<v16>(y1), z);
-    glTexCoord2t16(0, t1);
+    glTexCoord2t16(s0, t1);
     glVertex3v16(static_cast<v16>(x0), static_cast<v16>(y1), z);
     glEnd();
     ++s_frame_draw_calls;
@@ -1851,6 +1885,16 @@ bool dsi_gpu_cached_quad_v16(std::uint64_t key, int x0, int y0, int x1, int y1, 
     t16 t0 = 0, t1 = static_cast<t16>(tex->used_h << 4);
     if (mirror) std::swap(s0, s1);
     if (flip) std::swap(t0, t1);
+    // Half a texel in, as in align_axis (a tile's size stays: its neighbours touch it).
+    const int unit = s_viewport_w >> 3;
+    if (x1 - x0 <= 2 * tex->used_w * unit) {
+        s0 = static_cast<t16>(s0 + (mirror ? -8 : 8));
+        s1 = static_cast<t16>(s1 + (mirror ? -8 : 8));
+    }
+    if (y1 - y0 <= 2 * tex->used_h * unit) {
+        t0 = static_cast<t16>(t0 + (flip ? -8 : 8));
+        t1 = static_cast<t16>(t1 + (flip ? -8 : 8));
+    }
     const v16 z = next_depth();
     const auto vx0 = static_cast<v16>(x0), vy0 = static_cast<v16>(y0);
     const auto vx1 = static_cast<v16>(x1), vy1 = static_cast<v16>(y1);

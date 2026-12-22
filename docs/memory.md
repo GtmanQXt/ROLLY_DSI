@@ -583,3 +583,13 @@ Combates. Medido en el simulador (grupos de ataque de 900 frames), no en una con
 - **112 grupos de ataque:** media 25,3 -> 16,0 ms; frames sobre 28 ms 24935 -> 4520; ninguno empeora. Con media sobre 28 ms habia 33 y quedan 2: Asgore (101, 44,3) y Asriel final (256, 28,9). Picos: Asriel (255) llega a ~50 ms en el ataque con el fondo de tiras.
 - 61 salas de Waterfall: media 16,0 -> 14,2 ms.
 - Comprobado en PC: los 112 combates dan las mismas variables e imagen con y sin nativos, en ingles y con el parche en espanol; 336 salas iguales.
+
+## v71
+
+Nitidez. Medido en el simulador, no en una consola.
+
+- **Pack de texturas al 100 %** (`pack-dsi`, `--scale 1` por defecto; antes 0,8): al 80 % faltaban pixeles desde el archivo (15x16 quedaba en 12x13).
+- **Mapa:** la pantalla de arriba muestra 256x192 de la vista de 320x240, un texel por pixel (`dsi_map_window` en game.cpp). Sigue a Frisk dentro de la vista; las variables `view_*` del juego no cambian. Arrastrar en la pantalla tactil mueve la ventana hasta los bordes de esa vista; L o cambiar de sala la devuelve. Las vistas de otro tamano (combates) y las salas sin obj_mainchara (tiendas, titulo) se ven enteras: ahi las texturas se encogen al subirlas a la VRAM.
+- **Fila de pixeles perdida:** la GPU muestreaba justo en el borde entre dos texeles y un sprite podia quedar un pixel mas pequeno que su textura; se perdia, por ejemplo, la fila de los ojos de Frisk. Ahora se muestrea en el centro y el sprite recupera ese pixel (`align_axis`).
+- **Combates (pantalla de abajo):** escala 0,6 -> 0,5 (un texel por pixel con el pack nuevo) y la caja mas abajo, para que el enemigo quepa entero.
+- 26 salas de todas las zonas: media 15,7 -> 15,2 ms. 112 grupos de ataque: media igual (15,9 ms); el combate final de Asriel (256) sube de 28,9 a 36,5 ms porque ahora se dibujan sus alas enteras. Asgore (101) 45,1.

@@ -246,7 +246,9 @@ State *g_state = nullptr;
 
 // The battle window: BG2, an 8-bit bitmap at the start of VRAM C (48 KB; the console moved to
 // 48-64 KB for it) under the text on BG3. Its palette is 3-3-2 RGB, so palette index 0 is black.
-constexpr double kBattleScale = 0.6; // the largest; a wide box is shown smaller to fit
+// The largest; a wide box is shown smaller to fit. At a half, a pixel of the game's sprites (drawn
+// at twice their size) is one of the screen: none is doubled or lost, as at 0.6.
+constexpr double kBattleScale = 0.5;
 struct Battle {
     bool on = false;
     bool drawn = false; // set this step: copy the buffer at present
@@ -1146,9 +1148,11 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
     g_battle.scale = std::min({kBattleScale, (kWidth - 8) / std::max(1.0, right - left + 10),
                                (192 - 8) / std::max(1.0, bottom - top + 10)});
     const double half = (bottom - top) / 2 * g_battle.scale;
-    g_battle.sy = 96;
+    // The box near the bottom of the screen, so the enemy above it fits too; no higher than the
+    // top of the room.
+    g_battle.sy = std::max(96.0, std::round(std::min(192 - 6 - half, g_battle.cy * g_battle.scale)));
     if (s->shown_box_bottom > 0)
-        g_battle.sy = std::round(std::max(96.0, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
+        g_battle.sy = std::round(std::max(g_battle.sy, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
     g_battle.cx16 = static_cast<std::int32_t>(std::clamp(g_battle.cx, -4000.0, 4000.0) * 65536);
     g_battle.cy16 = static_cast<std::int32_t>(std::clamp(g_battle.cy, -4000.0, 4000.0) * 65536);
     g_battle.sy16 = static_cast<std::int32_t>(g_battle.sy * 65536);
@@ -1262,6 +1266,23 @@ __attribute__((target("arm"))) void battle_stretch(const unsigned short *texels,
             }
             while (dx < end)
                 pixel();
+        }
+    }
+}
+// A sprite at a texel a pixel, not turned, tinted or faded. Apart from battle_raster, whose many
+// loops leave few registers for each.
+[[gnu::noinline]] __attribute__((target("arm"))) void battle_copy(const unsigned short *texels, int stride, int next, int left,
+                                                                  int top, int width, int bottom, std::int32_t v, std::int32_t dv,
+                                                                  std::uint32_t limit_v) noexcept {
+    for (int dy = top; dy < bottom; ++dy, v += dv) {
+        if (static_cast<std::uint32_t>(v) >= limit_v)
+            continue;
+        const unsigned short *from = texels + (v >> 16) * stride;
+        std::uint8_t *to = g_battle.buf.data() + dy * kWidth + left;
+        for (std::uint8_t *const stop = to + width; to < stop; ++to, from += next) {
+            const unsigned t = *from;
+            if (t & 0x8000)
+                *to = static_cast<std::uint8_t>(((t & 0x1C) << 3) | ((t >> 5) & 0x1C) | ((t >> 13) & 3));
         }
     }
 }
@@ -1397,6 +1418,12 @@ __attribute__((target("arm"))) void battle_raster(const unsigned short *texels, 
             return;
         }
         const std::int32_t u_first = row_u + (first - left) * du_dx;
+        // Usually a texel a pixel (kBattleScale), forwards or mirrored: just the next one.
+        const int next = du_dx > 0 ? 1 : -1, across = last - first - 1;
+        if (std::abs(du_dx * next - 65536) < 128 && ((u_first + across * du_dx) >> 16) == (u_first >> 16) + across * next) {
+            battle_copy(texels + (u_first >> 16), stride, next, first, top, last - first, bottom, v, dv_dy, limit_v);
+            return;
+        }
         for (int dy = top; dy < bottom; ++dy, v += dv_dy) {
             if (static_cast<std::uint32_t>(v) >= limit_v)
                 continue;
