@@ -32,10 +32,12 @@ constexpr int kBitmapBase = 4;
 constexpr std::uint16_t kWhite = 0xFFFF;
 // Lines taller than this many pixels are shrunk: Undertale's overworld text has 18.
 constexpr int kMaxLine = 20;
-// Menus (text drawn outside a writer) show a little larger than in the game when they fit.
-constexpr int kMenuZoom = 320; // 1.25 in 1/256 units
+// Menus (text drawn outside a writer) and choices keep the game's size, as dialogue does: at 1.25
+// their one-pixel strokes had to be blended and looked blurred.
+constexpr int kMenuZoom = 256; // in 1/256 units
 constexpr int kTitleZoom = 512; // the title menu, alone on the lower screen
 constexpr double kTitleCopyrightY = 220; // room y of the title's copyright line
+constexpr int kShopDivider = 168; // where a shop window's right part starts on the lower screen
 // The writer id that menu letters use.
 constexpr char kMenuTag = 0;
 
@@ -96,9 +98,10 @@ struct Writer {
 struct Placement {
     const void *id;
     int left, top, fit, base_x, base_y;
+    int squeeze; // like fit, for the distances across: a line a little too wide keeps its letters whole
     bool operator==(const Placement &o) const noexcept {
         return id == o.id && left == o.left && top == o.top && fit == o.fit && base_x == o.base_x &&
-               base_y == o.base_y;
+               base_y == o.base_y && squeeze == o.squeeze;
     }
 };
 struct Rect {
@@ -131,6 +134,7 @@ struct State {
     std::vector<Placement> placements, shown_placements;
     std::vector<Rect> face_rects;
     int box_bottom = 0, shown_box_bottom = 0;
+    int box_right = kWidth, shown_box_right = kWidth;
     // The widest a writer's message has been so far, so its text does not shrink halfway through.
     struct Widest {
         const void *id;
@@ -266,9 +270,30 @@ struct Battle {
 };
 Battle g_battle;
 
-// The text frame's inside is opaque over the battle window, transparent otherwise.
+// A menu's own window (dsi_menu_begin): what it draws in a step is noted down, and drawn again in
+// the lower screen's BG2 bitmap (the battle window's) when it changed.
+struct MenuCommand {
+    enum Kind : std::uint8_t { rectangle, letter, icon } kind;
+    std::int16_t x, y;  // lower-screen pixels
+    std::int16_t w, h;  // a rectangle's size, a letter's scale (1/256)
+    std::int32_t id;    // font or face
+    std::uint32_t what; // character or frame
+    std::int32_t color; // 0xBBGGRR
+    bool operator==(const MenuCommand &) const = default;
+};
+struct MenuWindow {
+    bool on = false;
+    bool full = false; // too many commands: this step's are not complete
+    double x0 = 0, y0 = 0, kx = 1, ky = 1, left = 0, top = 0;
+    int divider = 0, inset = 0;
+    std::vector<MenuCommand> commands, shown;
+    std::array<std::uint16_t, 256> saved_palette{};
+};
+MenuWindow g_menu;
+
+// The text frame's inside is opaque over the battle or menu window, transparent otherwise.
 std::uint16_t text_background() noexcept {
-    return g_battle.on ? 0x8000 : 0;
+    return g_battle.on || g_menu.on ? 0x8000 : 0;
 }
 
 void fill(int x, int y, int w, int h, std::uint16_t color) noexcept {
@@ -315,7 +340,7 @@ void draw_letter(State &s, const Letter &l, const Placement &p) {
     const int sx = l.scale_x * p.fit / 256, sy = l.scale_y * p.fit / 256;
     if (sx <= 0 || sy <= 0 || g.w == 0 || g.h == 0)
         return;
-    const int dx = p.base_x + ((l.x - writer->origin_x - p.left) * p.fit + 128) / 256 + (g.offset * sx + 128) / 256;
+    const int dx = p.base_x + ((l.x - writer->origin_x - p.left) * p.squeeze + 128) / 256 + (g.offset * sx + 128) / 256;
     const int dy = p.base_y + ((l.y - writer->origin_y - p.top) * p.fit + 128) / 256;
     const int dw = std::max(1, (g.w * sx + 128) / 256), dh = std::max(1, (g.h * sy + 128) / 256);
     static std::array<std::uint16_t, 16> colors{};
@@ -453,7 +478,7 @@ void draw_sprites(State &s, const std::vector<Face> &list, const Placement &p, c
         if (!frame)
             continue;
         const auto b = face_bounds(s, face, writer);
-        const int dx = p.base_x + ((b.x - p.left) * p.fit + 128) / 256;
+        const int dx = p.base_x + ((b.x - p.left) * p.squeeze + 128) / 256;
         const int dy = p.base_y + ((b.y - p.top) * p.fit + 128) / 256;
         const int dw = std::max(1, (b.w * p.fit + 128) / 256), dh = std::max(1, (b.h * p.fit + 128) / 256);
         for (int y = 0; y < dh; ++y)
@@ -592,7 +617,7 @@ void lay_out(State &s) {
     s.icon_draws.clear();
     s.icon_writer.clear();
     s.next_widest.clear();
-    int cursor = kBorder + 4;
+    int cursor = kBorder + 4, first_span = 0;
     for (std::size_t wi = 0; wi < s.writers.size(); ++wi) {
         const auto &writer = s.writers[wi];
         // Bounds of this writer's letters (and, for the first one, the portraits), relative to
@@ -678,7 +703,11 @@ void lay_out(State &s) {
             const int avail_height = std::max(16, kRows - kBorder - 4 - cursor);
             fit = std::min({s.title_menu ? kTitleZoom : kMenuZoom, avail * 256 / span, avail_height * 256 / height});
             fit = std::max(fit, 64);
-            base_x = std::max(kMargin, (kWidth - span * fit / 256) / 2);
+            // Only whole sizes above the game's: between them the letters are blended, blurred.
+            if (fit > 256)
+                fit &= ~255;
+            // A choice stays where its question was typed.
+            base_x = s.had_fallback ? kMargin : std::max(kMargin, (kWidth - span * fit / 256) / 2);
         } else if (writer.line_height > kMaxLine) {
             fit = kMaxLine * 256 / writer.line_height;
         }
@@ -691,9 +720,32 @@ void lay_out(State &s) {
             if (height * fit > avail_height * 256)
                 fit = std::max(64, avail_height * 256 / height);
         }
-        s.placements.push_back(Placement{writer.id, left, top, fit, base_x, cursor});
-        cursor += ((bottom - top) * fit + 255) / 256 + 6;
+        // Slightly too wide: the letters a little closer instead of smaller, which blurs them.
+        const int squeeze = fit;
+        if (fit < 256 && fit >= 208 && writer.line_height <= kMaxLine && cursor + bottom - top <= kRows - kBorder - 4)
+            fit = 256;
+        // Two shopkeepers talking at once, each in a half of the window: side by side here too, so
+        // the menu under them stays in sight.
+        int at = cursor;
+        if (g_menu.on && wi == 1 && !writer.menu && !s.writers[0].menu && squeeze == 256 && s.placements[0].squeeze == 256 &&
+            span <= kWidth / 2 - 12 && first_span <= kWidth / 2 - 12 &&
+            std::abs(writer.origin_x - s.writers[0].origin_x) > 60) {
+            const bool right_side = writer.origin_x > s.writers[0].origin_x;
+            base_x = right_side ? kWidth / 2 + 4 : kMargin;
+            s.placements[0].base_x = right_side ? kMargin : kWidth / 2 + 4;
+            at = s.placements[0].base_y;
+        }
+        if (wi == 0)
+            first_span = span;
+        s.placements.push_back(Placement{writer.id, left, top, fit, base_x, at, squeeze});
+        cursor = std::max(cursor, at + ((bottom - top) * fit + 255) / 256 + 6);
     }
+    // What a shopkeeper says in the narrow part of the window (its right one): the frame leaves the
+    // item's description, over that part, in sight.
+    s.box_right = g_menu.on && s.writers.size() == 1 && !s.writers[0].menu && s.writers[0].origin_x >= 200 &&
+                          first_span <= kShopDivider - 2 * kMargin
+                      ? kShopDivider
+                      : kWidth;
     s.box_bottom = s.writers.empty() ? 0 : std::min(kRows, cursor + 2);
     s.widest.swap(s.next_widest);
     s.icon_beside_writer = std::any_of(s.icon_writer.begin(), s.icon_writer.end(),
@@ -705,8 +757,8 @@ void redraw(State &s) {
     s.face_rects.clear();
     if (s.writers.empty())
         return;
-    if (g_battle.on)
-        fill(0, 0, kWidth, s.box_bottom, text_background());
+    if (g_battle.on || g_menu.on)
+        fill(0, 0, s.box_right, s.box_bottom, text_background());
     draw_faces(s, s.placements[0], s.writers[0]);
     for (std::size_t k = 0; k < s.icon_draws.size(); ++k) {
         const auto wi = s.icon_writer[k];
@@ -719,10 +771,10 @@ void redraw(State &s) {
                 draw_letter(s, l, s.placements[wi]);
     // A frame like the game's text box.
     const int bottom = s.box_bottom;
-    fill(0, 0, kWidth, kBorder, kWhite);
-    fill(0, bottom - kBorder, kWidth, kBorder, kWhite);
+    fill(0, 0, s.box_right, kBorder, kWhite);
+    fill(0, bottom - kBorder, s.box_right, kBorder, kWhite);
     fill(0, 0, kBorder, bottom, kWhite);
-    fill(kWidth - kBorder, 0, kBorder, bottom, kWhite);
+    fill(s.box_right - kBorder, 0, kBorder, bottom, kWhite);
 }
 
 } // namespace
@@ -819,6 +871,8 @@ void dsi_subtext_frame_begin() noexcept {
     g_state->writers.clear();
     g_state->face_draws.clear();
     g_state->icons.clear();
+    g_menu.commands.clear();
+    g_menu.full = false;
     // Drop the glyphs of fonts unused for about ten seconds (they load again when needed).
     if ((++g_state->frame & 63) == 0)
         for (auto &f : g_state->fonts)
@@ -956,6 +1010,203 @@ bool dsi_subtext_is_face(int sprite) noexcept {
     return face >= 0 && s->faces[static_cast<std::size_t>(face)].kind != 1;
 }
 
+namespace {
+void text_layout() noexcept;
+void battle_layout() noexcept;
+
+void close_menu(State &s) noexcept {
+    if (!g_menu.on)
+        return;
+    g_menu.on = false;
+    std::vector<MenuCommand>().swap(g_menu.shown);
+    for (int i = 0; i < 256; ++i)
+        BG_PALETTE_SUB[i] = g_menu.saved_palette[static_cast<std::size_t>(i)];
+    text_layout();
+    s.force_redraw = true;
+}
+
+// Draws the noted commands into buf (256x192 indices into palette, whose first is black).
+void draw_menu(State &s, std::vector<std::uint8_t> &buf, std::array<std::uint16_t, 256> &palette) {
+    int colors = 1;
+    palette.fill(0);
+    const auto index_of = [&](std::uint16_t color) {
+        color &= 0x7FFF;
+        for (int i = 0; i < colors; ++i)
+            if (palette[static_cast<std::size_t>(i)] == color)
+                return static_cast<std::uint8_t>(i);
+        if (colors == 256)
+            return std::uint8_t{255};
+        palette[static_cast<std::size_t>(colors)] = color;
+        return static_cast<std::uint8_t>(colors++);
+    };
+    for (const auto &c : g_menu.commands) {
+        if (c.kind == MenuCommand::rectangle) {
+            const auto color = index_of(static_cast<std::uint16_t>(
+                ((c.color & 0xFF) >> 3) | (((c.color >> 8) & 0xFF) >> 3) << 5 | (((c.color >> 16) & 0xFF) >> 3) << 10));
+            const int x0 = std::max<int>(c.x, 0), x1 = std::min<int>(c.x + c.w, kWidth);
+            const int y0 = std::max<int>(c.y, 0), y1 = std::min<int>(c.y + c.h, 192);
+            for (int y = y0; y < y1 && x0 < x1; ++y)
+                std::memset(buf.data() + y * kWidth + x0, color, static_cast<std::size_t>(x1 - x0));
+            continue;
+        }
+        if (c.kind == MenuCommand::icon) {
+            const auto *frame = s.face_frame(c.id, c.what);
+            if (!frame)
+                continue;
+            for (int y = 0; y < frame->h; ++y)
+                for (int x = 0; x < frame->w; ++x) {
+                    const int tx = c.x + frame->x + x, ty = c.y + frame->y + y;
+                    const auto pixel = frame->pixels[static_cast<std::size_t>(y) * frame->w + static_cast<std::size_t>(x)];
+                    if ((pixel & 0x8000) && tx >= 0 && tx < kWidth && ty >= 0 && ty < 192)
+                        buf[static_cast<std::size_t>(ty * kWidth + tx)] = index_of(pixel);
+                }
+            continue;
+        }
+        const auto *f = s.font(c.id);
+        if (!f || f->index[c.what & 255] < 0)
+            continue;
+        const auto &g = f->glyphs[static_cast<std::size_t>(f->index[c.what & 255])];
+        const int dw = g.w * c.w / 256, dh = g.h * c.h / 256;
+        const int dx = c.x + g.offset * c.w / 256;
+        const auto *bits = f->bits.data() + g.bits;
+        std::array<std::uint8_t, 16> shades{};
+        for (int y = 0; y < dh; ++y)
+            for (int x = 0; x < dw; ++x) {
+                const int sx = x * g.w / dw, sy = y * g.h / dh, tx = dx + x, ty = c.y + y;
+                const int level = (bits[sy * ((g.w + 1) / 2) + sx / 2] >> ((sx & 1) * 4)) & 15;
+                if (!level || tx < 0 || tx >= kWidth || ty < 0 || ty >= 192)
+                    continue;
+                auto &shade = shades[static_cast<std::size_t>(level)];
+                if (!shade)
+                    shade = index_of(text_color(c.color, level));
+                buf[static_cast<std::size_t>(ty * kWidth + tx)] = shade;
+            }
+    }
+}
+
+void present_menu(State &s) noexcept {
+    auto &m = g_menu;
+    // Boxes with no text in them (a shop's empty window while the keeper talks) are not a menu.
+    if (g_battle.on || m.full || std::none_of(m.commands.begin(), m.commands.end(), [](const MenuCommand &c) {
+            return c.kind == MenuCommand::letter;
+        })) {
+        close_menu(s);
+        return;
+    }
+    if (m.on && m.commands == m.shown)
+        return;
+    try {
+        std::vector<std::uint8_t> buf(static_cast<std::size_t>(kWidth) * 192, 0);
+        std::array<std::uint16_t, 256> palette;
+        draw_menu(s, buf, palette);
+        m.shown = m.commands;
+        if (!m.on)
+            for (int i = 0; i < 256; ++i)
+                m.saved_palette[static_cast<std::size_t>(i)] = BG_PALETTE_SUB[i];
+        DC_FlushRange(buf.data(), static_cast<std::uint32_t>(buf.size()));
+        dmaCopyWords(3, buf.data(), BG_BMP_RAM_SUB(0), static_cast<std::uint32_t>(buf.size()));
+        for (int i = 0; i < 256; ++i)
+            BG_PALETTE_SUB[i] = palette[static_cast<std::size_t>(i)];
+        if (!m.on) {
+            m.on = true;
+            battle_layout();
+            s.force_redraw = true;
+        }
+    } catch (const std::bad_alloc &) {
+        close_menu(s);
+    }
+}
+
+void add_menu_command(const MenuCommand &c) noexcept {
+    if (g_menu.commands.size() >= 1024) {
+        g_menu.full = true;
+        return;
+    }
+    try {
+        g_menu.commands.push_back(c);
+    } catch (const std::bad_alloc &) {
+        g_menu.full = true;
+    }
+}
+std::int16_t menu_pixel(double v) noexcept {
+    return static_cast<std::int16_t>(std::floor(std::clamp(v, -2000.0, 2000.0) + 0.5));
+}
+// Where text or the heart at room x starts: in the left column, a little to the left.
+std::int16_t menu_text_x(double x) noexcept {
+    const auto px = menu_pixel((x - g_menu.x0) * g_menu.kx + g_menu.left);
+    return px < g_menu.divider ? static_cast<std::int16_t>(px - g_menu.inset) : px;
+}
+} // namespace
+
+bool dsi_menu_routing = false;
+bool dsi_menu_hidden = false;
+bool dsi_menu_cover = false;
+
+void dsi_menu_begin(double x0, double y0, double kx, double ky, double left, double top, int divider,
+                    int inset) noexcept {
+    g_menu.divider = divider;
+    g_menu.inset = inset;
+    g_menu.x0 = x0;
+    g_menu.y0 = y0;
+    g_menu.kx = kx;
+    g_menu.ky = ky;
+    g_menu.left = left;
+    g_menu.top = top;
+    dsi_menu_routing = true;
+}
+
+void dsi_menu_rect(double x1, double y1, double x2, double y2, unsigned rgb) noexcept {
+    if (dsi_menu_hidden || !std::isfinite(x1 + y1 + x2 + y2))
+        return;
+    if (x1 > x2)
+        std::swap(x1, x2);
+    if (y1 > y2)
+        std::swap(y1, y2);
+    const auto &m = g_menu;
+    const auto l = menu_pixel((x1 - m.x0) * m.kx + m.left), r = menu_pixel((x2 - m.x0) * m.kx + m.left);
+    const auto t = menu_pixel((y1 - m.y0) * m.ky + m.top), b = menu_pixel((y2 - m.y0) * m.ky + m.top);
+    add_menu_command({MenuCommand::rectangle, l, t, static_cast<std::int16_t>(std::max(1, r - l)),
+                      static_cast<std::int16_t>(std::max(1, b - t)), 0, 0,
+                      static_cast<std::int32_t>((rgb & 0xFF) << 16 | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))});
+}
+
+int dsi_menu_room(double x, double y) noexcept {
+    if (!std::isfinite(x + y))
+        return kWidth;
+    const int start = menu_text_x(x);
+    // (The last line, how to leave, goes across both columns.)
+    const bool column = start < g_menu.divider && (y - g_menu.y0) * g_menu.ky + g_menu.top < 168;
+    return (column ? g_menu.divider - 1 : kWidth - 4) - start;
+}
+
+void dsi_menu_letter(int font, unsigned character, double x, double y, double dx, double dy, int color,
+                     double scale_x, double scale_y) noexcept {
+    if (dsi_menu_hidden || character == ' ' || !std::isfinite(x + y + dx + dy))
+        return;
+    const auto &m = g_menu;
+    const auto scale = [](double v) { return static_cast<std::int16_t>(std::clamp(v, 0.0, 8.0) * 256 + 0.5); };
+    add_menu_command({MenuCommand::letter,
+                      static_cast<std::int16_t>(menu_text_x(x) + menu_pixel(dx)),
+                      static_cast<std::int16_t>(menu_pixel((y - m.y0) * m.ky + m.top) + menu_pixel(dy)), scale(scale_x),
+                      scale(scale_y), font, character, color});
+}
+
+bool dsi_menu_sprite(int sprite, unsigned frame, double x, double y) noexcept {
+    auto *s = g_state;
+    if (!s || sprite < 0 || !std::isfinite(x + y))
+        return false;
+    const int face = s->find_face(static_cast<std::uint32_t>(sprite));
+    if (face < 0 || s->faces[static_cast<std::size_t>(face)].kind != 1)
+        return false;
+    const auto &f = s->faces[static_cast<std::size_t>(face)];
+    const auto &m = g_menu;
+    if (!dsi_menu_hidden)
+        add_menu_command({MenuCommand::icon, static_cast<std::int16_t>(menu_text_x(x) - f.ox),
+                          static_cast<std::int16_t>(menu_pixel((y - m.y0) * m.ky + m.top) - f.oy), 256, 256, face,
+                          frame, 0});
+    return true;
+}
+
 void dsi_subtext_present() noexcept {
     auto *s = g_state;
     if (!s)
@@ -973,6 +1224,7 @@ void dsi_subtext_present() noexcept {
         b.shown_top = b.top;
         b.shown_bottom = b.bottom;
     }
+    present_menu(*s);
     // Portraits only show with a text writer on screen.
     s->had_fallback = s->fallback_seen;
     s->fallback_seen = false;
@@ -992,6 +1244,7 @@ void dsi_subtext_present() noexcept {
         lay_out(*s);
         // A new line can make the frame taller without moving the text: redraw it all then.
         const bool typing = !s->force_redraw && s->placements == s->shown_placements && s->box_bottom == s->shown_box_bottom &&
+                            s->box_right == s->shown_box_right &&
                             !s->writers.empty() && s->icons == s->shown_icons &&
                             s->letters.size() >= s->shown_letters.size() &&
                             std::equal(s->shown_letters.begin(), s->shown_letters.end(), s->letters.begin());
@@ -1015,6 +1268,7 @@ void dsi_subtext_present() noexcept {
         s->shown_icons = s->icons;
         s->shown_placements = s->placements;
         s->shown_box_bottom = s->box_bottom;
+        s->shown_box_right = s->box_right;
         s->force_redraw = false;
     } catch (const std::bad_alloc &) {
     }
@@ -1116,6 +1370,7 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
         } catch (const std::bad_alloc &) {
             return;
         }
+        close_menu(*s);
         for (int i = 0; i < 256; ++i) {
             g_battle.saved_palette[static_cast<std::size_t>(i)] = BG_PALETTE_SUB[i];
             const int r = (i >> 5) & 7, g = (i >> 2) & 7, b = i & 3;
@@ -1937,6 +2192,7 @@ void dsi_subtext_release_console() noexcept {
         g_battle.on = false;
         std::vector<std::uint8_t>().swap(g_battle.buf);
     }
+    close_menu(*g_state);
     REG_DISPCNT_SUB = MODE_0_2D | DISPLAY_BG0_ACTIVE;
     consoleSetWindow(nullptr, 0, 0, 32, 24);
     consoleClear();
@@ -2006,6 +2262,14 @@ void dsi_subtext_release_console() noexcept {}
 void dsi_battle_set(bool, double, double, double, double) noexcept {}
 bool dsi_battle_on() noexcept { return false; }
 bool dsi_battle_routing = false;
+bool dsi_menu_routing = false;
+bool dsi_menu_hidden = false;
+bool dsi_menu_cover = false;
+void dsi_menu_begin(double, double, double, double, double, double, int, int) noexcept {}
+int dsi_menu_room(double, double) noexcept { return 256; }
+void dsi_menu_rect(double, double, double, double, unsigned) noexcept {}
+void dsi_menu_letter(int, unsigned, double, double, double, double, int, double, double) noexcept {}
+bool dsi_menu_sprite(int, unsigned, double, double) noexcept { return false; }
 void dsi_battle_behind(bool) noexcept {}
 bool dsi_battle_covers(double, double, double, double, double) noexcept { return false; }
 int dsi_battle_place(int, int, int, int, double, double, double, double, double) noexcept { return 0; }

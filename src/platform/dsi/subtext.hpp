@@ -56,6 +56,27 @@ bool dsi_subtext_active() noexcept;
 // Gives the whole lower screen back to the console (error messages).
 void dsi_subtext_release_console() noexcept;
 
+// A menu with boxes of its own (the overworld's: items, stats, phone; the storage box, saving, the
+// shops, the lifts) shows on the lower screen instead of above. While dsi_menu_routing is set, the
+// rectangles, text and cursor heart drawn go there: room position (x0, y0) at pixel (left, top),
+// positions times kx, ky, letters at the game's own size. dsi_menu_hidden: drawn nowhere (the
+// boxes left behind a dialogue). Unset dsi_menu_routing when the menu has drawn.
+// dsi_menu_cover: such a rectangle reaching the bottom of the room's 240 rows is also drawn above, in
+// black: it hid what the shops' pictures have there.
+extern bool dsi_menu_routing, dsi_menu_hidden, dsi_menu_cover;
+// divider: the pixel where a second column starts; text in the first starts inset pixels earlier.
+void dsi_menu_begin(double x0, double y0, double kx, double ky, double left, double top, int divider = 0,
+                    int inset = 0) noexcept;
+// The pixels a text starting at room (x, y) has up to the end of its column.
+int dsi_menu_room(double x, double y) noexcept;
+// Covers [x1, x2) x [y1, y2).
+void dsi_menu_rect(double x1, double y1, double x2, double y2, unsigned rgb) noexcept;
+// (x, y) is where the text starts, (dx, dy) how far into it the letter is.
+void dsi_menu_letter(int font, unsigned character, double x, double y, double dx, double dy, int color,
+                     double scale_x, double scale_y) noexcept;
+// False when it is not the heart: draw it above.
+bool dsi_menu_sprite(int sprite, unsigned frame, double x, double y) noexcept;
+
 // The battle box on the lower screen. While a battle's box is small enough (its attack phase),
 // the box, the heart and the bullets are drawn below, 0.6 times their room size (the upper screen
 // shows them at 0.4), around the box (left, top, right, bottom in room units); enemy speech shows

@@ -9840,6 +9840,53 @@ struct GameSession::Impl {
         const bool attack = sized && ((right - left <= 430 && bottom - top <= 330) || mnfight == 1 || mnfight == 2);
         dsi_battle_set(attack, left, top, right, bottom);
     }
+    // The menus shown on the lower screen (dsi_menu_begin), by object.
+    std::vector<std::uint8_t> dsi_menu_objects;
+    [[gnu::noinline]] void dsi_menu_find() {
+        dsi_menu_objects.assign(objects.size(), 0);
+        for (std::size_t o = 0; o < objects.size(); ++o) {
+            const std::string_view name = objects[o].name;
+            dsi_menu_objects[o] = name == "obj_overworldcontroller" ? 1
+                                  : name == "obj_itemswapper"       ? 2
+                                  : name == "obj_elevatorpanel" || name == "obj_finalelevatorpanel" ? 3
+                                  : name == "obj_golddisplay"       ? 4
+                                  : name == "obj_shop1" || name == "obj_shop2" || name == "obj_shop3" ||
+                                          name == "obj_shop4" || name == "obj_shop5"
+                                      ? 5
+                                  : name == "obj_settingsmenu" ? 6
+                                      : 0;
+        }
+    }
+    [[gnu::noinline]] void dsi_menu_route(int kind) {
+        const auto global = [&](const char *name) {
+            const auto found = globals.find(name);
+            return found == globals.end() ? 0 : static_cast<int>(value_number(found->second));
+        };
+        const double x = value_number(engine.at("view_xview[0]")), y = value_number(engine.at("view_yview[0]"));
+        dsi_menu_hidden = false;
+        dsi_menu_cover = kind == 5;
+        if (kind == 1) {
+            if (global("interact") != 5)
+                return;
+            const int menu = global("menuno");
+            if (menu == 4) // the save menu, 212 by 87, in the middle
+                dsi_menu_begin(x + 54, y + 59, 1, 1, 22, 52);
+            else // 251 by 209
+                dsi_menu_begin(x + 16, y + 26, 1, 0.91, 2, 1);
+            // 9: an item or a call was chosen, its text is up; the menu's boxes stay behind it.
+            dsi_menu_hidden = menu < 0 || menu > 7;
+        } else if (kind == 2) { // 305 by 219
+            dsi_menu_begin(x + 8, y + 8, 0.836, 0.87, 0, 1, 127, 3);
+        } else if (kind == 3) { // 289 by 76, under the question
+            dsi_menu_begin(x + 16, y + 5, 0.87, 1, 2, 110);
+        } else if (kind == 4) { // 101 by 54, at the right
+            dsi_menu_begin(x + 204, y + 92, 1, 1, 150, 134);
+        } else if (kind == 6) { // the whole screen, but for its pictures
+            dsi_menu_begin(0, 0, 0.8, 0.8, 0, 0);
+        } else { // a shop's window, 320 by 120, and the item's description that rises over it
+            dsi_menu_begin(0, 120, 0.8, 0.9, 0, 84, 168, 6);
+        }
+    }
     bool dsi_battle_below(int object) const {
         return object >= 0 && static_cast<std::size_t>(object) < dsi_battle_objects.size() &&
                dsi_battle_objects[static_cast<std::size_t>(object)] != 0;
@@ -23613,6 +23660,8 @@ struct GameSession::Impl {
                 draw_object_times.reserve(draw_entries.size());
 #if REGML_BLOCKSDS
             dsi_battle_frame();
+            if (dsi_menu_objects.size() != objects.size())
+                dsi_menu_find();
 #endif
             for (auto &entry : draw_entries) {
                 const auto &i = snapshot[entry.order];
@@ -23636,6 +23685,9 @@ struct GameSession::Impl {
                         profile_tick_timing ? ProfileClock::now() : ProfileClock::time_point{};
 #if REGML_BLOCKSDS
                     dsi_battle_routing = dsi_battle_on() && dsi_battle_below(i->object);
+                    if (const int menu = dsi_menu_objects[static_cast<std::size_t>(i->object)];
+                        menu != 0 && !dsi_battle_on() && dsi_subtext_bottom_only())
+                        dsi_menu_route(menu);
 #endif
                     int animated_sprite = -1;
                     double old_index = 0;
@@ -23664,6 +23716,7 @@ struct GameSession::Impl {
                     }
 #if REGML_BLOCKSDS
                     dsi_battle_routing = false;
+                    dsi_menu_routing = false;
 #endif
                     const int animated_object = i->object;
                     const double image_speed = value_number(*cv.image_speed);

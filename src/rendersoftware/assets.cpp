@@ -2931,6 +2931,10 @@ void GameAssets::draw_line(Canvas &canvas, double x1, double y1, double x2, doub
         dsi_battle_line(x1, y1, x2, y2, width, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
         return;
     }
+    if (dsi_menu_routing) { // only straight lines in these menus
+        dsi_menu_rect(x1, y1, x2, y2, canvas.draw_rgb());
+        return;
+    }
 #endif
     const auto start = transform_point(x1, y1), end = transform_point(x2, y2);
     const double scale = std::sqrt(std::fabs(view_sx_ * view_sy_));
@@ -2975,6 +2979,17 @@ void GameAssets::rectangle(Canvas &canvas, double x1, double y1, double x2, doub
 #if REGML_BLOCKSDS
     if (dsi_battle_routing && dsi_battle_on()) {
         dsi_battle_rect(x1, y1, x2 + 1, y2 + 1, outline, canvas.draw_rgb(), canvas.draw_alpha() / 255.0);
+        return;
+    }
+    if (dsi_menu_routing && !outline) {
+        dsi_menu_rect(x1, y1, x2 + 1, y2 + 1, canvas.draw_rgb());
+        if (dsi_menu_cover && y2 >= 239) {
+            const auto rgb = canvas.draw_rgb();
+            canvas.color(0);
+            canvas.rectangle((x1 - view_x_) * view_sx_ + port_x_, (y1 - view_y_) * view_sy_ + port_y_,
+                             (x2 + 1 - view_x_) * view_sx_ + port_x_, (y2 + 1 - view_y_) * view_sy_ + port_y_, false);
+            canvas.color((rgb & 0xFF) << 16 | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF));
+        }
         return;
     }
 #endif
@@ -3627,6 +3642,8 @@ void GameAssets::draw_sprite(Canvas &canvas,
         return;
     const auto &r = regions_[region_index].region;
 #if REGML_BLOCKSDS
+    if (dsi_menu_routing && dsi_menu_sprite(unpack_sprite_reference(id), static_cast<unsigned>(index), x, y))
+        return;
     if (angle == 0 &&
         dsi_subtext_sprite(unpack_sprite_reference(id), static_cast<unsigned>(index), x, y, sx, sy, alpha))
         return;
@@ -4396,9 +4413,46 @@ void GameAssets::draw_text(Canvas &canvas,
     const double start = halign != 0 ? -text_width(font, text) * halign / 2.0 : 0.0;
     double lx = start, ly = -text_height(font) * valign / 2.0;
 #if REGML_BLOCKSDS
+    if (dsi_menu_routing && angle == 0 && !dsi_subtext_writer_drawing) {
+        double my = ly;
+        const double advance = text_height(font) + 2;
+        const int room = sx == 1 ? dsi_menu_room(x, y) : 1 << 20;
+        for (std::size_t from = 0; from <= text.size(); my += advance) {
+            const std::size_t end = std::min(text.find_first_of("\n#", from), text.size());
+            // A line longer than its column (the letters keep their size, the columns do not):
+            // narrower spaces, then letters a pixel closer.
+            int width = 0, spaces = 0, letters = 0;
+            for (std::size_t i = from; i < end; ++i) {
+                const auto ch = static_cast<unsigned char>(text[i]);
+                if (f.has_glyph[ch]) {
+                    width += f.glyphs[ch].shift;
+                    ++(ch == ' ' ? spaces : letters);
+                }
+            }
+            const int excess = std::max(0, width - room);
+            const int from_spaces = std::min(excess, spaces), from_letters = std::min(excess - from_spaces, letters);
+            int seen_spaces = 0, seen_letters = 0;
+            double mx = start;
+            for (std::size_t i = from; i < end; ++i) {
+                const auto ch = static_cast<unsigned char>(text[i]);
+                if (!f.has_glyph[ch])
+                    continue;
+                int less = 0;
+                if (excess > 0) {
+                    less = -(spaces ? from_spaces * seen_spaces / spaces : 0) - (letters ? from_letters * seen_letters / letters : 0);
+                    ++(ch == ' ' ? seen_spaces : seen_letters);
+                }
+                dsi_menu_letter(font, ch, x, y, mx * sx + less, my * sy, static_cast<int>(color & 0xFFFFFF), sx, sy);
+                mx += f.glyphs[ch].shift;
+            }
+            from = end + 1;
+        }
+        return;
+    }
     // Menus and titles: the same letters, sharp on the lower screen (text writers report theirs).
     // A slight tilt (the shaking name on the naming screen) is drawn upright there.
-    if (angle > -15 && angle < 15 && sx > 0 && sy > 0 && !dsi_subtext_writer_drawing && dsi_subtext_active()) {
+    if (angle > -15 && angle < 15 && sx > 0 && sy > 0 && !dsi_subtext_writer_drawing && !dsi_menu_routing &&
+        dsi_subtext_active()) {
         double mx = start, my = ly;
         const double advance = text_height(font) + 2;
         for (char raw : text) {

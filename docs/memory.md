@@ -593,3 +593,12 @@ Nitidez. Medido en el simulador, no en una consola.
 - **Fila de pixeles perdida:** la GPU muestreaba justo en el borde entre dos texeles y un sprite podia quedar un pixel mas pequeno que su textura; se perdia, por ejemplo, la fila de los ojos de Frisk. Ahora se muestrea en el centro y el sprite recupera ese pixel (`align_axis`).
 - **Combates (pantalla de abajo):** escala 0,6 -> 0,5 (un texel por pixel con el pack nuevo) y la caja mas abajo, para que el enemigo quepa entero.
 - 26 salas de todas las zonas: media 15,7 -> 15,2 ms. 112 grupos de ataque: media igual (15,9 ms); el combate final de Asriel (256) sube de 28,9 a 36,5 ms porque ahora se dibujan sus alas enteras. Asgore (101) 45,1.
+
+## v72
+
+Menus en la pantalla de abajo. Medido en el simulador, no en una consola.
+
+- **Opciones borrosas ("Si/No"):** el texto de menu se ampliaba a 1,25 y sus trazos de un pixel se mezclaban. Ahora solo hay tamanos enteros (1x o 2x). Una linea algo mas ancha que la pantalla junta sus letras en vez de encogerlas (`Placement::squeeze`).
+- **Ventana de menu** (`dsi_menu_begin` en subtext.cpp, `dsi_menu_route` en game.cpp): lo que dibujan obj_overworldcontroller (objetos, estado, telefono, guardar), obj_itemswapper (caja), los paneles de ascensor, obj_golddisplay, las cinco tiendas y las opciones va a la BG2 de abajo y no arriba. Las posiciones se escalan para caber; las letras no. Se anota lo dibujado y solo se repinta cuando cambia (48 KB de RAM durante ese repintado).
+- En las tiendas, arriba queda en negro la mitad que tapaba la ventana. Si un nombre no cabe en su columna, se juntan sus letras.
+- Al abrir el menu hay un frame suelto mas largo (34,7 ms en el pueblo de Snowdin).
