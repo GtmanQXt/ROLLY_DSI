@@ -361,6 +361,8 @@ class GameAssets {
     std::uint32_t view_generation_ = 1;
 #if REGML_DSI
     // View transform in 16.16 fixed point of v16 units (1/32 pixel), for draw_tile_dsi_fast.
+    int draw_sprite_dsi_turned(Canvas &canvas, const Region &region, std::uint32_t region_index, int origin_x, int origin_y,
+                               double x, double y, double sx, double sy, double angle, unsigned color, double alpha);
     int draw_sprite_dsi_fast(Canvas &canvas, const Region &region, std::uint32_t region_index, int origin_x,
                              int origin_y, double x, double y, double sx, double sy, unsigned color, double alpha);
     std::uint32_t outside_generation_ = 0;

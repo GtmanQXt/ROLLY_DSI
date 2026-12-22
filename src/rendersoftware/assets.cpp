@@ -34,7 +34,8 @@ extern "C" std::uint32_t SYS_GetArena2Size(void);
 #endif
 namespace regml {
 #if REGML_DSI && REGML_BLOCKSDS
-std::uint32_t dsi_free_heap_bytes();
+std::uint32_t dsi_free_heap_recent(std::uint32_t frames);
+void dsi_heap_taken(std::size_t bytes) noexcept;
 extern std::uint32_t g_dsi_frame_epoch; // memguard.cpp: one step per game frame
 #endif
 namespace {
@@ -174,11 +175,12 @@ void dsi_texpack_ram_cache_put(std::uint64_t key, int w, int h, const std::vecto
         if ((stale || free_bytes < kDsiHeapReserveBytes + bytes + 256u * 1024u) &&
             asked_epoch != g_dsi_frame_epoch) {
             asked_epoch = g_dsi_frame_epoch;
-            free_bytes = known_free = dsi_free_heap_bytes();
+            free_bytes = known_free = dsi_free_heap_recent(20);
             taken_since = 0;
             puts_since = 0;
         }
         taken_since += bytes;
+        dsi_heap_taken(bytes);
         while (free_bytes < kDsiHeapReserveBytes + bytes) {
             if (s_dsi_ram_lru.empty())
                 return;
@@ -2609,6 +2611,79 @@ __attribute__((target("arm"))) int GameAssets::draw_sprite_dsi_fast(Canvas &canv
                ? 1
                : 0;
 }
+// The same for a turned sprite: its corners in integers, from the angle's kept sine and cosine
+// (blit took about 90 us; Omega Flowey's pipes and bullets are 130 turned draws a frame).
+__attribute__((target("arm"))) int GameAssets::draw_sprite_dsi_turned(Canvas &canvas, const Region &r, std::uint32_t region_index,
+                                                                     int origin_x, int origin_y, double x, double y, double sx,
+                                                                     double sy, double angle, unsigned color, double alpha) {
+    if (!canvas.gpu_target() || dsi_battle_on() || dsi_battle_routing || r.w <= 0 || r.h <= 0 || !ensure_dsi_fast_view(canvas))
+        return -1;
+    std::uint32_t alpha8 = 255;
+    if (alpha != 1.0) {
+        if (!(alpha > 0))
+            return 1;
+        std::int64_t fixed = 0;
+        if (alpha < 1.0) {
+            if (!fixed16_from_double(alpha, fixed))
+                return 1;
+            alpha8 = (static_cast<std::uint32_t>(fixed) * 255u + 0x8000u) >> 16;
+        }
+    }
+    const auto to_fixed = [](double v, std::int64_t &out) {
+        if (fixed16_from_double(v, out))
+            return true;
+        out = 0;
+        return std::fabs(v) < 1.0 / 65536.0;
+    };
+    std::int64_t xf = 0, yf = 0, sxf = 0, syf = 0;
+    constexpr std::int64_t room_limit = std::int64_t{1} << 32, scale_limit = 64 << 16;
+    if (!to_fixed(x, xf) || !to_fixed(y, yf) || !to_fixed(sx, sxf) || !to_fixed(sy, syf) || xf > room_limit || xf < -room_limit ||
+        yf > room_limit || yf < -room_limit || sxf > scale_limit || sxf < -scale_limit || syf > scale_limit || syf < -scale_limit ||
+        sxf == 0 || syf == 0)
+        return -1;
+    const DsiTurn &turn = dsi_turn(angle);
+    const std::int64_t c = turn.ic, s = turn.is;
+    const std::int64_t ox = (r.tx - origin_x) * sxf, oy = (r.ty - origin_y) * syf, w = r.tw * sxf, h = r.th * syf;
+    const auto across = [&](std::int64_t dx, std::int64_t dy) { return (((dx * c + dy * s) >> 20) * dsi_fast_ax_) >> 16; };
+    const auto down = [&](std::int64_t dx, std::int64_t dy) { return (((dy * c - dx * s) >> 20) * dsi_fast_ay_) >> 16; };
+    const std::int64_t left = ((xf * dsi_fast_ax_) >> 16) + dsi_fast_bx_ + across(ox, oy) + 0x8000,
+                       top = ((yf * dsi_fast_ay_) >> 16) + dsi_fast_by_ + down(ox, oy) + 0x8000;
+    const std::int64_t wx = across(w, 0), wy = down(w, 0), hx = across(0, h), hy = down(0, h);
+    const std::array<std::int32_t, 4> cx{static_cast<std::int32_t>(left >> 16), static_cast<std::int32_t>((left + wx) >> 16),
+                                         static_cast<std::int32_t>((left + wx + hx) >> 16), static_cast<std::int32_t>((left + hx) >> 16)},
+        cy{static_cast<std::int32_t>(top >> 16), static_cast<std::int32_t>((top + wy) >> 16),
+           static_cast<std::int32_t>((top + wy + hy) >> 16), static_cast<std::int32_t>((top + hy) >> 16)};
+    const auto [x0, x1] = std::minmax({cx[0], cx[1], cx[2], cx[3]});
+    const auto [y0, y1] = std::minmax({cy[0], cy[1], cy[2], cy[3]});
+    if (x1 <= 0 || y1 <= 0 || x0 >= canvas.width() * 32 || y0 >= canvas.height() * 32)
+        return 1;
+    if (x0 < -32736 || x1 > 32736 || y0 < -32736 || y1 > 32736)
+        return -1;
+    struct Memo {
+        std::uint32_t region = ~0u, generation = 0;
+        DsiImageHandle image;
+    };
+    static std::array<Memo, 32> memos;
+    auto &m = memos[region_index & 31u];
+    if (m.region != region_index || m.generation != cache_generation_) {
+        m.region = region_index;
+        m.generation = cache_generation_;
+        m.image = DsiImageHandle{};
+        m.image.key = image_cache_key(r);
+    }
+    double shown_w = 0, shown_h = 0;
+    if (dsi_gpu_wants_size(m.image)) {
+        shown_w = r.tw * sx * view_sx_ * canvas.render_scale();
+        shown_h = r.th * sy * view_sy_ * canvas.render_scale();
+    }
+    std::array<std::int16_t, 4> xs, ys;
+    for (std::size_t k = 0; k < 4; ++k) {
+        xs[k] = static_cast<std::int16_t>(cx[k]);
+        ys[k] = static_cast<std::int16_t>(cy[k]);
+    }
+    const unsigned tint = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+    return dsi_gpu_image_turned_v16(m.image, xs, ys, shown_w, shown_h, tint, alpha8) ? 1 : 0;
+}
 bool GameAssets::draw_tile_dsi_fast(Canvas &canvas,
                                     DsiTileFast &fast,
                                     int id,
@@ -3678,6 +3753,9 @@ void GameAssets::draw_sprite(Canvas &canvas,
     if (angle == 0 &&
         draw_sprite_dsi_fast(canvas, r, region_index, spr.ox, spr.oy, x, y, sx, sy, color, alpha) == 1)
         return;
+    if (angle != 0 && !dsi_turned_routing() &&
+        draw_sprite_dsi_turned(canvas, r, region_index, spr.ox, spr.oy, x, y, sx, sy, angle, color, alpha) == 1)
+        return;
 #endif
     const double ox = (r.tx - spr.ox) * sx, oy = (r.ty - spr.oy) * sy;
 #if REGML_DSI
@@ -3685,7 +3763,7 @@ void GameAssets::draw_sprite(Canvas &canvas,
         bool &on;
         ~Animated() { on = false; }
     } animated{dsi_animated_};
-    dsi_animated_ = spr.frames.size() >= 8 && r.w * r.h >= 8000;
+    dsi_animated_ = spr.frames.size() >= 8 && r.w * r.h >= 3000;
 #endif
     if (angle == 0) {
         blit(canvas, r, x + ox, y + oy, sx, sy, 0, color, alpha);
@@ -4529,6 +4607,30 @@ void GameAssets::draw_text(Canvas &canvas,
 #endif
     const double start = halign != 0 ? -text_width(font, text) * halign / 2.0 : 0.0;
     double lx = start, ly = -text_height(font) * valign / 2.0;
+#if REGML_DSI
+    // Only the lines in view of a long text (Omega Flowey's laughter: 190 lines).
+    if (text.size() > 256 && halign == 0 && angle == 0 && valign == 0 && sy > 0 && view_sy_ > 0 && !dsi_menu_routing) {
+        const double advance = text_height(font) + 2, step = advance * sy * view_sy_;
+        const double top = (y - view_y_) * view_sy_ + port_y_;
+        std::size_t from = 0, line = 0, end = text.size();
+        for (std::size_t i = 0; step > 0 && i < text.size(); ++i) {
+            if (text[i] != '\n' && text[i] != '#')
+                continue;
+            ++line;
+            const double at = top + static_cast<double>(line) * step;
+            if (at < -2 * step) {
+                from = i + 1;
+                ly = static_cast<double>(line) * advance;
+            } else if (at > canvas.logical_height() + step) {
+                end = i;
+                break;
+            }
+        }
+        text = text.substr(from, end - from);
+        if (text.empty())
+            return;
+    }
+#endif
 #if REGML_BLOCKSDS
     if (dsi_menu_routing && angle == 0 && !dsi_subtext_writer_drawing) {
         double my = ly;

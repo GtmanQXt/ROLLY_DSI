@@ -14,6 +14,7 @@ struct DsiTurn {
     double degrees = 0;
     double c = 1, s = 0;   // of degrees * pi / 180
     float fc = 1, fs = 0; // the same in floats, for the corners
+    std::int32_t ic = 1 << 20, is = 0; // and in 12.20, for draw_sprite_dsi_turned
 };
 
 inline const DsiTurn &dsi_turn(double degrees) noexcept {
@@ -25,7 +26,9 @@ inline const DsiTurn &dsi_turn(double degrees) noexcept {
     if (std::bit_cast<std::uint64_t>(turn.degrees) != bits) {
         const double radians = degrees * 3.141592653589793 / 180.0;
         const float rad = static_cast<float>(degrees) * static_cast<float>(3.14159265358979323846 / 180.0);
-        turn = {degrees, std::cos(radians), std::sin(radians), std::cos(rad), std::sin(rad)};
+        const double c = std::cos(radians), s = std::sin(radians);
+        turn = {degrees, c, s, std::cos(rad), std::sin(rad), static_cast<std::int32_t>(std::lround(c * (1 << 20))),
+                static_cast<std::int32_t>(std::lround(s * (1 << 20)))};
     }
     return turn;
 }

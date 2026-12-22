@@ -71,6 +71,11 @@ struct DsiImageHandle {
 // nothing, if the image is not cached.
 bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
                        unsigned tint, unsigned alpha);
+// The same for a turned image: its four corners, clockwise from the image's top left.
+bool dsi_gpu_image_turned_v16(DsiImageHandle &image, const std::array<std::int16_t, 4> &xs, const std::array<std::int16_t, 4> &ys,
+                              double width, double height, unsigned tint, unsigned alpha);
+// Whether an image's size on the screen is still to be measured this frame (width and height above).
+bool dsi_gpu_wants_size(const DsiImageHandle &image) noexcept;
 // One glyph of a text: corners in v16 units (1/32 pixel of the viewport), texels in whole texels
 // of the cached image.
 struct DsiGlyphQuad {

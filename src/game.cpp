@@ -5298,6 +5298,22 @@ struct GameSession::Impl {
         }
         return false;
     }
+    // Where a turned instance's whole sprite is, from how far it can reach: 1 inside the room,
+    // 2 outside it, 0 when its corners must tell (or it is not turned).
+    int turned_place(const Instance &i, double x, double y, double room_width, double room_height) const {
+        const double angle = value_number(i.cached_or(i.cached_vars.image_angle, "image_angle"));
+        const int id = number(i.cached_or(i.cached_vars.sprite_index, "sprite_index"));
+        if (angle == 0 || id < 0)
+            return 0;
+        const auto &s = assets.sprite(id);
+        const double reach = std::max(std::abs(s.ox), std::abs(s.width - s.ox)) *
+                                 std::fabs(value_number(i.cached_or(i.cached_vars.image_xscale, "image_xscale"))) +
+                             std::max(std::abs(s.oy), std::abs(s.height - s.oy)) *
+                                 std::fabs(value_number(i.cached_or(i.cached_vars.image_yscale, "image_yscale"))) + 1;
+        if (x - reach > 0 && x + reach < room_width && y - reach > 0 && y + reach < room_height)
+            return 1;
+        return x + reach < 0 || x - reach > room_width || y + reach < 0 || y - reach > room_height ? 2 : 0;
+    }
     bool collides(const Instance &a, double x, double y, const Instance &b) const {
         const auto second = bounds(b);
         // Turned and far away, whatever its angle: no need for its corners (Omega Flowey's bullets
@@ -5431,8 +5447,27 @@ struct GameSession::Impl {
             return py >= sprite.top && py <= sprite.bottom && py >= 0 && py < sprite.height && mask_pixel(mask, px, py);
         }
     };
+    // Whether the box, seen in the turned mask's own axes, is clear of its bounding box: a long
+    // vine on the slant has bounds that cover the heart from far away. A thousandth of a pixel to
+    // spare, so that it never decides what a pixel's test would decide otherwise.
+    static bool turned_mask_misses(const CollisionMask &m, int left, int right, int top, int bottom) {
+        if (m.c == 1 && m.sn == 0)
+            return false;
+        const double half_w = (right - left - 1) * 0.5, half_h = (bottom - top - 1) * 0.5;
+        const double dx = left + 0.5 + half_w - m.x, dy = top + 0.5 + half_h - m.y;
+        const double c = std::fabs(m.c), sn = std::fabs(m.sn);
+        const auto &s = *m.sprite;
+        const auto clear = [](double middle, double reach, double scale, double origin, int first, int last) {
+            const double a = middle / scale + origin, r = reach / std::fabs(scale) + 0.001;
+            return a + r < first || a - r > last + 1;
+        };
+        return clear(dx * m.c - dy * m.sn, half_w * c + half_h * sn, m.sx, s.ox, s.left, s.right) ||
+               clear(dx * m.sn + dy * m.c, half_w * sn + half_h * c, m.sy, s.oy, s.top, s.bottom);
+    }
     [[gnu::noinline]] static bool masks_meet(const CollisionMask &first, const CollisionMask &second, int left, int right, int top,
                                              int bottom) {
+        if (turned_mask_misses(first, left, right, top, bottom) || turned_mask_misses(second, left, right, top, bottom))
+            return false;
         // The upright one first: it costs far less to rule a pixel out.
         const bool swap = second.c == 1 && second.sn == 0;
         MaskWalk a(swap ? second : first, left, right), b(swap ? first : second, left, right);
@@ -21682,6 +21717,12 @@ struct GameSession::Impl {
             jump_27: // gen-jump
             if (name == "game_end") {
                 engine["game_end"] = std::int32_t{1};
+#if REGML_DSI
+                // Nothing to close here: the game starts again, as when it is opened once more.
+                // Losing to Omega Flowey ends it, and used to leave the player on his laughter.
+                audio.stop(-1);
+                pending_room = order.front();
+#endif
                 return std::monostate{};
             }
             jump_28: // gen-jump
@@ -22846,6 +22887,13 @@ struct GameSession::Impl {
                     (tick_needs[k] & kNeedsOutside) && i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
                     objects[static_cast<std::size_t>(i->object)].has_outside_room_event) {
                     const auto &cv = i->ensure_cached_vars();
+                    // Well inside whatever its angle (or well outside, and it was already): its
+                    // corners would say the same (Omega Flowey's bullets turn every frame).
+                    if (const int where = turned_place(*i, value_number(*cv.x), value_number(*cv.y), room_width, room_height);
+                        where == 1 || (where == 2 && i->outside_room)) {
+                        i->outside_room = where == 2;
+                        continue;
+                    }
                     const auto b = bounds(*i, value_number(*cv.x), value_number(*cv.y), true);
                     const bool outside =
                         b.valid
@@ -22879,7 +22927,7 @@ struct GameSession::Impl {
             // and both paths visit targets in ascending instance order, so results match.
             std::size_t collision_source_count = 0;
             for (const auto &i : collision_instances)
-                if (i->alive && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
+                if (i->alive && !i->deactivated && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
                     objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     ++collision_source_count;
             const bool collision_brute_force = collision_source_count * collision_instances.size() <= 4096;
@@ -22891,7 +22939,8 @@ struct GameSession::Impl {
             // visits and their order are the grid path's. The list is taken again after any event.
             int few_targets = collision_brute_force ? 0 : -1; // -1 to take, 1 taken, 0 not used
             for (const auto &i : collision_instances) {
-                if (!i->alive || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
+                // A deactivated instance is out of the game until it is activated again.
+                if (!i->alive || i->deactivated || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
                 if (few_targets < 0)
@@ -22911,7 +22960,7 @@ struct GameSession::Impl {
                 const auto process_pair = [&](std::size_t target_index,
                                               bool use_route_cache) -> std::pair<bool, bool> {
                     const auto &j = collision_instances[target_index];
-                    if (!j->alive || i == j || j->object < 0 ||
+                    if (!j->alive || j->deactivated || i == j || j->object < 0 ||
                         static_cast<std::size_t>(j->object) >= objects.size())
                         return {false, false};
 

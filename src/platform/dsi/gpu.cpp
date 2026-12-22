@@ -17,7 +17,8 @@
 #include <vector>
 
 namespace regml {
-std::uint32_t dsi_free_heap_bytes();
+std::uint32_t dsi_free_heap_recent(std::uint32_t frames);
+void dsi_heap_taken(std::size_t bytes) noexcept;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -609,6 +610,8 @@ int upload_prepared(const PreparedTexels &prep, const std::uint16_t *direct, int
         return ok;
     if (glColorTableEXT(0, 0, prep.colors, 0, 0, s_palette.data()) != 0)
         return ok;
+    if (!direct)
+        return 0;
     const std::size_t direct_bytes = (prep.type == GL_RGB16 ? prep.bytes * 4 : prep.bytes * 2);
     DC_FlushRange(const_cast<std::uint16_t *>(direct), direct_bytes);
     ok = glTexImage2D(0, 0, GL_RGBA, size_x, size_y, 0, TEXGEN_OFF, direct);
@@ -1524,40 +1527,135 @@ void dsi_gpu_preload_image(std::span<const std::uint32_t> pixels,
 namespace {
 // See dsi_gpu_restore in gpu.hpp.
 struct KeptTexels {
-    std::uint16_t *texels = nullptr; // used_w x used_h
+    std::uint8_t *data = nullptr; // the palette, then used_h rows of used_w texels as VRAM takes them
     int width = 0, height = 0, cap_w = 0, cap_h = 0, tex_w = 0, tex_h = 0, used_w = 0, used_h = 0, bits = 16;
-    bool direct = false; // uploaded in 16 bits
+    GL_TEXTURE_TYPE_ENUM type = GL_RGBA;
+    int colors = 0;
+    [[nodiscard]] int depth() const noexcept { return type == GL_RGBA ? 16 : type == GL_RGB16 ? 4 : 8; }
+    [[nodiscard]] std::size_t row_bytes(int texels) const noexcept { return static_cast<std::size_t>(texels * depth() + 7) / 8; }
+    [[nodiscard]] std::size_t palette_bytes() const noexcept { return static_cast<std::size_t>(colors) * sizeof(std::uint16_t); }
+    [[nodiscard]] std::size_t bytes() const noexcept { return palette_bytes() + row_bytes(used_w) * static_cast<std::size_t>(used_h); }
 };
 std::unordered_map<std::uint64_t, KeptTexels> s_kept;
 std::size_t s_kept_bytes = 0;
+std::size_t s_keep_again_frame = 0; // RAM was short: not looked at (10 ms) for every texture
 std::uint64_t s_keep_key = 0;
 constexpr std::size_t kMaxKeptBytes = 2048u * 1024u;
 constexpr std::size_t kKeptSpareBytes = 2048u * 1024u; // left free for the game
 
-void keep_texels(std::uint64_t key, const KeptTexels &shape, const std::uint16_t *texels) noexcept {
-    const std::size_t row = static_cast<std::size_t>(shape.used_w) * sizeof(std::uint16_t);
-    const std::size_t bytes = row * static_cast<std::size_t>(shape.used_h);
-    if (s_kept.contains(key) || s_kept_bytes + bytes > kMaxKeptBytes || dsi_free_heap_bytes() < kKeptSpareBytes + bytes)
+void keep_texels(std::uint64_t key, const KeptTexels &shape, const PreparedTexels &prep) noexcept {
+    const std::size_t bytes = shape.bytes();
+    if (s_kept.contains(key) || s_kept_bytes + bytes > kMaxKeptBytes || s_frame_seq < s_keep_again_frame)
         return;
+    if (dsi_free_heap_recent(90) < kKeptSpareBytes + bytes) {
+        s_keep_again_frame = s_frame_seq + 120;
+        return;
+    }
     KeptTexels kept = shape;
-    kept.texels = static_cast<std::uint16_t *>(std::malloc(bytes)); // no new-handler: this can do without
-    if (!kept.texels)
+    kept.data = static_cast<std::uint8_t *>(std::malloc(bytes)); // no new-handler: this can do without
+    if (!kept.data)
         return;
+    const std::size_t palette = shape.palette_bytes(), row = shape.row_bytes(shape.used_w), stride = shape.row_bytes(shape.tex_w);
+    if (palette)
+        std::memcpy(kept.data, s_palette.data(), palette);
+    const auto *from = static_cast<const std::uint8_t *>(prep.data);
     for (int y = 0; y < shape.used_h; ++y)
-        std::memcpy(kept.texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(shape.used_w),
-                    texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(shape.tex_w), row);
+        std::memcpy(kept.data + palette + static_cast<std::size_t>(y) * row, from + static_cast<std::size_t>(y) * stride, row);
     try {
         s_kept.emplace(key, kept);
         s_kept_bytes += bytes;
+        dsi_heap_taken(bytes);
     } catch (const std::bad_alloc &) {
-        std::free(kept.texels);
+        std::free(kept.data);
+    }
+}
+
+// At most 255 opaque colours, for 8 bits a texel: the less used ones become the nearest of the
+// 255 most used. For the big animations kept in RAM, whose 16-bit texels (64 KB a frame of Omega
+// Flowey's stalks) did not all fit in VRAM and were read again and again.
+void fit_palette(std::uint16_t *texels, std::size_t n) noexcept {
+    constexpr std::size_t slots = 4096;
+    struct Entry {
+        std::uint16_t color, count;
+    };
+    try {
+        std::vector<Entry> table(slots);
+        std::size_t used = 0;
+        const auto slot = [&](std::uint16_t c) {
+            std::size_t h = (static_cast<unsigned>(c) * 40503u >> 4) & (slots - 1);
+            while (table[h].color != 0 && table[h].color != c)
+                h = (h + 1) & (slots - 1);
+            return h;
+        };
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!(texels[i] & 0x8000u))
+                continue;
+            auto &e = table[slot(texels[i])];
+            if (e.color == 0) {
+                if (used >= slots * 3 / 4)
+                    return;
+                e.color = texels[i];
+                ++used;
+            }
+            if (e.count < 0xFFFF)
+                ++e.count;
+        }
+        if (used <= 255)
+            return;
+        std::vector<Entry> all;
+        all.reserve(used);
+        for (const auto &e : table)
+            if (e.color)
+                all.push_back(e);
+        std::nth_element(all.begin(), all.begin() + 255, all.end(),
+                         [](const Entry &a, const Entry &b) { return a.count != b.count ? a.count > b.count : a.color < b.color; });
+        // By green, so that the search can stop early.
+        const auto green = [](unsigned c) { return static_cast<int>(c >> 5 & 31u); };
+        std::array<std::uint16_t, 255> palette;
+        for (std::size_t k = 0; k < palette.size(); ++k)
+            palette[k] = all[k].color;
+        std::sort(palette.begin(), palette.end(), [&](unsigned a, unsigned b) { return green(a) != green(b) ? green(a) < green(b) : a < b; });
+        std::array<int, 33> first{};
+        for (int g = 0, k = 0; g <= 32; ++g) {
+            while (k < 255 && green(palette[static_cast<std::size_t>(k)]) < g)
+                ++k;
+            first[static_cast<std::size_t>(g)] = k;
+        }
+        for (auto &e : table)
+            e.count = e.color;
+        for (std::size_t j = 255; j < all.size(); ++j) {
+            const unsigned c = all[j].color;
+            const int r0 = static_cast<int>(c & 31u), g0 = green(c), b0 = static_cast<int>(c >> 10 & 31u);
+            int best = 1 << 30;
+            std::uint16_t nearest = palette[0];
+            for (int d = 0; d < 32 && 4 * d * d < best; ++d)
+                for (int side = d ? 0 : 1; side < 2; ++side) {
+                    const int g = side ? g0 + d : g0 - d;
+                    if (g < 0 || g > 31)
+                        continue;
+                    for (int k = first[static_cast<std::size_t>(g)]; k < first[static_cast<std::size_t>(g) + 1]; ++k) {
+                        const unsigned p = palette[static_cast<std::size_t>(k)];
+                        const int dr = static_cast<int>(p & 31u) - r0, db = static_cast<int>(p >> 10 & 31u) - b0;
+                        const int distance = 2 * dr * dr + 4 * d * d + db * db;
+                        if (distance < best) {
+                            best = distance;
+                            nearest = static_cast<std::uint16_t>(p);
+                        }
+                    }
+                }
+            table[slot(static_cast<std::uint16_t>(c))].count = nearest;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            if (texels[i] & 0x8000u)
+                texels[i] = table[slot(texels[i])].count;
+    } catch (const std::bad_alloc &) {
     }
 }
 } // namespace
 
 void dsi_gpu_kept_clear() noexcept {
     for (auto &entry : s_kept)
-        std::free(entry.second.texels);
+        std::free(entry.second.data);
     std::unordered_map<std::uint64_t, KeptTexels>().swap(s_kept);
     s_kept_bytes = 0;
 }
@@ -1584,8 +1682,8 @@ bool dsi_gpu_restore(std::uint64_t key, double dw, double dh) noexcept {
         return false;
     const KeptTexels kept = found->second;
     if (std::abs(kept.cap_w - cap_w) > 2 + kept.used_w / 8 || std::abs(kept.cap_h - cap_h) > 2 + kept.used_h / 8) { // shows at another size now
-        s_kept_bytes -= static_cast<std::size_t>(kept.used_w) * static_cast<std::size_t>(kept.used_h) * sizeof(std::uint16_t);
-        std::free(kept.texels);
+        s_kept_bytes -= kept.bytes();
+        std::free(kept.data);
         s_kept.erase(found);
         return false;
     }
@@ -1595,26 +1693,24 @@ bool dsi_gpu_restore(std::uint64_t key, double dw, double dh) noexcept {
     if (gl_id <= 0)
         return false;
     try {
-        static std::vector<std::uint16_t> buf;
-        const auto tw = static_cast<std::size_t>(kept.tex_w), th = static_cast<std::size_t>(kept.tex_h);
-        std::size_t bytes = tw * th * sizeof(std::uint16_t);
-        buf.assign(tw * th, 0u);
+        const std::size_t palette = kept.palette_bytes(), row = kept.row_bytes(kept.used_w), stride = kept.row_bytes(kept.tex_w);
+        std::size_t bytes = stride * static_cast<std::size_t>(kept.tex_h);
+        s_index_buf.assign(bytes, 0);
         for (int y = 0; y < kept.used_h; ++y)
-            std::memcpy(buf.data() + static_cast<std::size_t>(y) * tw,
-                        kept.texels + static_cast<std::size_t>(y) * static_cast<std::size_t>(kept.used_w),
-                        static_cast<std::size_t>(kept.used_w) * sizeof(std::uint16_t));
+            std::memcpy(s_index_buf.data() + static_cast<std::size_t>(y) * stride,
+                        kept.data + palette + static_cast<std::size_t>(y) * row, row);
+        if (palette)
+            std::memcpy(s_palette.data(), kept.data, palette);
         while (!s_tex_lru.empty() &&
                (s_tex_cache.size() >= kMaxCachedTextures || s_tex_vram_bytes + bytes > kMaxTexVramBytes))
             if (!evict_one_stale_lru())
                 evict_one_lru();
         s_bound_gl_id = gl_id;
         glBindTexture(0, gl_id);
-        // Over 255 colours the last time: prepare_texels would only find that out again.
-        const PreparedTexels prep = kept.direct ? PreparedTexels{buf.data(), GL_RGBA, 0, bytes}
-                                                : prepare_texels(buf.data(), kept.tex_w, kept.tex_h);
-        const int ok = upload_prepared(prep, buf.data(),
+        const int ok = upload_prepared({s_index_buf.data(), kept.type, kept.colors, bytes}, nullptr,
                                        to_ds_tex_size_enum(kept.tex_w), to_ds_tex_size_enum(kept.tex_h), bytes);
-        trim_staging(buf);
+        if (s_index_buf.capacity() > kKeepStagingElems * 2)
+            std::vector<std::uint8_t>().swap(s_index_buf);
         if (ok != 0) {
             ++g_dsi_stat_uploads;
             s_tex_lru.push_front(key);
@@ -1703,14 +1799,17 @@ void dsi_gpu_preload_rgb5a1(std::span<const std::uint16_t> pixels,
         const int size_x = to_ds_tex_size_enum(tex_w);
         const int size_y = to_ds_tex_size_enum(tex_h);
         std::size_t uploaded_bytes = tex_bytes;
+        const bool keep = key == s_keep_key && upload_ptr == pad_buf.data() && tex_w == first_tex_w && tex_h == first_tex_h &&
+                          used_w * used_h < width * height;
+        if (keep)
+            fit_palette(pad_buf.data(), pad_buf.size());
         const PreparedTexels prep = prepare_texels(upload_ptr, tex_w, tex_h);
+        if (keep)
+            keep_texels(key, {nullptr, width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h, bits, prep.type, prep.colors}, prep);
         const int ok = upload_prepared(prep, upload_ptr, size_x, size_y,
                                        uploaded_bytes);
         if (ok != 0) {
             tex_bytes = uploaded_bytes;
-            if (key == s_keep_key && upload_ptr == pad_buf.data() && tex_w == first_tex_w && tex_h == first_tex_h &&
-                used_w * used_h < width * height)
-                keep_texels(key, {nullptr, width, height, cap_w, cap_h, tex_w, tex_h, used_w, used_h, bits, prep.colors == 0}, upload_ptr);
             break;
         }
         if (tex_w <= 8 && tex_h <= 8) {
@@ -1996,13 +2095,16 @@ inline void align_axis(int &v0, int &v1, int used, int viewport, int &c0, int &c
 }
 } // namespace
 
-bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
-                       unsigned tint, unsigned alpha) {
+// Finds the image and sets its texture, colour and opacity. Null when there is nothing to draw:
+// done is then whether that is because it does not show, and not because it is not cached.
+[[gnu::always_inline]] static inline CachedTexture *begin_image(DsiImageHandle &image, double width, double height, unsigned tint,
+                                                                unsigned alpha, bool &done) {
+    done = false;
     if (image.epoch != s_tex_epoch || image.texture == nullptr) {
         image.texture = lookup_cached_tex(image.key);
         image.epoch = s_tex_epoch;
         if (image.texture == nullptr) {
-            return false;
+            return nullptr;
         }
     }
     auto &tex = *static_cast<CachedTexture *>(image.texture);
@@ -2011,13 +2113,15 @@ bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, do
     }
     touch_lru(tex);
     if (tex.gl_id <= 0) {
-        return true;
+        done = true;
+        return nullptr;
     }
     ensure_hw_initialized();
     bool visible = false;
     const std::uint32_t fmt = make_poly_fmt(static_cast<std::uint8_t>(alpha), visible);
     if (!visible) {
-        return true;
+        done = true;
+        return nullptr;
     }
     if (s_bound_gl_id != tex.gl_id) {
         s_bound_gl_id = tex.gl_id;
@@ -2031,6 +2135,17 @@ bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, do
         s_bound_color = tint & 0xFFFFFFu;
         glColor3b((tint >> 16) & 0xFFu, (tint >> 8) & 0xFFu, tint & 0xFFu);
     }
+    done = true;
+    return &tex;
+}
+
+bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, double width, double height,
+                       unsigned tint, unsigned alpha) {
+    bool done = false;
+    CachedTexture *const found = begin_image(image, width, height, tint, alpha, done);
+    if (!found)
+        return done;
+    auto &tex = *found;
     int cs0, cs1, ct0, ct1;
     align_axis(x0, x1, tex.used_w, s_viewport_w, cs0, cs1);
     align_axis(y0, y1, tex.used_h, s_viewport_w, ct0, ct1); // square pixels: 256x192 of a 4:3 view
@@ -2050,6 +2165,37 @@ bool dsi_gpu_image_v16(DsiImageHandle &image, int x0, int y0, int x1, int y1, do
     ++s_frame_draw_calls;
     ++s_flush_draw_calls;
     s_last_texture_id = static_cast<std::uint32_t>(tex.gl_id);
+    return true;
+}
+
+bool dsi_gpu_wants_size(const DsiImageHandle &image) noexcept {
+    if (image.epoch != s_tex_epoch || image.texture == nullptr)
+        return true;
+    const auto &tex = *static_cast<const CachedTexture *>(image.texture);
+    return tex.measured_frame != s_frame_seq || tex.resize_pending;
+}
+
+bool dsi_gpu_image_turned_v16(DsiImageHandle &image, const std::array<std::int16_t, 4> &xs, const std::array<std::int16_t, 4> &ys,
+                              double width, double height, unsigned tint, unsigned alpha) {
+    bool done = false;
+    CachedTexture *const tex = begin_image(image, width, height, tint, alpha, done);
+    if (!tex)
+        return done;
+    const t16 s = static_cast<t16>(std::min(tex->used_w * 16, 32767)), t = static_cast<t16>(std::min(tex->used_h * 16, 32767));
+    const v16 z = next_depth();
+    glBegin(GL_QUAD);
+    glTexCoord2t16(0, 0);
+    glVertex3v16(xs[0], ys[0], z);
+    glTexCoord2t16(s, 0);
+    glVertex3v16(xs[1], ys[1], z);
+    glTexCoord2t16(s, t);
+    glVertex3v16(xs[2], ys[2], z);
+    glTexCoord2t16(0, t);
+    glVertex3v16(xs[3], ys[3], z);
+    glEnd();
+    ++s_frame_draw_calls;
+    ++s_flush_draw_calls;
+    s_last_texture_id = static_cast<std::uint32_t>(tex->gl_id);
     return true;
 }
 

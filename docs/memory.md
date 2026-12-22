@@ -643,3 +643,20 @@ Omega Flowey, the lava rooms and the monsters' credits. Simulated times, 28 ms i
 - Lava: `draw_sprite_part_grid` works out one position a column and one a row (room_fire5 34 to 27 ms).
 - Credits: `battle_centered_text`, and text wholly above or below the view is not drawn. The lower
   screen no longer copies the monsters' names (31 to 12 ms).
+
+## v75
+
+Omega Flowey from the first soul to the end of the fight. Simulated times, averages of 100 frames.
+
+- Every soul was tested (save key `[FFFFF] P`), with a test build whose heart keeps its HP, through his
+  defeat and into room_flowey_endchoice. Phases went from 60-130 ms to 22-47; the end's cutscene is 41.
+  Single frames over 100 ms remain where an attack's pictures are read for the first time.
+- `game_end` starts the game again from its first room, silent: his laughter after a defeat went on for
+  ever, its text growing (1700 ms a frame). `draw_text` skips the lines of a long text out of view.
+- Deactivated instances no longer take part in collisions (44 ms with a file's bullets saved).
+- Pictures kept in RAM (`KeptTexels`) are in VRAM's own format, big ones in at most 255 colours, and from
+  3000 pixels up. The free heap is walked (10 ms and more) at most every 90 frames for them and every 20
+  for the picture cache (`dsi_free_heap_recent`).
+- Turned sprites go through whole numbers (`draw_sprite_dsi_turned`); `turned_mask_misses` rules out two
+  turned masks by their axes; filled ellipses are drawn two game rows at a time.
+- Natives: vines, flies, breath, shoes, gloves, flames, forks, teeth, television.

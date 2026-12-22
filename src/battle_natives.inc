@@ -2908,6 +2908,23 @@
         bsprite(target, 2260, t / 8, x + 32, y + (wild ? 14 : 12) + s2 * (wild ? 7 : 6), 1, 1, 0, blend);
         return true;
     }
+    // An eye about to shoot (con 3 or 10): its three colours turn round, on siner2.
+    bool bflowey_lit(Instance &self, double con, std::array<Value *, 4> &glow) {
+        if (!bcmp(con, 3, 3) && !bcmp(con, 10, 3))
+            return false;
+        static constexpr std::array<const char *, 4> names{"siner2", "gr", "grgr", "grgrgr"};
+        if (REGML_ENGINE_HAS_ANY("siner2", "gr", "grgr", "grgrgr") || !bfind(self, names, glow))
+            return false;
+        const double t = bv(glow[0]) + 1.2;
+        *glow[0] = t;
+        std::array<double, 9> wave;
+        for (int k = 0; k < 9; ++k)
+            wave[static_cast<std::size_t>(k)] = 170 + std::sin((t + k) / 2) * 70;
+        *glow[1] = brgb(wave[0], wave[3], wave[6]);
+        *glow[2] = brgb(wave[1], wave[4], wave[7]);
+        *glow[3] = brgb(wave[2], wave[4], wave[8]);
+        return true;
+    }
     [[gnu::noinline]] bool battle_flowey_flipeye(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("siner", "frozen", "desperate", "con", "md", "grgrgrgr", "op"))
             return false;
@@ -2915,11 +2932,18 @@
         static constexpr std::array<const char *, 7> names{"siner", "frozen", "desperate", "con", "md", "grgrgrgr", "op"};
         Value **const s = bvars(*self, names);
         const auto debug = native_global_number("debug");
-        if (!s || !blook(cv) || !debug || bcmp(*debug, 1, 3) || !bcmp(bv(s[3]), 0, 3) || !bcmp(bv(s[4]), 0, 3) ||
-            !bflowey_idle(bv(s[1])) || bv(s[5]) < 0)
+        if (!s || !blook(cv) || !debug || bcmp(*debug, 1, 3) || bv(s[5]) < 0)
+            return false;
+        std::array<Value *, 4> glow{};
+        const bool lit = bflowey_lit(*self, bv(s[3]), glow);
+        if (!lit && (!bcmp(bv(s[3]), 0, 3) || !bcmp(bv(s[4]), 0, 3) || !bflowey_idle(bv(s[1]))))
             return false;
         const bool wild = bcmp(bv(s[2]), 1, 3), calm = bcmp(bv(s[2]), 0, 3);
-        if (bcmp(bv(s[1]), 0, 3)) {
+        if (lit) {
+            *s[4] = std::int32_t{1};
+            if (wild && bcmp(bv(s[1]), 0, 3))
+                *s[0] = bv(s[0]) + 0.5;
+        } else if (bcmp(bv(s[1]), 0, 3)) {
             native_add_int(*s[0], 1);
             if (wild)
                 *s[0] = bv(s[0]) + 0.5;
@@ -2933,6 +2957,14 @@
             const double m = side ? -1 : 1, at = side ? x + 126 : x;
             bsprite(target, 2272, frame, at, y + c3 * 2, m * k, k, m * s4, rim);
             bsprite(target, 2269, frame, side ? x + 5 + 126 : x - 5, y + c3 * 3, m, 1, s4, rim);
+            if (lit) {
+                const double w = side ? c3 * 0.40000000000000002 : s3 * 0.40000000000000002;
+                bsprite(target, 2275, frame, at, -4 + y + s3 * 2, m * k, k, m * s2, static_cast<unsigned>(bv(glow[3])));
+                bsprite(target, 2279, frame, at, -6 + y + s3 * 4, m * k, k, m * s2, static_cast<unsigned>(bv(glow[2])));
+                bsprite(target, 2277, frame, at, -5 + y + s3 * 2, side ? -1 + w : k - w, 1 - w, 0, static_cast<unsigned>(bv(glow[1])));
+                bsprite(target, 2271, frame, at, y + c3 * 2, m * k, k, m * s4, blend);
+                continue;
+            }
             bsprite(target, 2274, frame, at, -4 + y + s3 * 2, m * k, k, m * s2, blend);
             bsprite(target, 2278, frame, at, -6 + y + s3 * 4, m * k, k, m * s2, blend);
             if (calm) {
@@ -2955,11 +2987,16 @@
         if (!bfind(*self, names, s))
             return false;
         const auto debug = native_global_number("debug");
-        if (!blook(cv) || !debug || bcmp(*debug, 1, 3) || !bcmp(bv(s[3]), 0, 3) || !bcmp(bv(s[4]), 0, 3) ||
-            !bflowey_idle(bv(s[1])))
+        if (!blook(cv) || !debug || bcmp(*debug, 1, 3))
+            return false;
+        std::array<Value *, 4> glow{};
+        const bool lit = bflowey_lit(*self, bv(s[3]), glow);
+        if (!lit && (!bcmp(bv(s[3]), 0, 3) || !bcmp(bv(s[4]), 0, 3) || !bflowey_idle(bv(s[1]))))
             return false;
         const double mood = bv(s[2]);
-        if (bcmp(bv(s[1]), 0, 3)) {
+        if (lit) {
+            *s[4] = std::int32_t{1};
+        } else if (bcmp(bv(s[1]), 0, 3)) {
             native_add_int(*s[0], 1);
             if (bcmp(mood, 1, 3))
                 *s[0] = bv(s[0]) + 0.10000000000000001;
@@ -2974,6 +3011,17 @@
         const auto blend = static_cast<unsigned>(bv(cv.image_blend));
         const bool wide = bcmp(mood, 0, 3) || bcmp(mood, 1, 3), small = bcmp(mood, 2, 3);
         Canvas &target = builtin_prologue();
+        if (lit) {
+            const auto ball = static_cast<unsigned>(bv(glow[2])), pupil = static_cast<unsigned>(bv(glow[1]));
+            const double far = x + 250, a = s2 * 0.20000000000000001, b = c2 * 0.20000000000000001;
+            bsprite(target, 2266, frame, x + rotx * 2 - 2, ey, 1, 1, rot, ball);
+            bsprite(target, 2268, frame, x + rotx * 2.5 - 2, ey, 1 - a, 1 - a, rot, pupil);
+            bsprite(target, 2262, frame, x + rotx, ey, 1, 1, rot, blend);
+            bsprite(target, 2266, frame, far - rotx * 2 + 2, ey, -1, 1, -rot, ball);
+            bsprite(target, 2268, frame, far - rotx * 2.5 + 2, ey, -1 + b, 1 - b, -rot, pupil);
+            bsprite(target, 2262, frame, far - rotx, ey, -1, 1, -rot, blend);
+            return true;
+        }
         bsprite(target, 2265, frame, x + rotx * 2 - 2, ey, 1, 1, rot, blend);
         if (wide)
             bsprite(target, 2267, frame, x + rotx * 2.5 - 2, ey, 1 - s2 * 0.20000000000000001, 1 - s2 * 0.20000000000000001, rot, blend);
@@ -3199,11 +3247,445 @@
         return true;
     }
 
+    // The vines that shoot across: they grow, wait and fade. Those of a saved file stay as well.
+    [[gnu::noinline]] bool battle_gigavine(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("active", "con", "memorymode", "image_xscale", "image_blend", "image_alpha", "visible", "alarm"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 3> names{"active", "con", "memorymode"};
+        Value **const s = bvars(*self, names);
+        if (!s || !bplain({cv.image_xscale, cv.image_alpha, cv.alarm[4]}))
+            return false;
+        if (!bcmp(bv(s[0]), 1, 3))
+            return true;
+        if (bcmp(bv(cv.image_xscale), 1, 1)) {
+            const double grown = bv(cv.image_xscale) + 0.080000000000000002;
+            *cv.image_xscale = grown;
+            native_geometry_write(*self);
+            if (bcmp(grown, 0.20000000000000001, 6))
+                *cv.visible = std::int32_t{1};
+        } else if (bcmp(bv(s[1]), 0, 3)) {
+            *cv.image_xscale = std::int32_t{1};
+            native_geometry_write(*self);
+            *s[1] = std::int32_t{2};
+            *cv.alarm[4] = std::int32_t{10};
+        }
+        if (bcmp(bv(s[1]), 3, 3)) {
+            *s[1] = std::int32_t{4};
+            *cv.alarm[4] = std::int32_t{3};
+        }
+        if (bcmp(bv(s[1]), 4, 3)) {
+            const double pale = 160 + bv(cv.alarm[4]) * 23.333333333333332;
+            *cv.image_blend = brgb(255, pale, pale);
+        }
+        if (bcmp(bv(s[1]), 5, 3)) {
+            const double alpha = bv(cv.image_alpha) - 0.20000000000000001;
+            *cv.image_alpha = alpha;
+            if (bcmp(alpha, 0.10000000000000001, 1)) {
+                const bool saved = bcmp(bv(s[2]), 1, 3);
+                if (saved) {
+                    *cv.visible = std::int32_t{0};
+                    *s[0] = std::int32_t{0};
+                } else if (bcmp(bv(s[2]), 0, 3)) {
+                    bdestroy(self);
+                }
+            }
+        }
+        return true;
+    }
+    // The flies his venus trap swallows: they turn the way they go and shrink near its mouth.
+    [[gnu::noinline]] bool battle_floweyfly(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("parent", "finish", "sd", "sider", "x", "y", "hspeed", "image_xscale", "image_yscale"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 3> names{"parent", "finish", "sd"};
+        Value **const s = bvars(*self, names);
+        if (!s || !bplain({cv.x, cv.y, cv.hspeed, cv.image_xscale, cv.image_yscale}))
+            return false;
+        const InstancePtr parent = bfirst(static_cast<int>(bv(s[0])), self);
+        if (!parent)
+            return false;
+        const auto &at = parent->ensure_cached_vars();
+        const auto side = parent->vars.find("sider");
+        if (side == parent->vars.end() || !native_plain(side->second) || !bplain({at.x, at.y}))
+            return false;
+        const double h = bv(cv.hspeed), to_x = bv(at.x), to_y = bv(at.y) + 110;
+        double xs = bv(cv.image_xscale);
+        bool scaled = false;
+        if ((bcmp(h, 0, 6) && bcmp(xs, 0, 1)) || (bcmp(h, 0, 1) && bcmp(xs, 0, 6))) {
+            xs = -xs;
+            *cv.image_xscale = xs;
+            scaled = true;
+        }
+        const double sider = value_number(side->second);
+        const bool left = bcmp(sider, 0, 3), right = bcmp(sider, 1, 3);
+        bool finish = (left && bcmp(bv(cv.x), to_x, 1)) || (right && bcmp(bv(cv.x), to_x, 6));
+        *s[2] = side->second;
+        if (left || right) {
+            const auto b = bounds(*self);
+            const double px = left ? to_x + 70 : to_x - 70;
+            const double dx = std::max({b.left - px, 0.0, px - b.right}), dy = std::max({b.top - to_y, 0.0, to_y - b.bottom});
+            if (dx < 81 && dy < 81 && bcmp(std::hypot(dx, dy), 80, 1)) {
+                xs *= 0.75;
+                *cv.image_xscale = xs;
+                *cv.image_yscale = bv(cv.image_yscale) * 0.75;
+                scaled = true;
+            }
+        }
+        if (scaled)
+            native_geometry_write(*self);
+        if (bcmp(std::fabs(xs), 0.10000000000000001, 2))
+            finish = true;
+        *s[1] = std::int32_t{finish};
+        if (finish) {
+            const std::array<Value, 1> user{Value{std::int32_t{3}}};
+            call_with_target(native_event_user_target, "event_user", user, parent, self);
+            bdestroy(self);
+        }
+        return true;
+    }
+    // The trail of his breath's ball: each where the one before it was four frames ago.
+    [[gnu::noinline]] bool battle_mouthtrail(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("nowsize", "size", "siner", "dont", "parent", "xprev4", "yprev4", "xprev3", "yprev3", "xprev2",
+                                 "yprev2", "x", "y", "xprevious", "yprevious", "image_xscale", "image_yscale"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 11> names{"nowsize", "size", "siner", "dont", "parent", "xprev4",
+                                                            "yprev4", "xprev3", "yprev3", "xprev2", "yprev2"};
+        std::array<Value *, 11> s;
+        if (!bfind(*self, names, s) || !bcmp(bv(s[3]), 0, 3) || !bplain({cv.xprevious, cv.yprevious}))
+            return false;
+        const InstancePtr parent = bfirst(static_cast<int>(bv(s[4])), self);
+        if (!parent)
+            return false;
+        const auto px = parent->vars.find("xprev4"), py = parent->vars.find("yprev4");
+        if (px == parent->vars.end() || py == parent->vars.end() || !native_plain(px->second) || !native_plain(py->second))
+            return false;
+        if (bcmp(bv(s[0]), bv(s[1]), 1))
+            *s[0] = bv(s[0]) + 0.10000000000000001;
+        if (bcmp(bv(s[0]), bv(s[1]), 6))
+            *s[0] = *s[1];
+        const double size = bv(s[0]) + std::sin(bv(s[2]) / 6) * 0.10000000000000001;
+        *cv.image_xscale = size;
+        *cv.image_yscale = size;
+        *s[5] = *s[7];
+        *s[6] = *s[8];
+        *s[7] = *s[9];
+        *s[8] = *s[10];
+        *s[9] = *cv.xprevious;
+        *s[10] = *cv.yprevious;
+        *cv.x = px->second;
+        *cv.y = py->second;
+        native_geometry_write(*self);
+        native_add_int(*s[2], 1);
+        return true;
+    }
+    // The orange soul's line of thirty turning stars, and what it does to the heart that touches it.
+    [[gnu::noinline]] bool battle_sixshoe(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("siner", "type", "starx", "ioff", "stsp", "i", "stary"))
+            return false;
+        static constexpr std::array<const char *, 7> names{"siner", "type", "starx", "ioff", "stsp", "i", "stary"};
+        Value **const s = bvars(*self, names);
+        const Value *const room_w = engine_ref(battle_refs[2], "room_width");
+        const InstancePtr heart = bfirst(1587, self);
+        if (!s || !heart || !bplain({room_w}))
+            return false;
+        auto &at = heart->ensure_cached_vars();
+        const bool passing = bcmp(bv(s[1]), 0, 3), stopping = bcmp(bv(s[1]), 2, 3);
+        if ((!passing && !stopping) || !bplain({at.y}))
+            return false;
+        native_add_int(*s[0], 1);
+        if (passing) {
+            *s[2] = bv(s[2]) - 8;
+            if (bcmp(bv(s[2]), -80, 1)) {
+                *s[2] = bv(s[2]) + 80;
+                native_add_int(*s[3], 2);
+            }
+        } else {
+            const double slower = bv(s[4]) - 0.20000000000000001;
+            *s[4] = bcmp(slower, 0, 1) ? 0.0 : slower;
+            *s[2] = bv(s[2]) - bv(s[4]);
+        }
+        const double t = bv(s[0]), x = bv(s[2]), y = bv(s[6]) + std::sin(t / 9) * 10, turn = t * 4 + bv(s[3]) * 16;
+        Canvas &target = builtin_prologue();
+        for (int i = 0; i < 30; ++i)
+            bsprite(target, 2322, 0, x + i * 40, y, 2, 2, turn + i * 16);
+        *s[5] = std::int32_t{30};
+        const std::array<Value, 7> line{Value{std::int32_t{-20}}, Value{y}, Value{bv(room_w) + 20}, Value{y},
+                                        Value{std::int32_t{1587}}, Value{std::int32_t{0}}, Value{std::int32_t{1}}};
+        if (value_number(call_with_target(battle_touch_targets[0], "collision_line", line, self, InstancePtr{})) > 0.5)
+            bevent(self, 1);
+        if (heart->alive && bcmp(bv(at.y), y, 1)) {
+            *at.y = y;
+            native_geometry_write(*heart);
+        }
+        return true;
+    }
+    // The blue soul's rings of seven gloves turning about a centre, up to eighteen of them.
+    [[gnu::noinline]] bool battle_sixglove(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("maxnum", "angspeed", "ourang", "radius", "siner", "slower", "spec", "i", "glove", "gloveang", "x", "y",
+                                 "image_angle", "hspeed", "vspeed", "speed"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 8> names{"maxnum", "angspeed", "ourang", "radius", "siner", "slower", "spec", "i"};
+        Value **const s = bvars(*self, names);
+        const Value *const room_w = engine_ref(battle_refs[2], "room_width"), *const room_h = engine_ref(battle_refs[3], "room_height");
+        if (!s || !bplain({cv.x, cv.y, cv.hspeed, cv.vspeed, cv.speed, cv.direction, room_w, room_h}))
+            return false;
+        const int count = static_cast<int>(bv(s[0]));
+        constexpr int most = 16;
+        const auto gloves = self->vars.find("glove"), angles = self->vars.find("gloveang");
+        if (count < 1 || count > most || bv(s[0]) != count || gloves == self->vars.end() || angles == self->vars.end())
+            return false;
+        const double x = bv(cv.x), y = bv(cv.y), v = bv(cv.vspeed);
+        const bool special = bcmp(bv(s[6]), 1, 3);
+        // Leaving the room, by any side but the walls: the bytecode's.
+        if (bcmp(y, 1000, 6) || (special && ((bcmp(y, bv(room_h), 6) && v > 0) || (bcmp(y, 0, 1) && v < 0))))
+            return false;
+        const auto *const held = std::get_if<ArrayPtr>(&angles->second);
+        if (!held || !*held || held->use_count() > 1)
+            return false;
+        std::array<InstancePtr, most> glove;
+        std::array<Value *, most> angle;
+        for (int k = 0; k < count; ++k) {
+            const auto n = static_cast<std::size_t>(k);
+            const Value *const id = native_array_cell(gloves->second, k);
+            angle[n] = native_array_cell(angles->second, k);
+            if (!id || !native_plain(*id) || !angle[n] || !native_plain(*angle[n]))
+                return false;
+            glove[n] = bfirst(static_cast<int>(value_number(*id)), self);
+        }
+        const double t = bv(s[4]), step = 1.1000000000000001 + std::sin(t / 6) * 0.5, radius = bv(s[3]) + std::sin(t / 12) * 3,
+                     base = bv(s[2]);
+        *s[1] = step;
+        *s[3] = radius;
+        native_add_int(*s[4], 1);
+        for (int k = 0; k < count; ++k) {
+            const auto n = static_cast<std::size_t>(k);
+            if (!glove[n])
+                continue;
+            const double turned = bv(angle[n]) + step, a = turned + base, rad = a * 3.141592653589793 / 180;
+            *angle[n] = turned;
+            auto &at = glove[n]->ensure_cached_vars();
+            *at.x = x + radius * std::cos(rad);
+            *at.y = y - radius * std::sin(rad);
+            *at.image_angle = a;
+            native_geometry_write(*glove[n]);
+        }
+        *s[7] = std::int32_t{count};
+        for (const bool past : {bcmp(x, 0, 1), bcmp(x, bv(room_w), 6)})
+            if (past) {
+                *cv.hspeed = -bv(cv.hspeed);
+                bvelocity(cv);
+            }
+        if (bcmp(bv(s[5]), 1, 3)) {
+            *cv.speed = bcmp(bv(cv.speed), 0, 6) ? bv(cv.speed) - 0.050000000000000003 : 0.0;
+            bturn(cv);
+        }
+        return true;
+    }
+    // The flames of his arms' throwers, drawn towards the heart.
+    [[gnu::noinline]] bool battle_floweyflame(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("size", "rp", "x", "y", "hspeed", "vspeed", "friction", "direction", "image_angle", "image_xscale",
+                                 "image_yscale", "image_index", "image_alpha", "image_blend"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 2> names{"size", "rp"};
+        Value **const s = bvars(*self, names);
+        const InstancePtr heart = bfirst(1587, self);
+        if (!s || !heart || !blook(cv) || !bplain({cv.hspeed, cv.vspeed, cv.speed, cv.direction, cv.friction}))
+            return false;
+        const auto &at = heart->ensure_cached_vars();
+        if (!bplain({at.x, at.y}))
+            return false;
+        const double x = bv(cv.x), y = bv(cv.y), to_x = bv(at.x) + 8, to_y = bv(at.y) + 8;
+        double h = bv(cv.hspeed), v = bv(cv.vspeed), frame = bv(cv.image_index), alpha = bv(cv.image_alpha);
+        if (bcmp(h, 0, 6))
+            h -= 0.10000000000000001;
+        if (bcmp(h, 0, 1))
+            h += 0.10000000000000001;
+        if (bcmp(to_x, x, 6))
+            h += 0.10000000000000001;
+        if (bcmp(to_y, y, 6))
+            v += 0.10000000000000001;
+        if (bcmp(to_y, y, 1))
+            v -= 0.12;
+        if (bcmp(to_x, x, 1))
+            h -= 0.10000000000000001;
+        if (bcmp(y, 380, 6))
+            h *= 1.1200000000000001;
+        if (h == 0 && v == 0)
+            return false; // the direction is that of the step before
+        const bool again = bcmp(frame, 9, 6) && bcmp(bv(s[1]), 2, 1);
+        if (again)
+            frame = 5;
+        const bool fading = bcmp(frame, 18, 6);
+        if (bcmp(frame, 40, 6) || bcmp(frame, 40, 3))
+            return false;
+        *cv.image_angle = *cv.direction;
+        *cv.friction = 0.29999999999999999;
+        *cv.hspeed = h;
+        *cv.vspeed = v;
+        bvelocity(cv);
+        *cv.image_xscale = *s[0];
+        *cv.image_yscale = *s[0];
+        if (again) {
+            *cv.image_index = std::int32_t{5};
+            native_add_int(*s[1], 1);
+        }
+        native_geometry_write(*self);
+        if (fading) {
+            alpha = (bcmp(alpha, 0.80000000000000004, 6) ? 0.80000000000000004 : alpha) - 0.050000000000000003;
+            *cv.image_blend = static_cast<std::int32_t>(lerp_color(static_cast<unsigned>(bv(cv.image_blend)), 16776960U, 0.10000000000000001));
+            *cv.image_alpha = alpha;
+            if (bcmp(alpha, 0.10000000000000001, 2))
+                bdestroy(self);
+        }
+        return true;
+    }
+    // The forks that grow as they fly.
+    [[gnu::noinline]] bool battle_floweyfork(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("size", "hspeed", "image_xscale", "image_yscale"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 1> names{"size"};
+        Value **const s = bvars(*self, names);
+        if (!s || !bplain({cv.hspeed, cv.image_xscale, cv.image_yscale}))
+            return false;
+        if (bcmp(bv(s[0]), 1, 1))
+            *s[0] = bv(s[0]) + 0.025000000000000001;
+        const double size = bv(s[0]), h = bv(cv.hspeed);
+        const double across = bcmp(h, 0, 1) ? -size : bcmp(h, 0, 6) ? size : bv(cv.image_xscale);
+        if (across == bv(cv.image_xscale) && size == bv(cv.image_yscale))
+            return true;
+        *cv.image_xscale = across;
+        *cv.image_yscale = size;
+        native_geometry_write(*self);
+        return true;
+    }
+    // The teeth of the green soul's turn, whole or in halves.
+    [[gnu::noinline]] bool battle_dentata(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("dnty", "siner", "size", "dntyx", "dnty2", "rt", "ssx", "ssy", "halfsies", "maxer", "x", "y",
+                                 "image_xscale"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 10> names{"siner", "size", "halfsies", "maxer", "dnty", "dntyx", "dnty2", "rt", "ssx", "ssy"};
+        std::array<Value *, 10> s;
+        if (!bfind(*self, names, s) || !bplain({cv.x, cv.y, cv.image_xscale}))
+            return false;
+        const double t = bv(s[0]), size = bv(s[1]), x = bv(cv.x), y = bv(cv.y);
+        const double a = std::sin(t / 4) * 2 * size, b = std::cos(t / 2) * 2 * size, c = std::sin(t / 3) * 4 * size;
+        double turn = std::cos(t / 4) * 5;
+        const double sx = std::sin(t / 3) * 3 * bv(cv.image_xscale), sy = std::cos(t / 3) * 3;
+        const int half = bcmp(bv(s[2]), 0, 3) ? 0 : bcmp(bv(s[2]), 1, 3) ? 1 : bcmp(bv(s[2]), 2, 3) ? 2 : 3;
+        Canvas &target = builtin_prologue();
+        if (half == 0) {
+            bsprite(target, 2290, 0, x + sx, y + a + sy, size, size, turn, 8421504);
+            bsprite(target, 2288, 0, x - b + sx, y + c - 4 * size + sy, size, size, turn);
+            bsprite(target, 2289, 0, x + b, y - c + 4 * size, size, size, turn);
+        } else if (half < 3) {
+            turn += half == 1 ? 90 : -90;
+            const double away = half == 1 ? x + c - 4 * size : x - c + 4 * size, near = half == 1 ? x - c + 4 * size : x + c - 4 * size;
+            bsprite(target, 2284, 0, x + a + sx, y + sy, size, size, turn, 8421504);
+            bsprite(target, 2287, 0, away + sx, y - b + sy, size, size, turn);
+            bsprite(target, 2286, 0, near + sx, y + b + sy, size, size, turn);
+        }
+        *s[4] = a;
+        *s[5] = b;
+        *s[6] = c;
+        *s[7] = turn;
+        *s[8] = sx;
+        *s[9] = sy;
+        native_add_int(*s[0], 1);
+        if (bcmp(bv(s[3]), 0.80000000000000004, 1))
+            *s[3] = bv(s[3]) + 0.10000000000000001;
+        *s[1] = bv(s[3]) + std::sin(bv(s[0]) / 2) * 0.02;
+        return true;
+    }
+    // His breath's ball between two walls; a bounce and the way out are the bytecode's.
+    [[gnu::noinline]] bool battle_mouthball(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("maxer", "siner", "xprev4", "yprev4", "xprev3", "yprev3", "xprev2", "yprev2", "bounces", "pb", "x", "y",
+                                 "xprevious", "yprevious", "hspeed", "vspeed", "image_xscale", "image_yscale"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 10> names{"maxer", "siner", "bounces", "pb", "xprev4", "yprev4", "xprev3", "yprev3", "xprev2", "yprev2"};
+        std::array<Value *, 10> s;
+        const Value *const room_w = engine_ref(battle_refs[2], "room_width"), *const room_h = engine_ref(battle_refs[3], "room_height");
+        if (!bfind(*self, names, s) ||
+            !bplain({cv.x, cv.y, cv.xprevious, cv.yprevious, cv.hspeed, cv.vspeed, cv.image_xscale, cv.image_yscale, room_w, room_h}))
+            return false;
+        const double x = bv(cv.x), y = bv(cv.y), h = bv(cv.hspeed), v = bv(cv.vspeed);
+        if (bcmp(x, bv(room_w) + 300, 6) || bcmp(x, -300, 1))
+            return false;
+        if (bcmp(bv(s[2]), 7, 1) && ((bcmp(x, bv(room_w) - 20, 6) && bcmp(h, 0, 6)) || (bcmp(x, 20, 1) && bcmp(h, 0, 1)) ||
+                                     (bcmp(y, bv(room_h) - 20, 6) && bcmp(v, 0, 6)) || (bcmp(y, 20, 1) && bcmp(v, 0, 1))))
+            return false;
+        if (bcmp(bv(s[0]), 1.1000000000000001, 1))
+            *s[0] = bv(s[0]) + 0.10000000000000001;
+        const double size = bv(s[0]) + std::sin(bv(s[1]) / 6) * 0.10000000000000001;
+        *cv.image_xscale = size;
+        *cv.image_yscale = size;
+        *s[4] = *s[6];
+        *s[5] = *s[7];
+        *s[6] = *s[8];
+        *s[7] = *s[9];
+        *s[8] = *cv.xprevious;
+        *s[9] = *cv.yprevious;
+        native_add_int(*s[1], 1);
+        *s[3] = *s[2];
+        native_geometry_write(*self);
+        return true;
+    }
+    // One glove, which the last of a ring shakes.
+    [[gnu::noinline]] bool battle_glovepart(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("shakeboy", "shake", "x", "y"))
+            return false;
+        static constexpr std::array<const char *, 1> names{"shakeboy"};
+        Value **const s = bvars(*self, names);
+        return s && !bcmp(bv(s[0]), 1, 3);
+    }
+    // The television on his head showing its faces; noise, shudders and every other show stay in the bytecode.
+    [[gnu::noinline]] bool battle_floweytv(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("tvmode", "overnoiser", "shudder", "anim", "animspeed", "animchoice", "animtimer", "size", "siner", "x",
+                                 "y", "sprite_index", "image_index"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 9> names{"tvmode", "overnoiser", "shudder", "anim", "animspeed", "animchoice", "animtimer", "size", "siner"};
+        std::array<Value *, 9> s;
+        if (!bfind(*self, names, s) || !blook(cv) || !bcmp(bv(s[0]), 0, 3) || bcmp(bv(s[1]), 0, 6) || bcmp(bv(s[2]), 0, 6) ||
+            bcmp(bv(s[2]), 0, 1) || bv(s[3]) < 0 || bcmp(bv(s[6]) + 1, 100, 6))
+            return false;
+        const double x = bv(cv.x), y = bv(cv.y), size = bv(s[7]);
+        const double ys = size + canonical_double(random) * 0.10000000000000001 + 0.40000000000000002,
+                     xs = size + 0.90000000000000002 + canonical_double(random) * 0.10000000000000001;
+        const double py = y + 50 + canonical_double(random) * 4, px = x + 20 + canonical_double(random) * 4;
+        Canvas &target = builtin_prologue();
+        bsprite(target, 2310, bv(s[3]), px, py, xs, ys);
+        const double frame = bv(s[3]) + bv(s[4]);
+        *s[3] = frame;
+        for (const bool turn : {bcmp(frame, bv(s[5]) + 1, 6), bcmp(frame, bv(s[5]) - 1, 1)})
+            if (turn)
+                *s[4] = -bv(s[4]);
+        native_add_int(*s[6], 1);
+        bsprite(target, static_cast<int>(bv(cv.sprite_index)), bv(cv.image_index), x, y + std::sin(bv(s[8]) / 3), 1, 1, 0, 0xffffff, draw_alpha);
+        native_add_int(*s[8], 1);
+        return true;
+    }
+    [[gnu::noinline]] bool battle_venusdraw(const InstancePtr &self) {
+        auto &cv = self->ensure_cached_vars();
+        if (REGML_ENGINE_HAS_ANY("sprite_index", "image_index", "x", "y", "image_xscale", "image_yscale", "image_alpha") || !blook(cv) ||
+            !bplain({cv.image_xscale, cv.image_yscale, cv.image_alpha}))
+            return false;
+        bsprite(builtin_prologue(), static_cast<int>(bv(cv.sprite_index)), bv(cv.image_index), bv(cv.x), bv(cv.y),
+                bv(cv.image_xscale), bv(cv.image_yscale), 0, 0xffffff, bv(cv.image_alpha));
+        return true;
+    }
+
     using BattleNative = bool (Impl::*)(const InstancePtr &);
     using BattleScript = bool (Impl::*)(const InstancePtr &, std::span<const Value>);
     int battle_bordercross_code = -1, battle_bonecut_code = -1, battle_monstersum_code = -1;
     std::vector<std::uint8_t> battle_index; // per code: 1 + its place in the table below
-    std::array<BattleNative, 80> battle_events{};
+    std::array<BattleNative, 112> battle_events{};
     std::array<std::pair<int, BattleScript>, 12> battle_scripts{};
     std::size_t battle_script_count = 0;
     void detect_battle_natives() {
@@ -3278,6 +3760,18 @@
             {"gml_Object_obj_flowey_bgdraw_Draw_0", 0x611cd95504f7eec6ULL, "b_fback", &Impl::battle_flowey_back},
             {"gml_Object_obj_gigavine_preview_Draw_0", 0x5a3706dc24803d55ULL, "b_fvinemark", &Impl::battle_flowey_vinemark},
             {"gml_Object_obj_6knife_Step_0", 0x58a692cbde126bd3ULL, "b_sixknife", &Impl::battle_sixknife},
+            {"gml_Object_obj_gigavine_Step_0", 0x23f99400926cafa6ULL, "b_gigavine", &Impl::battle_gigavine},
+            {"gml_Object_obj_floweyfly_Step_0", 0x0b309e3700b6efd7ULL, "b_floweyfly", &Impl::battle_floweyfly},
+            {"gml_Object_obj_mouthball_s_Step_0", 0x7e09be59c9f1e9bdULL, "b_mouthtrail", &Impl::battle_mouthtrail},
+            {"gml_Object_obj_6shoe_master_Draw_0", 0xd159777cfe227710ULL, "b_sixshoe", &Impl::battle_sixshoe},
+            {"gml_Object_obj_venus_pl_Draw_0", 0x16a1be33e014a0ebULL, "b_venusdraw", &Impl::battle_venusdraw},
+            {"gml_Object_obj_floweyx_flame_Step_0", 0x9782e4ad7f747b02ULL, "b_floweyflame", &Impl::battle_floweyflame},
+            {"gml_Object_obj_f_handfork_Step_0", 0x875f149f52aad664ULL, "b_floweyfork", &Impl::battle_floweyfork},
+            {"gml_Object_obj_dentata_full_Draw_0", 0x6c8605e0c1463dbfULL, "b_dentata", &Impl::battle_dentata},
+            {"gml_Object_obj_mouthball_Step_0", 0x21022545e04da96aULL, "b_mouthball", &Impl::battle_mouthball},
+            {"gml_Object_obj_6glove_part_Step_0", 0xb8b24182cc3468b7ULL, "b_glovepart", &Impl::battle_glovepart},
+            {"gml_Object_obj_floweyx_tv_Draw_0", 0xedd9c7da0150dc4aULL, "b_floweytv", &Impl::battle_floweytv},
+            {"gml_Object_obj_6glove_boss_Step_0", 0x79c558d41538b070ULL, "b_sixglove", &Impl::battle_sixglove},
             {"gml_Object_obj_eyeshot_a_Step_0", 0x44886e3b42ac0dd7ULL, "b_eyeshot", &Impl::battle_eyeshot},
             {"gml_Object_obj_spinbullet_huge_Step_0", 0x1369b6d6da30f52bULL, "b_spinbullet", &Impl::battle_spinbullet},
         };

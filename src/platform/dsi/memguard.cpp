@@ -65,5 +65,25 @@ void dsi_memory_guard_poll() noexcept {
         g_reserve = std::malloc(kReserveBytes);
 }
 
+namespace {
+std::uint32_t s_heap_seen = 0, s_heap_epoch = 0;
+bool s_heap_known = false;
+} // namespace
+
+// The free heap as last looked at, less what its askers took since (dsi_heap_taken), while that
+// is under `frames` old: the walk of a fragmented heap costs 10 ms and more. For caches that can
+// do without; running out still drops them (above).
+std::uint32_t dsi_free_heap_recent(std::uint32_t frames) {
+    if (!s_heap_known || g_dsi_frame_epoch - s_heap_epoch >= frames) {
+        s_heap_seen = dsi_free_heap_bytes();
+        s_heap_epoch = g_dsi_frame_epoch;
+        s_heap_known = true;
+    }
+    return s_heap_seen;
+}
+void dsi_heap_taken(std::size_t bytes) noexcept {
+    s_heap_seen = s_heap_seen > bytes ? s_heap_seen - static_cast<std::uint32_t>(bytes) : 0;
+}
+
 } // namespace regml
 #endif

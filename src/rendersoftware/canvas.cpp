@@ -2994,7 +2994,15 @@ void Canvas::ellipse(double x1, double y1, double x2, double y2, bool outline) {
         const double dy = (y + 0.5 - center_y) * inverse_inner_y;
         return dx * dx + dy * dy < 1;
     };
+#if REGML_DSI
+    // A game row is under half a row of the DSi's screen: a filled one is drawn two at a time.
+    const bool pairs = gpu_ && height_ > 384 && (!outline || inner_x <= 0 || inner_y <= 0);
+#endif
     for (int y = top; y < bottom; ++y) {
+#if REGML_DSI
+        if (pairs && ((y - top) & 1) != 0)
+            continue;
+#endif
         const double normalized_y = (y + 0.5 - center_y) * inverse_radius_y;
         const double remaining = 1 - normalized_y * normalized_y;
         if (remaining < 0)
@@ -3014,6 +3022,12 @@ void Canvas::ellipse(double x1, double y1, double x2, double y2, bool outline) {
             ++span_right;
         if (span_left >= span_right)
             continue;
+#if REGML_DSI
+        if (pairs) {
+            dsi_gpu_box(span_left, y, span_right - span_left, std::min(2, bottom - y), (alpha_ << 24) | rgb_);
+            continue;
+        }
+#endif
         if (!outline || inner_x <= 0 || inner_y <= 0) {
             plot_span_in_bounds(span_left, span_right, y);
             continue;
