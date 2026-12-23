@@ -96,7 +96,7 @@ struct DsiAudioOutput::Impl {
         if (!path.empty())
             fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0) {
-            std::printf("Sin sonido: falta regml-dsi.sndpack\n");
+            std::printf("Sin sonido: falta rolly-dsi.sndpack\n");
             return;
         }
         soundEnable();

@@ -156,7 +156,7 @@ static int run_main_thread(int argc, char **argv) {
     cothread_t thread = cothread_create(regml_main_thread, &args, kStack, 0);
     if (thread < 0) {
         consoleDemoInit();
-        std::printf("reGML: cannot allocate %u KB stack\n", static_cast<unsigned>(kStack / 1024));
+        std::printf("ROLLY DSi: cannot allocate %u KB stack\n", static_cast<unsigned>(kStack / 1024));
         wait_for_key_press();
         return 1;
     }
@@ -208,8 +208,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("reGML %.*s DSi (v77: L and R in battle menus)\n", static_cast<int>(regml::version.size()),
-                regml::version.data());
+    std::printf("ROLLY DSi v78, by gtman\n");
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",
                 (REG_SCFG_CLK & 1) ? "134MHz" : "67MHz");
@@ -242,9 +241,11 @@ int main(int argc, char **argv) {
         std::printf("FAT mounted\n");
         std::fflush(stdout);
 
-        std::filesystem::path package = "/reGML/data.win";
+        std::filesystem::path package = path_exists("/ROLLY/data.win") ? "/ROLLY/data.win" : "/reGML/data.win";
         if (argc > 1 && argv[1] && argv[1][0] != '\0') {
             package = argv[1];
+        } else if (path_exists("sd:/ROLLY/data.win")) {
+            package = "sd:/ROLLY/data.win";
         } else if (path_exists("sd:/reGML/data.win")) {
             package = "sd:/reGML/data.win";
         }
@@ -255,9 +256,9 @@ int main(int argc, char **argv) {
         regml::PlayOptions options;
         const std::string pkg_str = package.string();
         if (pkg_str.rfind("sd:", 0) == 0 || path_exists("sd:/")) {
-            options.save_directory = "sd:/reGML/saves";
+            options.save_directory = pkg_str.rfind("sd:/ROLLY/", 0) == 0 ? "sd:/ROLLY/saves" : "sd:/reGML/saves";
         } else {
-            options.save_directory = "/reGML/saves";
+            options.save_directory = pkg_str.rfind("/ROLLY/", 0) == 0 ? "/ROLLY/saves" : "/reGML/saves";
         }
         ensure_directory_exists(options.save_directory);
         options.speed_controls = false; // L and R belong to the game: the map and the battle menus
@@ -303,12 +304,12 @@ int main(int argc, char **argv) {
                   << "\nVM instructions: " << report.instructions << "\nRoom: " << report.room << '\n';
         return 0;
     } catch (const std::exception &error) {
-        std::printf("reGML DSi error: %s\n", error.what());
+        std::printf("ROLLY DSi error: %s\n", error.what());
         std::fflush(stdout);
         wait_for_key_press();
         return 1;
     } catch (...) {
-        std::printf("reGML DSi error: unknown exception\n");
+        std::printf("ROLLY DSi error: unknown exception\n");
         std::fflush(stdout);
         wait_for_key_press();
         return 1;

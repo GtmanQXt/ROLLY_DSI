@@ -1,4 +1,4 @@
-# Experimental DSi build of reGML with BlocksDS (https://blocksds.skylyrac.net) instead of devkitARM.
+# Experimental build of ROLLY DSi with BlocksDS (https://blocksds.skylyrac.net) instead of devkitARM.
 #
 #   make -f Makefile.blocksds PNG_PREFIX=/path/to/arm9-libpng-and-zlib
 #
@@ -12,7 +12,7 @@ ARM_NONE_EABI_PATH  ?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/bin/
 export BLOCKSDS
 
 PNG_PREFIX ?= $(BLOCKSDS)/../external/libpng
-NAME       ?= regml-dsi
+NAME       ?= rolly-dsi
 BUILD      ?= build-blocksds
 OPT        ?= -O2 -g
 
@@ -72,7 +72,7 @@ $(BUILD)/$(NAME).elf: $(OBJS) $(LIBGCC_ITCM_OBJS)
 
 $(NAME).nds: $(BUILD)/$(NAME).elf
 	$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -7 $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf -9 $< \
-	  -b $(BLOCKSDS)/sys/icon.gif "reGML DSi;experimental;TimGoTheCreator"
+	  -b $(BLOCKSDS)/sys/icon.gif "ROLLY DSi;GameMaker runner;gtman"
 
 clean:
 	rm -rf $(BUILD) $(NAME).nds

@@ -65,13 +65,13 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
                         double scale = 0.5,
                         std::uint32_t max_dim = 1024);
 
-// Writes regml-dsi.sndpack: every sound of the game (SOND chunk, audio groups, and the .ogg/.wav
+// Writes rolly-dsi.sndpack: every sound of the game (SOND chunk, audio groups, and the .ogg/.wav
 // files next to data.win) as mono IMA-ADPCM of at most max_rate Hz. Lives in pack_dsi_audio.cpp.
 void pack_dsi_audio(const std::filesystem::path &package_path,
                     const std::filesystem::path &out_dir,
                     std::uint32_t max_rate = 22050);
 
-// Writes regml-dsi.fontpack: every font glyph at its original size as 4-bit coverage (see
+// Writes rolly-dsi.fontpack: every font glyph at its original size as 4-bit coverage (see
 // dsi_fontpack.hpp), for the DSi's lower-screen dialogue. Returns the number of glyphs.
 std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const std::filesystem::path &out_dir);
 

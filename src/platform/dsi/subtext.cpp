@@ -2,6 +2,7 @@
 
 #if REGML_BLOCKSDS
 #include "dsi_fontpack.hpp"
+#include "dsi_names.hpp"
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -783,7 +784,7 @@ void redraw(State &s) {
 void dsi_subtext_init(const std::filesystem::path &dir) {
     if (g_state)
         return;
-    const auto path = (dir / "regml-dsi.fontpack").string();
+    const auto path = dsi_pack_file(dir, "fontpack").string();
     const int fd = ::open(path.c_str(), O_RDONLY);
     if (fd < 0) {
         std::printf("Sin dialogos abajo: falta %s\n", path.c_str());
@@ -795,7 +796,7 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
         std::uint8_t head[dsi_fontpack_header_bytes];
         if (!state->read_at(0, head, sizeof head) ||
             std::memcmp(head, dsi_fontpack_magic.data(), dsi_fontpack_magic.size()) != 0) {
-            std::printf("regml-dsi.fontpack es de otra version: generalo de nuevo\n");
+            std::printf("rolly-dsi.fontpack es de otra version: generalo de nuevo\n");
             ::close(fd);
             return;
         }

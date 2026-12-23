@@ -7394,6 +7394,7 @@ struct GameSession::Impl {
             detect_native_script("gml_Object_obj_waterboardpuzzle1_Step_0", 0x2ce56165a3c14f6fULL, "seedpuzzle");
         native_tallgrass_code = detect_native_script("gml_Object_obj_tallgrass_Step_0", 0xfab415667e6b4a10ULL, "tallgrass");
         native_rainer_code = detect_native_script("gml_Object_obj_rainer_Alarm_1", 0x26d7e1e50f7838f5ULL, "rainer");
+        native_substr_code = detect_native_script("gml_Script_substr", 0xcc1845520b5444b1ULL, "substr");
         native_customext_code = detect_native_script("gml_Script_draw_custom_ext", 0x65f26b62d9d26679ULL, "customext");
         native_boxsiner_code = detect_native_script("gml_Object_obj_boxsiner_Draw_0", 0xe78e0894a517cf7eULL, "boxsiner");
         native_paralava_code = detect_native_script("gml_Object_obj_hotlandparalava_Draw_0", 0x24b14577ac75809bULL, "paralava");
@@ -7413,7 +7414,8 @@ struct GameSession::Impl {
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
         native_script_bits = 0;
-        for (const int script : {native_border_code, native_ossafe_code, native_gettext_code, native_depth_code, native_customext_code})
+        for (const int script : {native_border_code, native_ossafe_code, native_gettext_code, native_depth_code, native_customext_code,
+                                 native_substr_code})
             if (script >= 0)
                 native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
         detect_battle_natives();
@@ -7455,6 +7457,20 @@ struct GameSession::Impl {
                 return self && (this->*battle_scripts[k].second)(self, arguments);
         if (code == native_customext_code)
             return self && native_customext_draw(*self, arguments);
+        if (code == native_substr_code) { // substr(string, position, length)
+            if (arguments.size() != 3 || value_string_view(arguments[0]).empty() || !native_plain(arguments[1]) ||
+                !native_plain(arguments[2]))
+                return false;
+            const std::string_view text = value_string_view(arguments[0]);
+            double from = value_number(arguments[1]);
+            const double length = value_number(arguments[2]);
+            if (from < 0)
+                from += static_cast<double>(text.size()) + 1;
+            const auto start = std::clamp(static_cast<int>(from) - 1, 0, static_cast<int>(text.size()));
+            result = GmlString{length > 0 ? std::string(text.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(length)))
+                                          : std::string{}};
+            return true;
+        }
         if (code != native_gettext_code)
             return false;
         if (auto text = native_gettext(self, arguments)) {
@@ -8633,7 +8649,8 @@ struct GameSession::Impl {
         return true;
     }
     // Tall grass, each step: if (c == 0) image_index = 0; else c -= 1
-    int native_tallgrass_code = -1, native_rainer_code = -1, native_dropcreate_code = -1, native_customext_code = -1;
+    int native_tallgrass_code = -1, native_rainer_code = -1, native_dropcreate_code = -1, native_customext_code = -1,
+        native_substr_code = -1;
     [[gnu::noinline]] bool native_tallgrass_step(const InstancePtr &self) {
         if (REGML_ENGINE_HAS_ANY("c", "image_index"))
             return false;
@@ -9690,7 +9707,7 @@ struct GameSession::Impl {
             return false;
         Value siner = found_siner->second;
         native_add_int(siner, 1);
-        const double wave = std::sin(value_number(siner) / 12.0) * 0.5 + 0.5;
+        const double wave = flame_sin(value_number(siner) / 12.0) * 0.5 + 0.5;
         Canvas &target = builtin_prologue();
         const double right = *x + 20 * *xscale;
         std::int32_t i = 0;
@@ -9739,7 +9756,7 @@ struct GameSession::Impl {
         const std::array<Value, 2> wave_args{vars.at("boff"), vars.at("coff")};
         if (!native_lavawaver(self, wave_args))
             execute(native_lava_code, self, wave_args, self);
-        draw_alpha = std::sin(value_number(siner) / 12.0) * 0.3 + 0.5;
+        draw_alpha = flame_sin(value_number(siner) / 12.0) * 0.3 + 0.5;
         builtin_prologue().alpha(draw_alpha);
         draw_color = 0;
         builtin_prologue().color(draw_color);
@@ -10243,6 +10260,7 @@ struct GameSession::Impl {
     }
 #endif
 #include "battle_natives.inc"
+#include "room_natives.inc"
     [[gnu::noinline]] bool native_event(int code, const InstancePtr &self, const InstancePtr &other) {
 #if REGML_BLOCKSDS
         if (dsi_dialoguer_draw_code == -2) {
@@ -10272,11 +10290,11 @@ struct GameSession::Impl {
         if (code == native_brightwaterfall_code)
             return native_waterfall_tiles_draw(self, {1034, 1038, 1036, 1037, 1041, 1039, 1044, 1040, 1041, 1043, 1042});
         if (code == native_bottomedge_code)
-            return native_bottomedge_draw(self);
+            return room_bottomedge_draw(self) || native_bottomedge_draw(self);
         if (code == native_rededge_code)
-            return native_rededge_draw(self);
+            return room_rededge_draw<false>(self) || native_rededge_draw(self);
         if (code == native_cogsmall_code)
-            return native_cogsmall_draw(self);
+            return room_cog_draw(self) || native_cogsmall_draw(self);
         if (code == native_waterfall_code)
             return native_foreground_waterfall_draw(self);
         if (code == native_minihelix_code)
@@ -10306,7 +10324,7 @@ struct GameSession::Impl {
         if (code == native_strandstep_code)
             return native_spiderstrand_step(self);
         if (code == native_stranddraw_code)
-            return native_spiderstrand_draw(self);
+            return room_strand_draw(self);
         if (code == native_glowparticle_code)
             return native_glowparticle_step(self);
         if (code == native_normalplink_code)
@@ -10530,6 +10548,7 @@ struct GameSession::Impl {
         Canvas &target = builtin_prologue();
         // Strips wholly off the canvas draw nothing: skip them before draw_sprite_part's float work.
         // Same mapping as draw_sprite_part, on the whole strip (which holds the part it draws).
+        const RoomWindow &window = room_window(target);
         const auto view = assets.view_state();
         const double scale = target.render_scale(), canvas_w = target.width(), canvas_h = target.height();
         const auto off = [&](double from, double to, double origin, double factor, double port, double limit) {
@@ -10539,19 +10558,26 @@ struct GameSession::Impl {
         add(a, 3);
         for (int i = 0; i < 40; i += 2) {
             add(a, 1);
-            double xx = *x + std::sin(value_number(a) / *period) * *amplitude;
+            double xx = *x + flame_sin(value_number(a) / *period) * *amplitude;
             const bool finite = std::isfinite(xx) && std::isfinite(*y) && std::isfinite(width) && std::isfinite(*frame) &&
                                 std::isfinite(draw_alpha);
             bool row_off[8]{};
             if (finite) {
                 double yy = *y + i;
-                for (int f = 0; f < 8; ++f, yy += 40)
-                    row_off[f] = off(yy - 1, yy + 3, view[1], view[3], view[5], canvas_h);
+                if (window.ok) {
+                    for (int f = 0; f < 8; ++f, yy += 40)
+                        row_off[f] = yy + 3 < window.top || yy - 1 > window.bottom;
+                } else {
+                    for (int f = 0; f < 8; ++f, yy += 40)
+                        row_off[f] = off(yy - 1, yy + 3, view[1], view[3], view[5], canvas_h);
+                }
             }
             double columns[4], rows[8];
             std::size_t column_count = 0, row_count = 0;
             for (int g = 0; g < 4; ++g, xx += 100)
-                if (!(finite && width > 0 && off(xx - 1, xx + width + 1, view[0], view[2], view[4], canvas_w)))
+                if (!(finite && width > 0 &&
+                      (window.ok ? xx + width + 1 < window.left || xx - 1 > window.right
+                                 : off(xx - 1, xx + width + 1, view[0], view[2], view[4], canvas_w))))
                     columns[column_count++] = xx;
             double yy = *y + i;
             for (int f = 0; f < 8; ++f, yy += 40)

@@ -1,10 +1,10 @@
-<h1 align="center">🍥 Rolly DS 🍥</h1>
+<h1 align="center">🍥 ROLLY DSi 🍥</h1>
 
 <p align="center">
   <b>A GameMaker bytecode runner for the Nintendo DSi, built to play Undertale on real hardware.</b>
 </p>
 
-Rolly DS is a Nintendo DSi port of [reGML](https://github.com/TimGoTheCreator/reGML), a GameMaker
+ROLLY DSi is an independent project that grew out of [reGML](https://github.com/TimGoTheCreator/reGML), a GameMaker
 bytecode runner written in C++. It loads a game's `data.win` straight from the SD card and runs it on
 the DSi's ARM9 at 134 MHz, using the DSi's 16 MB of RAM and its 3D engine for drawing.
 
@@ -13,7 +13,7 @@ the DSi's ARM9 at 134 MHz, using the DSi's 16 MB of RAM and its 3D engine for dr
 > and to [Butterscotch](https://github.com/ButterscotchRunner/Butterscotch), the runners that inspired
 > this project. See [Credits](#credits).
 
-**Rolly DS does not include any game files.** You need your own legally obtained copy of the game.
+**ROLLY DSi does not include any game files.** You need your own legally obtained copy of the game.
 
 ---
 
@@ -36,7 +36,7 @@ by the author.
 | Area | State |
 | --- | --- |
 | Undertale (Ruins, Snowdin, Waterfall, Hotland, battles) | Playable; many rooms still run below full speed |
-| Saving and loading | Works (`sd:/reGML/saves`) |
+| Saving and loading | Works (`sd:/ROLLY/saves`) |
 | Sound effects and music | Works, through a pre-converted sound pack |
 | Dialogue and menus | Shown large on the bottom screen, with the speaker's portrait |
 | Script errors | Logged on the bottom screen and skipped; the game keeps running |
@@ -65,8 +65,8 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
    On Windows: `regml-windows.exe pack-dsi data.win out`
 
-   This writes `regml-dsi.texpack` (textures), `regml-dsi.fontpack` and
-   `regml-dsi.sndpack` (sound effects and music) into `out/`.
+   This writes `rolly-dsi.texpack` (textures), `rolly-dsi.fontpack` and
+   `rolly-dsi.sndpack` (sound effects and music) into `out/`.
 
    Options:
    * `--audio-rate 16000`: smaller sound pack, lower quality (default 22050 Hz).
@@ -78,12 +78,16 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 2. Copy the files to the SD card:
 
    ```text
-   sd:/regml-dsi.nds
-   sd:/reGML/data.win
-   sd:/reGML/regml-dsi.texpack
-   sd:/reGML/regml-dsi.fontpack
-   sd:/reGML/regml-dsi.sndpack
+   sd:/rolly-dsi.nds
+   sd:/ROLLY/data.win
+   sd:/ROLLY/rolly-dsi.texpack
+   sd:/ROLLY/rolly-dsi.fontpack
+   sd:/ROLLY/rolly-dsi.sndpack
    ```
+
+   Cards set up for v77 or older keep working as they are: the folder `sd:/reGML` and the packs named
+   `regml-dsi.*` are used when the new ones are not there. To move to the new name, rename the folder
+   (the saves are inside it).
 
    Without the sound pack the game runs silent. The texture and font packs are strongly recommended.
 
@@ -91,7 +95,7 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
 ## Playing
 
-Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
+Start `rolly-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
 
 * The game is drawn on the top screen, at its original resolution: it shows 256x192 of the game's 320x240
   view, following the player.
@@ -99,7 +103,7 @@ Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
 * In battle menus, **L** and **R** go to the previous and the next option.
 * Dialogue, menus and messages from the runner (packs found, skipped script errors, memory) appear on
   the bottom screen.
-* Saves go to `sd:/reGML/saves/`.
+* Saves go to `sd:/ROLLY/saves/` (`sd:/reGML/saves/` on cards with the old folder).
 
 ## Building
 
@@ -111,7 +115,7 @@ You need [BlocksDS](https://blocksds.skylyrac.net/) and libpng and zlib built fo
 make -f Makefile.blocksds BLOCKSDS=/opt/blocksds/core PNG_PREFIX=/path/to/libpng-arm9
 ```
 
-The output is `regml-dsi.nds`. The build places the interpreter loop and other hot code in ITCM
+The output is `rolly-dsi.nds`. The build places the interpreter loop and other hot code in ITCM
 (`tools/dsi_itcm.py`). ITCM is almost full, so large additions to `GameSession::Impl::execute` can
 overflow it.
 
@@ -127,7 +131,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-The `regml` binary in `build/` packs games for the DSi (`regml pack-dsi`), runs games on the desktop
+The PC tool, still called `regml`, is built in `build/`. It packs games for the DSi (`regml pack-dsi`), runs games on the desktop
 (`regml run data.win`) and inspects them (`regml --help`).
 
 ## How it is made fast enough
@@ -156,12 +160,12 @@ The full history of the port is in the git log (`DSi ...` commits).
 
 ## Credits
 
-Rolly DS is developed and maintained by **[GtmanQXt](https://github.com/GtmanQXt)**. The people and
+ROLLY DSi is developed and maintained by **[gtman](https://github.com/GtmanQXt)**. The people and
 projects below are credited for their work; they are not maintainers of this repository.
 
 * **[reGML](https://github.com/TimGoTheCreator/reGML)** by **TimGoTheCreator (Tymofiy Zakharchuk)**:
-  the GameMaker runner Rolly DS is built on, including its experimental DSi branch. Rolly DS is a fork
-  of reGML. Its original README is in [docs/reGML-README.md](docs/reGML-README.md).
+  the GameMaker runner ROLLY DSi is built on, including its experimental DSi branch. ROLLY DSi started
+  as a port of reGML and now goes its own way, with its own name and releases. reGML's original README is in [docs/reGML-README.md](docs/reGML-README.md).
 * **[Butterscotch](https://github.com/ButterscotchRunner/Butterscotch)** by the ButterscotchRunner
   team: the open-source GameMaker runner that started this project. The first DSi experiments were
   made on Butterscotch, and its design was a reference throughout. No Butterscotch code is included.
@@ -170,10 +174,10 @@ projects below are credited for their work; they are not maintainers of this rep
   for this port, and the inspiration for the name. No Cinnamon code is included.
 * **[BlocksDS](https://blocksds.skylyrac.net/)** and **libnds**: the DSi SDK and toolchain.
 * **[Unlaunch](https://problemkaputt.de/unlaunch.htm)** by Martin Korth: runs the ROM in DSi mode.
-* **Undertale** is by **Toby Fox**. Rolly DS is not affiliated with or endorsed by Toby Fox, YoYo
+* **Undertale** is by **Toby Fox**. ROLLY DSi is not affiliated with or endorsed by Toby Fox, YoYo
   Games or Nintendo, and it does not include any of their files.
 
 ## License
 
-Rolly DS is distributed under the **Mozilla Public License 2.0**, the license of reGML. See
+ROLLY DSi is distributed under the **Mozilla Public License 2.0**, the license of reGML. See
 [LICENSE](LICENSE). Libraries under `vendor/` keep their own licenses.

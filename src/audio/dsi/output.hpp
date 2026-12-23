@@ -4,7 +4,7 @@
 namespace regml {
 class GameSession;
 
-// Plays the game's voices on the DS sound hardware, from regml-dsi.sndpack (made on a PC with
+// Plays the game's voices on the DS sound hardware, from rolly-dsi.sndpack (made on a PC with
 // "regml pack-dsi"). Short sounds are loaded into RAM and played by the hardware as IMA-ADPCM;
 // long ones (music) are decoded from the SD card into a looping 16-bit buffer.
 class DsiAudioOutput {

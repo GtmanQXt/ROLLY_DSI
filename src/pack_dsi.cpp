@@ -528,7 +528,7 @@ DsiPackSummary pack_dsi(const std::filesystem::path &package_path,
 
     if (!out_dir.empty())
         std::filesystem::create_directories(out_dir);
-    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "regml-dsi.texpack";
+    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "rolly-dsi.texpack";
 
     std::ofstream file(out_path, std::ios::binary | std::ios::trunc);
     if (!file)
@@ -951,7 +951,7 @@ std::uint32_t pack_dsi_fonts(const std::filesystem::path &package_path, const st
 
     if (!out_dir.empty())
         std::filesystem::create_directories(out_dir);
-    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "regml-dsi.fontpack";
+    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "rolly-dsi.fontpack";
     std::ofstream file(out_path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
     if (!file)

@@ -1,5 +1,5 @@
 #pragma once
-// regml-dsi.sndpack: the game's sounds converted on a PC (regml pack-dsi) for the DSi sound hardware.
+// rolly-dsi.sndpack: the game's sounds converted on a PC (regml pack-dsi) for the DSi sound hardware.
 //
 //   header   "RDSS1\0\0\0", u32 entry count, u32 name bytes
 //   entries  24 bytes each: u32 sound index (or kDsiSndpackNoSound), u32 name offset (or kDsiSndpackNoName),

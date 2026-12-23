@@ -1,4 +1,5 @@
 #include "assets.hpp"
+#include "../dsi_names.hpp"
 #include "../gmrt_project.hpp"
 #include "../pack_dsi.hpp"
 #include "bit_cast.hpp"
@@ -585,13 +586,14 @@ GameAssets::GameAssets(const Package &package, const std::filesystem::path &dire
         std::filesystem::path texpack_path;
         std::error_code ec;
         if (!directory.empty()) {
-            const auto candidate = directory / "regml-dsi.texpack";
+            const auto candidate = dsi_pack_file(directory, "texpack");
             if (std::filesystem::exists(candidate, ec) && !ec)
                 texpack_path = candidate;
         }
 #if REGML_DSI
         if (texpack_path.empty()) {
-            for (const char *fallback : {"regml-dsi.texpack", "nitro:/regml-dsi.texpack", "sd:/regml-dsi.texpack"}) {
+            for (const char *fallback : {"rolly-dsi.texpack", "sd:/rolly-dsi.texpack", "regml-dsi.texpack",
+                                         "nitro:/regml-dsi.texpack", "sd:/regml-dsi.texpack"}) {
                 const std::filesystem::path candidate(fallback);
                 if (std::filesystem::exists(candidate, ec) && !ec) {
                     texpack_path = candidate;
@@ -2028,7 +2030,7 @@ GameAssets::Page &GameAssets::load_page(int id) {
         const auto &tp_page = dsi_texpack_pages_[static_cast<std::size_t>(id)];
         std::ifstream texpack(dsi_texpack_path_, std::ios::binary);
         if (!texpack)
-            throw Error(ErrorKind::io, "cannot open regml-dsi.texpack: " + dsi_texpack_path_.string());
+            throw Error(ErrorKind::io, "cannot open the texpack: " + dsi_texpack_path_.string());
         texpack.seekg(static_cast<std::streamoff>(tp_page.data_offset), std::ios::beg);
         const std::size_t pixel_count = width * height;
         pixels.resize(pixel_count);
@@ -2038,7 +2040,7 @@ GameAssets::Page &GameAssets::load_page(int id) {
         while (remaining > 0) {
             const std::size_t to_read = std::min(remaining, chunk.size());
             if (!texpack.read(reinterpret_cast<char *>(chunk.data()), static_cast<std::streamsize>(to_read)))
-                throw Error(ErrorKind::io, "failed reading regml-dsi.texpack page");
+                throw Error(ErrorKind::io, "failed reading a texpack page");
             for (std::size_t j = 0; j + 1 < to_read && out_idx < pixel_count; j += 2) {
                 const std::uint16_t p = read_le16(chunk.data() + j);
                 const std::uint32_t r5 = p & 0x1fU;
@@ -2643,9 +2645,20 @@ __attribute__((target("arm"))) int GameAssets::draw_sprite_dsi_turned(Canvas &ca
         yf > room_limit || yf < -room_limit || sxf > scale_limit || sxf < -scale_limit || syf > scale_limit || syf < -scale_limit ||
         sxf == 0 || syf == 0)
         return -1;
+    const std::int64_t ox = (r.tx - origin_x) * sxf, oy = (r.ty - origin_y) * syf, w = r.tw * sxf, h = r.th * syf;
+    { // out of the canvas whichever way it is turned: no farther from its origin than this
+        const auto far = [](std::int64_t v) { return v < 0 ? -v : v; };
+        const std::int64_t reach = std::max(far(ox), far(ox + w)) + std::max(far(oy), far(oy + h));
+        if (reach < room_limit) {
+            const std::int64_t across = (reach * far(dsi_fast_ax_)) >> 16, down = (reach * far(dsi_fast_ay_)) >> 16,
+                               at_x = ((xf * dsi_fast_ax_) >> 16) + dsi_fast_bx_, at_y = ((yf * dsi_fast_ay_) >> 16) + dsi_fast_by_;
+            if (((at_x + across) >> 16) < -1 || ((at_y + down) >> 16) < -1 || ((at_x - across) >> 16) > canvas.width() * 32 + 1 ||
+                ((at_y - down) >> 16) > canvas.height() * 32 + 1)
+                return 1;
+        }
+    }
     const DsiTurn &turn = dsi_turn(angle);
     const std::int64_t c = turn.ic, s = turn.is;
-    const std::int64_t ox = (r.tx - origin_x) * sxf, oy = (r.ty - origin_y) * syf, w = r.tw * sxf, h = r.th * syf;
     const auto across = [&](std::int64_t dx, std::int64_t dy) { return (((dx * c + dy * s) >> 20) * dsi_fast_ax_) >> 16; };
     const auto down = [&](std::int64_t dx, std::int64_t dy) { return (((dy * c - dx * s) >> 20) * dsi_fast_ay_) >> 16; };
     const std::int64_t left = ((xf * dsi_fast_ax_) >> 16) + dsi_fast_bx_ + across(ox, oy) + 0x8000,

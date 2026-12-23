@@ -1,4 +1,4 @@
-// Crash screen for BlocksDS builds: like libnds' guru meditation, but it keeps reGML's log on the
+// Crash screen for BlocksDS builds: like libnds' guru meditation, but it keeps the runner's log on the
 // bottom screen and shows on the top screen the registers, free memory and the likely call chain
 // (code addresses found on the stack), which can be resolved with addr2line against the .elf.
 #if REGML_DSI && REGML_BLOCKSDS
@@ -57,7 +57,7 @@ bool is_code(std::uint32_t addr) {
                              (mode == CPSR_MODE_ABORT ? 8u : (thumb ? 2u : 4u));
     const std::uint32_t sp = static_cast<std::uint32_t>(exceptionRegisters[13]);
 
-    // Top screen becomes a text console; the bottom one keeps reGML's log (last stage, room...).
+    // Top screen becomes a text console; the bottom one keeps the runner's log (last stage, room...).
     videoSetMode(MODE_0_2D);
     vramSetBankA(VRAM_A_MAIN_BG);
     consoleInit(&g_crash_console, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, true, true);
@@ -65,7 +65,7 @@ bool is_code(std::uint32_t addr) {
     BG_PALETTE[0] = RGB15(12, 0, 0);
     BG_PALETTE[255] = RGB15(31, 31, 31);
 
-    put("reGML DSi - ");
+    put("ROLLY DSi - ");
     put(what);
     put(thumb ? " (thumb)\n" : " (arm)\n");
     put(isDSiMode() ? "Modo DSi" : "Modo DS");

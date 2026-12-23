@@ -3194,7 +3194,7 @@ void Canvas::line(double x1, double y1, double x2, double y2, double width) {
     }
 #elif REGML_DSI
     if (gpu_) {
-        const double dx = x2 - x1, dy = y2 - y1, length = std::hypot(dx, dy);
+        const double dx = x2 - x1, dy = y2 - y1, length = std::sqrt(dx * dx + dy * dy); // within 1e9: no overflow
         if (length == 0) {
             dsi_gpu_box(x1, y1, width, width, (alpha_ << 24) | rgb_);
             return;

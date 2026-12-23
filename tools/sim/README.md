@@ -1,9 +1,9 @@
 # DSi simulator and measurement scripts
 
-These are the tools used to measure and check Rolly DS without a console. They contain no game
+These are the tools used to measure and check ROLLY DSi without a console. They contain no game
 files: you point them at your own `data.win`, packs and `.ogg` files.
 
-**What they are.** The DSi build of the runner (the same objects as `regml-dsi.nds`) is linked into
+**What they are.** The DSi build of the runner (the same objects as `rolly-dsi.nds`) is linked into
 a program that QEMU runs in user mode (`qemu-arm`), with stubs in place of the DSi hardware. QEMU
 plugins count what runs each frame:
 

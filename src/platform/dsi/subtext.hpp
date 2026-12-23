@@ -1,13 +1,13 @@
 #pragma once
 // Lower-screen dialogue: the letters Undertale's text writer draws each frame are drawn again,
 // sharp and at their original size, on the DSi's lower screen (the upper one shrinks the game's
-// 320x240 view to 256x192, which blurs small text). Needs regml-dsi.fontpack next to data.win.
+// 320x240 view to 256x192, which blurs small text). Needs rolly-dsi.fontpack next to data.win.
 #include <filesystem>
 #include <vector>
 
 namespace regml {
 
-// Opens <dir>/regml-dsi.fontpack and sets up the lower screen; without the file it does nothing.
+// Opens <dir>/rolly-dsi.fontpack and sets up the lower screen; without the file it does nothing.
 void dsi_subtext_init(const std::filesystem::path &dir);
 // Called before each game step: forget the letters of the previous one.
 void dsi_subtext_frame_begin() noexcept;
@@ -39,7 +39,7 @@ void dsi_subtext_menu_letter(int font, unsigned character, double x, double y, i
 bool dsi_subtext_sprite(int sprite, unsigned frame, double x, double y, double scale_x, double scale_y,
                         double alpha) noexcept;
 // Dialogue shows only on the lower screen: its letters, box and portraits are not drawn above.
-// On unless dialogos-arriba.txt is next to data.win (or regml-dsi.fontpack is missing).
+// On unless dialogos-arriba.txt is next to data.win (or rolly-dsi.fontpack is missing).
 bool dsi_subtext_bottom_only() noexcept;
 // Whether a text writer (a dialogue, not a menu) drew in the last step.
 bool dsi_subtext_dialogue_shown() noexcept;
@@ -52,7 +52,7 @@ void dsi_subtext_set_title_menu(bool on) noexcept;
 bool dsi_subtext_menu_only_below(double y) noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
-// Whether regml-dsi.fontpack was loaded.
+// Whether rolly-dsi.fontpack was loaded.
 bool dsi_subtext_active() noexcept;
 // Gives the whole lower screen back to the console (error messages).
 void dsi_subtext_release_console() noexcept;

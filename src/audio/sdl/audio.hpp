@@ -1,6 +1,7 @@
 #pragma once
 #include "package.hpp"
 #if REGML_DSI
+#include "dsi_names.hpp"
 #include "dsi_sndpack.hpp"
 #endif
 #include <memory>

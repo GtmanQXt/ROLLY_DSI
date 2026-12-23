@@ -686,3 +686,24 @@ Asgore's flames (250 of them) still goes over 60 ms and single frames of a first
   acts, items across both pages, mercy. They tap the game's own arrow keys, so its scripts play the sound and
   change the page; in attacks they do nothing. Outside battles L still brings the map back to the player.
 - Checked in the simulator with the Spanish game: every menu, with 1, 5, 6 and 8 items, both ways.
+
+## v78
+
+The project is now ROLLY DSi, on its own: the ROM's title, the start and crash screens, `rolly-dsi.nds`,
+`rolly-dsi.*pack` and `sd:/ROLLY`. The old names (`regml-dsi.*pack`, `sd:/reGML`) are used when the new ones are
+not there (`src/dsi_names.hpp`), saves included. Inside, the code keeps the `regml` namespace, and the PC tool its name.
+
+The heavy rooms of Hotland, the Core and the castle. Simulated times, average of a room, v77 -> v78:
+barrier's corridor 95 -> 22 ms, Core's free battle 41 -> 13, spider shop 42 -> 26, walk and branch 42 -> 26, the
+webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewmew2 21 -> 17. The sound test's room
+162 -> 31. The sweep behind v76's figures had left Hotland out.
+
+- `src/room_natives.inc`: natives for steam, springs, cogs, lava edges, lasers, strips of light, webs, puzzle
+  tiles, belts, pipes, vents and the barrier, which leave out what the window does not show (`room_window`).
+- A turned sprite's sine and cosine come from a table (`dsi_sine30`), and one out of the canvas whichever way it is
+  turned is left out before that.
+- `substr` runs natively: a script that walks a text took a copy of it a letter.
+- Bosses: natives for Asriel, his lightning and stars, and Asgore's embers. Groups 100, 101, 255: 24.6 -> 24.2,
+  34.6 -> 33.7, 31.0 -> 29.2 ms (2000 frames). What is left there is drawing hundreds of bullets.
+- Still over 28 ms: Asgore's helix (over 60), Asriel's thickest attacks (45-55), Omega Flowey (20-47 by phase), and
+  single frames of a first load.

@@ -83,4 +83,6 @@ desktop.ini
 *.bak
 /build-blocksds/
 /regml-dsi.nds
+/rolly-dsi.nds
+/rolly-dsi.*pack
 __pycache__/

@@ -1,4 +1,4 @@
-// regml pack-dsi: converts the game's sounds to regml-dsi.sndpack (see dsi_sndpack.hpp).
+// regml pack-dsi: converts the game's sounds to rolly-dsi.sndpack (see dsi_sndpack.hpp).
 #include "pack_dsi.hpp"
 #include "binary_view.hpp"
 #include "dsi_sndpack.hpp"
@@ -404,7 +404,7 @@ void pack_dsi_audio(const std::filesystem::path &package_path, const std::filesy
 
     if (!out_dir.empty())
         std::filesystem::create_directories(out_dir);
-    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "regml-dsi.sndpack";
+    const auto out_path = (out_dir.empty() ? std::filesystem::path(".") : out_dir) / "rolly-dsi.sndpack";
     std::ofstream file(out_path, std::ios::binary | std::ios::trunc);
     if (!file)
         throw Error(ErrorKind::io, "cannot open output file: " + out_path.string());

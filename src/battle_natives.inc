@@ -1751,7 +1751,8 @@
         *s[1] = look + 0.1;
         if (bcmp(bv(s[2]), 1, 3)) {
             bown(py);
-            const double wave = std::sin(bv(s[0]) / 15), late = std::cos(bv(s[0]) / 15);
+            double wave = 0, late = 0;
+            flame_sincos(bv(s[0]) / 15, wave, late);
             const auto move = [&](int k, double by) {
                 Value &at = *(*py)->elements.find(k);
                 at = value_number(at) + by;
@@ -1797,11 +1798,11 @@
             body_y = bv(bc.y);
         }
         native_add_int(*v[1], 1);
-        const double wave = std::sin(bv(v[1]) / 15), x = bv(cv.x), y = bv(cv.y) + wave * 0.3, angle = bv(v[2]) + wave * 0.02;
+        const double wave = flame_sin(bv(v[1]) / 15), x = bv(cv.x), y = bv(cv.y) + wave * 0.3, angle = bv(v[2]) + wave * 0.02;
         *cv.y = y;
         native_geometry_write(*self);
         *v[2] = angle;
-        const double rad = angle * 3.141592653589793 / 180, c = std::cos(rad), sn = -std::sin(rad), xhand = 55 * c, yhand = 55 * sn;
+        const double rad = angle * 3.141592653589793 / 180, c = flame_sin(rad, true), sn = -flame_sin(rad), xhand = 55 * c, yhand = 55 * sn;
         double rx = x + xhand * 2, ry = y + yhand * 2;
         vars["xhand1"] = xhand;
         vars["yhand1"] = yhand;
@@ -3807,7 +3808,7 @@
     using BattleScript = bool (Impl::*)(const InstancePtr &, std::span<const Value>);
     int battle_bordercross_code = -1, battle_bonecut_code = -1, battle_monstersum_code = -1;
     std::vector<std::uint8_t> battle_index; // per code: 1 + its place in the table below
-    std::array<BattleNative, 112> battle_events{};
+    std::array<BattleNative, 128> battle_events{};
     std::array<std::pair<int, BattleScript>, 12> battle_scripts{};
     std::size_t battle_script_count = 0;
     void detect_battle_natives() {
@@ -3901,6 +3902,24 @@
             {"gml_Object_obj_6glove_boss_Step_0", 0x79c558d41538b070ULL, "b_sixglove", &Impl::battle_sixglove},
             {"gml_Object_obj_eyeshot_a_Step_0", 0x44886e3b42ac0dd7ULL, "b_eyeshot", &Impl::battle_eyeshot},
             {"gml_Object_obj_spinbullet_huge_Step_0", 0x1369b6d6da30f52bULL, "b_spinbullet", &Impl::battle_spinbullet},
+            {"gml_Object_obj_bouncersteam_Create_0", 0x2e21d1d325d0a60cULL, "r_steam", &Impl::room_steam_create},
+            {"gml_Object_obj_bounceright_Step_0", 0x742f58230f896332ULL, "r_spring", &Impl::room_spring_step},
+            {"gml_Object_obj_bounceright_Alarm_1", 0x0e9149e929b9a88bULL, "r_springpuff", &Impl::room_spring_alarm},
+            {"gml_Object_obj_hotland_rededge_x_Draw_0", 0xa8a9fa80e1a9da7dULL, "r_rededge_x", &Impl::room_rededge_draw<true>},
+            {"gml_Object_obj_bluelaser_o_Draw_0", 0x0f03f9b64530f95dULL, "r_laser", &Impl::room_laser_draw},
+            {"gml_Object_obj_core_lightstrip_m_Draw_0", 0xf6e81b922fa41a06ULL, "r_light_m", &Impl::room_lightstrip_draw<true>},
+            {"gml_Object_obj_core_lightstrip_Draw_0", 0x2684f9c4d264c50cULL, "r_light", &Impl::room_lightstrip_draw<false>},
+            {"gml_Object_obj_tileguytileparent_Step_2", 0xd3bb5eac0a97a20cULL, "r_tile", &Impl::room_puzzletile_end},
+            {"gml_Object_obj_tileblue_Step_0", 0xb8fdce84949df6c1ULL, "r_watertile", &Impl::room_watertile_step},
+            {"gml_Object_obj_insidiousconveyor_Draw_0", 0x3c54cf875a07aeafULL, "r_belt", &Impl::room_belt_draw},
+            {"gml_Object_obj_redpipev_Draw_0", 0x4db491722b0b39a8ULL, "r_redpipe", &Impl::room_redpipe_draw},
+            {"gml_Object_obj_piper_bluejet_Draw_0", 0x0b19b53c0a153ff6ULL, "r_bluejet", &Impl::room_bluejet_draw},
+            {"gml_Object_obj_handlightning_Create_0", 0xc5c877be21e038d5ULL, "r_spark", &Impl::room_handlightning_create},
+            {"gml_Object_obj_handlightning_Alarm_0", 0xad74a3f7e10f0db1ULL, "r_spark_on", &Impl::room_handlightning_alarm},
+            {"gml_Object_obj_stormstar_Step_0", 0xbd4dd7b977c56d05ULL, "r_star", &Impl::room_stormstar_step},
+            {"gml_Object_obj_orangeparticle_Create_0", 0x158efecd43ebacedULL, "r_ember", &Impl::room_orangeparticle_create},
+            {"gml_Object_obj_asriel_body_Draw_0", 0x82952742f7c6bd58ULL, "r_asriel", &Impl::room_asriel_draw},
+            {"gml_Object_obj_finalbarrier_Draw_0", 0xaf172dc34e476a64ULL, "r_barrier", &Impl::room_barrier_draw},
         };
         static_assert(std::size(entries) <= std::tuple_size_v<decltype(battle_events)>);
         battle_index.assign(package.code().size(), 0);
@@ -3913,6 +3932,7 @@
         battle_bonecut_code = detect_native_script("gml_Object_obj_sans_bonebul_Other_20", 0x241497cac5c370a5ULL, "b_bonecut");
         battle_monstersum_code = detect_native_script("gml_Script_scr_monstersum", 0xc636cdfc8fe48736ULL, "b_monstersum");
         battle_bordercross_code = detect_native_script("gml_Script_scr_bordercross", 0x91c9db83e0f9fc42ULL, "b_bordercross");
+        room_colorcycle_code = detect_native_script("gml_Script_scr_colorcycle", 0xa6c51416aeacb3f1ULL, "r_colorcycle");
         battle_script_count = 0;
         const auto script = [&](int code, BattleScript run) {
             if (code >= 0)

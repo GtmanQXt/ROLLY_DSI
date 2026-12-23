@@ -1,5 +1,5 @@
 #pragma once
-// regml-dsi.fontpack: every font of the game at its original size, as 4-bit coverage, and the
+// rolly-dsi.fontpack: every font of the game at its original size, as 4-bit coverage, and the
 // dialogue portraits (sprites named spr_face*) and menu cursor hearts, so the DSi can draw dialogue
 // and menus sharp on its lower screen (the top screen shows the game shrunk to 80%).
 //

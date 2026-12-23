@@ -1275,7 +1275,7 @@ void GameAudio::mix(std::span<float> out, double playback_rate) noexcept {
 }
 #if REGML_DSI
 void GameAudio::dsi_load_pack() {
-    const auto path = directory_ / "regml-dsi.sndpack";
+    const auto path = dsi_pack_file(directory_, "sndpack");
     std::ifstream file(path, std::ios::binary);
     if (!file)
         return;
@@ -1311,7 +1311,8 @@ void GameAudio::dsi_load_pack() {
             dsi_by_name_.emplace(std::string(names.c_str() + e.name), i);
     }
     dsi_pack_path_ = path.string();
-    std::printf("Sonido: %u sonidos en regml-dsi.sndpack\n", static_cast<unsigned>(count));
+    std::printf("Sonido: %u sonidos en %s\n", static_cast<unsigned>(count),
+                path.filename().string().c_str());
 }
 int GameAudio::dsi_entry_for(int id, const Sound &sound) const {
     if (dsi_entries_.empty())
