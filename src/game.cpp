@@ -10853,11 +10853,11 @@ struct GameSession::Impl {
             } else if (ch == '\\') {
                 n += 1;
                 const char code = at(n);
-                if (code == 'C' || code == 'z' || code == '*' || code == '>')
+                if (code == '*' || code == '>')
                     return false;
                 if (code == 'M' && !writer_mouth_flag())
                     return false;
-                if (code == 'M' || code == 'E' || code == 'F' || code == 'S' || code == 'T')
+                if (code == 'M' || code == 'E' || code == 'F' || code == 'S' || code == 'T' || code == 'z')
                     n += 1;
             } else if (ch == '&') {
             } else if (ch == '/') {
@@ -11227,6 +11227,29 @@ struct GameSession::Impl {
                     n += 1;
                     globals["facechoice"] = native_call(nf_real, "real", {letter_value(ch_at(n))}, self, other);
                     globals["facechange"] = std::int32_t{1};
+                } else if (ch == 'C') { // the options: event_user(1) puts the heart beside them
+                    const std::array<Value, 1> user{Value{std::int32_t{1}}};
+                    call_with_target(native_event_user_target, "event_user", user, self, other);
+                    native_writer_vars = {};
+                    refresh();
+                } else if (ch == 'z') { // Asriel's endless ATK and DEF: a picture among the letters
+                    n += 1;
+                    const Value symbol = native_call(nf_real, "real", {letter_value(ch_at(n))}, self, other);
+                    if (cmp(symbol, 4, 3)) {
+                        // The bytecode works out the last argument first: y's random, then x's.
+                        const auto jitter = [&] {
+                            const Value shake = get(s_shake, "shake");
+                            const double by = value_number(native_random(shake, self, other));
+                            return by - value_number(shake) / 2.0;
+                        };
+                        const double down = jitter(), across = jitter();
+                        const std::array<Value, 9> picture{
+                            Value{std::int32_t{862}}, Value{std::int32_t{0}},
+                            Value{value_number(get(s_myx, "myx")) + across},
+                            Value{value_number(get(s_myy, "myy")) + 10.0 + down}, Value{std::int32_t{2}},
+                            Value{std::int32_t{2}}, Value{std::int32_t{0}}, Value{std::int32_t{16777215}}, Value{std::int32_t{1}}};
+                        call("draw_sprite_ext", picture, self, other);
+                    }
                 } else if (ch == 'M') { // global.flag[20] = real(the next letter): who moves the mouth
                     n += 1;
                     Value mouth = native_call(nf_real, "real", {letter_value(ch_at(n))}, self, other);
@@ -11256,7 +11279,7 @@ struct GameSession::Impl {
                         refresh();
                     }
                 }
-                // C, z, * and > never get here (native_writer_supported); other letters do nothing.
+                // * and > never get here (native_writer_supported); other letters do nothing.
             } else if (ch == '&') {
                 newline();
                 if (native_writer_patched)

@@ -707,3 +707,13 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
   34.6 -> 33.7, 31.0 -> 29.2 ms (2000 frames). What is left there is drawing hundreds of bullets.
 - Still over 28 ms: Asgore's helix (over 60), Asriel's thickest attacks (45-55), Omega Flowey (20-47 by phase), and
   single frames of a first load.
+
+## v79
+
+- A page of text with options ran the text writer's bytecode every step for as long as the choice was up: the
+  native writer left out the code that brings the options (`\C`). Toriel's "What is it?" 148 ms -> 13 ms a frame in the
+  simulator (260 ms, 3.8 fps, on a console), and the same for every other question of the game. Asriel's endless
+  ATK and DEF (`\z4`) had the same cause.
+- That page also lost its last line, the options themselves, when they were two lines long: the lower screen took its
+  letters for menu text. They now go where the dialogue's do.
+- The last space of a choice no longer makes the text box a line taller.

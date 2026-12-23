@@ -641,8 +641,11 @@ void lay_out(State &s) {
             const int x0 = l.x - writer.origin_x + g.offset * l.scale_x / 256;
             const int y0 = l.y - writer.origin_y;
             left = std::min(left, x0);
-            top = std::min(top, y0);
             right = std::max(right, x0 + g.w * l.scale_x / 256);
+            // A choice's last space can wrap to a line of its own, which made the frame taller.
+            if (l.character == ' ')
+                continue;
+            top = std::min(top, y0);
             bottom = std::max(bottom, y0 + g.h * l.scale_y / 256);
         }
         if (writer.menu && (left > right || top > bottom)) {
