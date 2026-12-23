@@ -4,6 +4,7 @@
 #include "audio/sdl/audio.hpp"
 #include "dsi_sndpack.hpp"
 #include "game.hpp"
+#include "platform/dsi/sd_read.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -83,6 +84,7 @@ struct DsiAudioOutput::Impl {
 
     GameSession &session;
     int fd = -1;
+    std::string path;
     std::unordered_map<int, HwVoice> hw;
     std::array<int, 16> owner{};
     std::unordered_map<const DsiSndpackEntry *, std::shared_ptr<SfxData>> sfx_cache;
@@ -92,7 +94,7 @@ struct DsiAudioOutput::Impl {
     std::uint64_t last_tick = 0;
 
     explicit Impl(GameSession &game) : session(game) {
-        const auto &path = session.dsi_audio().dsi_pack_path();
+        path = session.dsi_audio().dsi_pack_path();
         if (!path.empty())
             fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0) {
@@ -111,17 +113,7 @@ struct DsiAudioOutput::Impl {
     }
 
     bool read_at(std::uint32_t offset, void *dst, std::size_t bytes) noexcept {
-        if (::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0)
-            return false;
-        auto *p = static_cast<std::uint8_t *>(dst);
-        while (bytes > 0) {
-            const auto got = ::read(fd, p, bytes);
-            if (got <= 0)
-                return false;
-            p += got;
-            bytes -= static_cast<std::size_t>(got);
-        }
-        return true;
+        return dsi_read_at(fd, path.c_str(), offset, dst, bytes);
     }
 
     void kill(int id, HwVoice &voice) noexcept {

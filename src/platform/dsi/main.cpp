@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);
     }
     consoleDemoInit();
-    std::printf("ROLLY DSi v80, by gtman\n");
+    std::printf("ROLLY DSi v81, by gtman\n");
     std::printf("Mode: %s (%s)\n",
                 isDSiMode() ? "DSi (TWL 16MB)" : "DS (NTR 4MB)",
                 (REG_SCFG_CLK & 1) ? "134MHz" : "67MHz");

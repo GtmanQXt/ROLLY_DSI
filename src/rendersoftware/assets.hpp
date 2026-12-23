@@ -475,6 +475,7 @@ class GameAssets {
     std::unordered_map<std::array<int, 5>, Page, RegionKeyHash> region_cache_;
     std::size_t region_cache_bytes_ = 0;
     const Page &region_pixels(const Region &region, int &source_x, int &source_y);
+    const Page &region_pixels_now(const Region &region, int &source_x, int &source_y);
     std::vector<int> scaled_x_;
     std::vector<int> scaled_y_;
     struct ScaledRun {
@@ -503,6 +504,7 @@ class GameAssets {
                                           std::vector<std::uint16_t> &out);
     // The region's RGB5A1 texels for a GPU texture; one too big to read in one piece keeps every
     // step-th texel of every step-th row (w and h say what was read).
+    int dsi_failed_page_ = -1; // the page whose last read from the texpack failed
     bool dsi_animated_ = false; // draw_sprite is drawing one of many frames (see dsi_gpu_restore)
     bool read_dsi_gpu_region(const Region &r, std::vector<std::uint16_t> &out, int &w, int &h);
     bool read_dsi_texpack_region(int page_id,
@@ -513,6 +515,7 @@ class GameAssets {
                                  std::vector<std::uint32_t> &out);
 #endif
     Page &load_page(int id);
+    Page &load_page_now(int id);
     void release_scratch_page() noexcept;
     void release_scratch_region() noexcept;
     void release_page_pixels(int id, const Page &page) noexcept;

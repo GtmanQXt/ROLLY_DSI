@@ -9,8 +9,7 @@
 #include <string>
 #include <unordered_set>
 #if REGML_DSI
-#include <fcntl.h>
-#include <unistd.h>
+#include "platform/dsi/sd_read.hpp"
 #endif
 namespace regml {
 struct Package::FileReader {
@@ -29,17 +28,9 @@ struct Package::FileReader {
         if (fd >= 0)
             ::close(fd);
     }
-    bool read_at(std::size_t offset, std::uint8_t *dst, std::size_t bytes, std::size_t &got) noexcept {
-        got = 0;
-        if (fd < 0 || ::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0)
-            return false;
-        while (got < bytes) {
-            const auto n = ::read(fd, dst + got, bytes - got);
-            if (n <= 0)
-                break;
-            got += static_cast<std::size_t>(n);
-        }
-        return true;
+    std::string path;
+    bool read_at(std::size_t offset, std::uint8_t *dst, std::size_t bytes) noexcept {
+        return dsi_read_at(fd, path.c_str(), offset, dst, bytes);
     }
 #endif
 };
@@ -58,7 +49,8 @@ Package Package::load(const std::filesystem::path &path, LoadLimits limits) {
     package.source_path_ = path;
     package.reader_ = std::make_shared<FileReader>(std::move(stream));
 #if REGML_DSI
-    package.reader_->fd = ::open(path.string().c_str(), O_RDONLY);
+    package.reader_->path = path.string();
+    package.reader_->fd = ::open(package.reader_->path.c_str(), O_RDONLY);
 #endif
     package.size_ = static_cast<std::size_t>(length);
     package.parse(limits);
@@ -84,8 +76,7 @@ void Package::read_small(std::size_t offset, std::span<std::uint8_t> output) con
         std::scoped_lock lock(reader_->mutex);
         const bool cached = offset >= reader_->cache_offset &&
                             offset + output.size() <= reader_->cache_offset + reader_->cache_len;
-        std::size_t got = 0;
-        if (!cached && reader_->read_at(offset, output.data(), output.size(), got) && got == output.size())
+        if (!cached && reader_->read_at(offset, output.data(), output.size()))
             return;
     }
 #endif
@@ -116,13 +107,10 @@ void Package::read_into(std::size_t offset, std::span<std::uint8_t> output) cons
                 reader_->cache.resize(FileReader::kCacheSize);
             const auto to_read = std::min(FileReader::kCacheSize, size_ - offset);
 #if REGML_DSI
-            std::size_t fd_got = 0;
             reader_->cache_len = 0;
-            if (reader_->fd >= 0 && reader_->read_at(offset, reader_->cache.data(), to_read, fd_got)) {
-                if (fd_got < length)
-                    throw Error(ErrorKind::io, "could not read package range", offset);
+            if (reader_->read_at(offset, reader_->cache.data(), to_read)) {
                 reader_->cache_offset = offset;
-                reader_->cache_len = fd_got;
+                reader_->cache_len = to_read;
                 std::copy_n(reader_->cache.data(), length, output.data());
                 return;
             }
@@ -141,12 +129,8 @@ void Package::read_into(std::size_t offset, std::span<std::uint8_t> output) cons
         return;
     }
 #if REGML_DSI
-    std::size_t fd_got = 0;
-    if (reader_->fd >= 0 && reader_->read_at(offset, output.data(), length, fd_got)) {
-        if (fd_got != length)
-            throw Error(ErrorKind::io, "could not read package range", offset);
+    if (reader_->read_at(offset, output.data(), length))
         return;
-    }
 #endif
     stream.clear();
     stream.seekg(static_cast<std::streamoff>(offset));

@@ -1,6 +1,9 @@
 #include "ini.hpp"
 
 #include "error.hpp"
+#if REGML_DSI
+#include "platform/dsi/sd_read.hpp"
+#endif
 
 #include <cerrno>
 #include <cstdlib>
@@ -60,8 +63,15 @@ void IniFile::open_file(std::filesystem::path path) {
     path_ = std::move(path);
     sections_.clear();
     dirty_ = false;
+#if REGML_DSI
+    std::string contents;
+    // Not written back when it closes if it is there and could not be read: it would lose the rest.
+    if (dsi_read_file(path_.string().c_str(), contents) == DsiFileRead::failed)
+        path_.clear();
+#else
     std::ifstream file(path_);
     const std::string contents{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+#endif
     parse_contents(contents);
     opened_ = true;
 }

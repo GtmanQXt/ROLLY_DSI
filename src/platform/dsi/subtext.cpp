@@ -3,6 +3,7 @@
 #if REGML_BLOCKSDS
 #include "dsi_fontpack.hpp"
 #include "dsi_names.hpp"
+#include "platform/dsi/sd_read.hpp"
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -116,6 +117,7 @@ volatile std::uint16_t *screen() noexcept {
 
 struct State {
     int fd = -1;
+    std::string path;
     bool dialogue_on_top = false; // dialogos-arriba.txt next to data.win: keep the upper copy too
     bool title_menu = false;     // room_intromenu
     bool fallback_seen = false;  // a bytecode writer drew menu text this step
@@ -149,17 +151,7 @@ struct State {
     std::vector<std::size_t> reflow_index; // reflow's scratch
 
     bool read_at(std::uint32_t offset, void *dst, std::size_t bytes) noexcept {
-        if (::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0)
-            return false;
-        auto *p = static_cast<std::uint8_t *>(dst);
-        while (bytes > 0) {
-            const auto got = ::read(fd, p, bytes);
-            if (got <= 0)
-                return false;
-            p += got;
-            bytes -= static_cast<std::size_t>(got);
-        }
-        return true;
+        return dsi_read_at(fd, path.c_str(), offset, dst, bytes);
     }
     static std::uint16_t le16(const std::uint8_t *p) noexcept {
         return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
@@ -176,11 +168,15 @@ struct State {
         f.last_used = frame;
         if (f.loaded)
             return f.glyphs.empty() ? nullptr : &f;
-        f.loaded = true;
         f.index.fill(-1);
         const auto at = font_offsets[static_cast<std::size_t>(id)];
         std::uint8_t head[4];
-        if (!at || !read_at(at, head, sizeof head))
+        if (!at) {
+            f.loaded = true;
+            return nullptr;
+        }
+        // A read that fails, or no memory for the table: tried again the next time it is drawn.
+        if (!read_at(at, head, sizeof head))
             return nullptr;
         const auto count = le16(head);
         std::vector<std::uint8_t> table(static_cast<std::size_t>(count) * dsi_fontpack_glyph_bytes);
@@ -193,8 +189,10 @@ struct State {
             first = std::min(first, le32(e + 8));
             last = std::max(last, le32(e + 8) + bytes);
         }
-        if (count == 0 || last < first || last - first > 256 * 1024)
+        if (count == 0 || last < first || last - first > 256 * 1024) {
+            f.loaded = true;
             return nullptr;
+        }
         f.bits.resize(last - first);
         if (!read_at(first, f.bits.data(), f.bits.size())) {
             f.bits.clear();
@@ -211,6 +209,7 @@ struct State {
             glyph.bits = le32(e + 8) - first;
             f.index[e[0]] = static_cast<std::int16_t>(g);
         }
+        f.loaded = true;
         return &f;
     }
 
@@ -796,6 +795,7 @@ void dsi_subtext_init(const std::filesystem::path &dir) {
     try {
         auto state = std::make_unique<State>();
         state->fd = fd;
+        state->path = path;
         std::uint8_t head[dsi_fontpack_header_bytes];
         if (!state->read_at(0, head, sizeof head) ||
             std::memcmp(head, dsi_fontpack_magic.data(), dsi_fontpack_magic.size()) != 0) {

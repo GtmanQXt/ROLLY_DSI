@@ -6,6 +6,7 @@
 #include "platform/wii/gpu.hpp"
 #if REGML_DSI
 #include "platform/dsi/gpu.hpp"
+#include "platform/dsi/sd_read.hpp"
 #include "platform/dsi/turn.hpp"
 #include "platform/dsi/subtext.hpp"
 #include <fcntl.h>
@@ -602,7 +603,8 @@ GameAssets::GameAssets(const Package &package, const std::filesystem::path &dire
             }
         }
 #endif
-        if (!texpack_path.empty()) {
+        // Without the pack the game decodes PNGs, which a DSi hardly can: a failed read here is tried again.
+        for (int attempt = 0; attempt < 3 && dsi_texpack_path_.empty() && !texpack_path.empty(); ++attempt) {
             std::ifstream texpack(texpack_path, std::ios::binary | std::ios::ate);
             if (texpack) {
                 const auto end_pos = texpack.tellg();
@@ -1625,11 +1627,20 @@ bool GameAssets::read_dsi_gpu_region(const Region &r, std::vector<std::uint16_t>
                 dst[x] = row[static_cast<std::size_t>(x * step)];
         }
     } catch (const std::bad_alloc &) {
+        dsi_failed_page_ = r.page;
         return false;
     }
     w = kw;
     h = kh;
     return true;
+}
+// Said once: a pack or a data.win with a damaged picture would say it every frame.
+static void dsi_picture_left_out(int page, const char *why) {
+    static bool said = false;
+    if (said)
+        return;
+    said = true;
+    std::printf("Imagen sin leer p=%d: %s\n", page, why);
 }
 bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
                                                   int rx,
@@ -1652,27 +1663,19 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
     static std::string s_cached_texpack_path;
     static int s_texpack_fd = -1;
     const auto path_text = dsi_texpack_path_.string();
-    if (s_texpack_fd < 0 || s_cached_texpack_path != path_text) {
+    if (s_cached_texpack_path != path_text) {
         if (s_texpack_fd >= 0)
             ::close(s_texpack_fd);
-        s_texpack_fd = ::open(path_text.c_str(), O_RDONLY);
+        s_texpack_fd = -1;
         s_cached_texpack_path = path_text;
         dsi_texpack_ram_cache_clear();
     }
-    if (s_texpack_fd < 0)
+    dsi_failed_page_ = -1;
+    const auto read_at = [&](std::uint64_t offset, void *dst, std::size_t bytes) noexcept {
+        if (dsi_read_at(s_texpack_fd, s_cached_texpack_path.c_str(), offset, dst, bytes))
+            return true;
+        dsi_failed_page_ = page_id;
         return false;
-    const auto read_at = [](std::uint64_t offset, void *dst, std::size_t bytes) noexcept {
-        if (::lseek(s_texpack_fd, static_cast<off_t>(offset), SEEK_SET) < 0)
-            return false;
-        auto *p = static_cast<std::uint8_t *>(dst);
-        while (bytes > 0) {
-            const auto got = ::read(s_texpack_fd, p, bytes);
-            if (got <= 0)
-                return false;
-            p += got;
-            bytes -= static_cast<std::size_t>(got);
-        }
-        return true;
     };
     // Reads rh rows of rw texels whose first texel is at first_off, rows src_stride texels apart.
     const auto read_rows = [&](std::uint64_t first_off, std::size_t src_stride) {
@@ -1765,6 +1768,7 @@ bool GameAssets::read_dsi_texpack_region_rgb5a1(int page_id,
         return attempt();
     } catch (const std::bad_alloc &) {
         out.clear();
+        dsi_failed_page_ = page_id;
         return false;
     }
 }
@@ -1830,6 +1834,21 @@ bool GameAssets::read_dsi_texpack_region(int page_id,
 }
 #endif
 GameAssets::Page &GameAssets::load_page(int id) {
+#if REGML_DSI
+    // A page that cannot be read or decoded (the SD failed, or libpng ran out of memory, which it
+    // reports the same way) leaves its picture out until the next time it is drawn.
+    try {
+        return load_page_now(id);
+    } catch (const std::exception &error) {
+        dsi_picture_left_out(id, error.what());
+        evict_cpu_caches();
+        return pages_.at(static_cast<std::size_t>(id));
+    }
+#else
+    return load_page_now(id);
+#endif
+}
+GameAssets::Page &GameAssets::load_page_now(int id) {
     auto &page = pages_.at(static_cast<std::size_t>(id));
     if (!page.pixels.empty()) {
         page.last_used = ++page_cache_clock_;
@@ -1845,6 +1864,11 @@ GameAssets::Page &GameAssets::load_page(int id) {
         !dsi_texpack_path_.empty() && id >= 0 &&
         static_cast<std::size_t>(id) < dsi_texpack_pages_.size() &&
         dsi_texpack_pages_[static_cast<std::size_t>(id)].valid;
+#if REGML_DSI
+    // A pack of regions has no whole pages: this gave a blank one, kept as if it were the picture.
+    if (use_texpack && !dsi_texpack_rects_.empty())
+        return page;
+#endif
     const bool is_png = page.format == TextureFormat::png;
 #if REGML_WII
     if (!use_texpack && is_png && page.external_file.empty()) {
@@ -3092,6 +3116,27 @@ void GameAssets::rectangle(Canvas &canvas, double x1, double y1, double x2, doub
                      outline);
 }
 const GameAssets::Page &GameAssets::region_pixels(const Region &r, int &source_x, int &source_y) {
+#if REGML_DSI
+    // The pack has this region and its read has just failed: data.win's PNG would need more memory
+    // and a second of the same SD. The picture is left out, and read again the next time.
+    if (r.page >= 0 && r.page == dsi_failed_page_) {
+        dsi_failed_page_ = -1;
+        dsi_picture_left_out(r.page, "texpack");
+        release_scratch_region();
+        return scratch_region_;
+    }
+    try {
+        return region_pixels_now(r, source_x, source_y);
+    } catch (const std::exception &error) {
+        dsi_picture_left_out(r.page, error.what());
+        evict_cpu_caches();
+        return scratch_region_;
+    }
+#else
+    return region_pixels_now(r, source_x, source_y);
+#endif
+}
+const GameAssets::Page &GameAssets::region_pixels_now(const Region &r, int &source_x, int &source_y) {
     source_x = r.x;
     source_y = r.y;
     constexpr std::size_t budget = region_cache_limit_;

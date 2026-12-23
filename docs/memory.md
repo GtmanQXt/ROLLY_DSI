@@ -728,3 +728,18 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
   other picture, average 24.2 -> 22.5 ms (100), 33.7 -> 30.3 (101), 29.2 -> 24.2 (255), 25.6 -> 21.5 (256). Worked out from
   those, the slowest ten seconds go from 69 to 77 %, 73 to 81 %, 76 to 93 % and 90 to 99 % of full speed. The pacing
   itself (`present`) only runs on a console: not tested there yet.
+
+## v81
+
+- A picture that cannot be read no longer closes the game. When a read of the texpack failed, or there was no
+  memory for it, the picture was decoded from data.win's PNG; that failed too and ended the game with "streamed
+  texture PNG decode failed" (libpng gives the same error for both). Now the picture is left out and read again the
+  next time it is drawn.
+- `src/platform/dsi/sd_read.hpp`: a failed read from the SD opens the file again and goes on, up to three times, for
+  data.win and the three packs. The texpack's header, read once at the start, is tried three times.
+- Saves and `.ini` files are read whole, going on from the byte where a read failed. A stream took the failure for the
+  end of the file: the game could load an empty save, send the player to the dog's room and write over file9. A save
+  that cannot be read at all stops the game with a message; an `.ini` that cannot is not written over.
+- Checked in the simulator with one read in three failing: pictures and loaded save equal to a run without failures.
+  With every picture's read failing, the game goes on without them and they come back. With every read of every file
+  failing (the card gone), it still stops.

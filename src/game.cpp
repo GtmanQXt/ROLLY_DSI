@@ -29,6 +29,7 @@
 #include "platform/wii/host.hpp"
 #endif
 #if REGML_DSI
+#include "platform/dsi/sd_read.hpp"
 #include "platform/dsi/gpu.hpp"
 #include "platform/dsi/fast_stack.hpp"
 #include "platform/dsi/subtext.hpp"
@@ -3200,7 +3201,7 @@ struct GameSession::Impl {
     int next_ds = 0;
     int next_buffer = 1, next_async_request = 1, next_delayed_call = 1;
     int next_particle_type = 1, next_particle_system = 1, next_particle_emitter = 1, next_audio_emitter = 1;
-    std::unordered_map<int, std::unique_ptr<std::fstream>> files;
+    std::unordered_map<int, std::unique_ptr<std::iostream>> files;
     int next_file = 0;
     std::filesystem::path save_dir;
     IniFile ini;
@@ -17063,7 +17064,7 @@ struct GameSession::Impl {
                 return std::int32_t{-1};
             }
             jump_17: // gen-jump
-            auto text_file = [&](std::size_t index) -> std::fstream * {
+            auto text_file = [&](std::size_t index) -> std::iostream * {
                 if (index >= args.size())
                     throw Error(ErrorKind::vm, "missing built-in argument");
                 const auto found = files.find(static_cast<int>(value_number(args[index])));
@@ -17223,21 +17224,40 @@ struct GameSession::Impl {
                 const auto mode = is_read                           ? std::ios::in
                                   : name == "file_text_open_append" ? std::ios::out | std::ios::app
                                                                     : std::ios::out | std::ios::trunc;
-                std::unique_ptr<std::fstream> file;
+                std::unique_ptr<std::iostream> file;
+#if REGML_DSI
+                // The whole file at once, so that a read the SD fails is done again (dsi_read_file).
+                const auto open_read = [](const std::filesystem::path &path) {
+                    std::string contents;
+                    const auto result = dsi_read_file(path.string().c_str(), contents);
+                    // Undertale takes an empty save for one tampered with, and writes over it.
+                    if (result == DsiFileRead::failed)
+                        throw Error(ErrorKind::io, "la SD no deja leer " + path.string());
+                    if (result == DsiFileRead::ok)
+                        return std::make_unique<std::stringstream>(std::move(contents));
+                    auto none = std::make_unique<std::stringstream>();
+                    none->setstate(std::ios::failbit);
+                    return none;
+                };
+#else
+                const auto open_read = [mode](const std::filesystem::path &path) {
+                    return std::make_unique<std::fstream>(path, mode);
+                };
+#endif
                 if (!is_read) {
                     file = std::make_unique<std::fstream>(save_path(requested_text), mode);
                 } else if (is_absolute_or_device_path(requested, requested_text)) {
-                    file = std::make_unique<std::fstream>(requested, mode);
+                    file = open_read(requested);
                 } else if (requested.has_parent_path()) {
-                    file = std::make_unique<std::fstream>(requested, mode);
+                    file = open_read(requested);
                     if (!*file)
-                        file = std::make_unique<std::fstream>(game_dir / requested, mode);
+                        file = open_read(game_dir / requested);
                 } else {
-                    file = std::make_unique<std::fstream>(save_path(requested_text), mode);
+                    file = open_read(save_path(requested_text));
                     if (!*file) {
-                        file = std::make_unique<std::fstream>(requested, mode);
+                        file = open_read(requested);
                         if (!*file)
-                            file = std::make_unique<std::fstream>(game_dir / requested, mode);
+                            file = open_read(game_dir / requested);
                     }
                 }
                 if (!*file)
