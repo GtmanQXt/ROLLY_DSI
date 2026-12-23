@@ -24241,7 +24241,9 @@ struct GameSession::Impl {
                         if (animated_sprite >= 0
 #if REGML_BLOCKSDS
                             && !dsi_hide_portrait(i->object, animated_sprite) &&
-                            !(dsi_battle_routing && !draw_layer && drawn_out_of_window(*i, animated_sprite))
+                            !(dsi_battle_routing && !draw_layer &&
+                              (dsi_battle_skip ? !dsi_subtext_is_face(animated_sprite)
+                                               : drawn_out_of_window(*i, animated_sprite)))
 #endif
                         )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,

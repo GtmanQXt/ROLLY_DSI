@@ -2,6 +2,7 @@
 #include "game.hpp"
 #include "gpu.hpp"
 #include "fast_stack.hpp"
+#include "subtext.hpp"
 
 #if REGML_DSI
 #include <algorithm>
@@ -225,6 +226,19 @@ void DsiVideoWindow::present(const Canvas &canvas) {
     {
         const double hz = std::max(1.0, target_fps_ * std::max(1.0, speed_multiplier_));
         const double slot_ms = 1000.0 / hz;
+#if REGML_BLOCKSDS
+        // In a battle's attacks a late game catches up: steps that skip a picture (dsi_battle_skip)
+        // do not wait while it is behind, up to 40 ms (a file's read is not made up for).
+        const auto now = static_cast<std::uint16_t>(TIMER0_DATA - static_cast<std::uint16_t>(frame_start_ticks_));
+        const int behind = dsi_frame_late + static_cast<int>(now) - static_cast<int>(slot_ms * 32.7285);
+        if (dsi_battle_on() && dsi_frame_late > 0 && behind >= 0) {
+            dsi_frame_late = std::min(behind, 1309);
+            frame_start_ticks_ = TIMER0_DATA;
+            dsi_gpu_presented();
+            return;
+        }
+        dsi_frame_late = dsi_battle_on() ? std::clamp(behind, 0, 1309) : 0;
+#endif
         const std::uint16_t elapsed = static_cast<std::uint16_t>(TIMER0_DATA - static_cast<std::uint16_t>(frame_start_ticks_));
         if (static_cast<double>(elapsed) < slot_ms * 32.7285) {
             swiWaitForVBlank();

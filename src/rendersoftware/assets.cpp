@@ -3768,6 +3768,8 @@ void GameAssets::draw_sprite(Canvas &canvas,
         return;
 #endif
 #if REGML_BLOCKSDS
+    if (dsi_battle_routing && dsi_battle_skip)
+        return;
     if (dsi_battle_routing && dsi_battle_on() &&
         draw_battle_region(r, r.tx - spr.ox, r.ty - spr.oy, x, y, sx, sy, angle, color, alpha))
         return;
@@ -4305,6 +4307,8 @@ void GameAssets::draw_sprite_part(Canvas &canvas,
 #if REGML_BLOCKSDS
     // A part drawn by an instance that belongs to the lower battle window (Toriel's hands, cut
     // at the box's border) goes through blit, which sends it below.
+    if (dsi_battle_routing && dsi_battle_skip)
+        return;
     const bool part_below = dsi_battle_routing && dsi_battle_on();
 #else
     constexpr bool part_below = false;

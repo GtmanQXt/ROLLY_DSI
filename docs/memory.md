@@ -717,3 +717,14 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - That page also lost its last line, the options themselves, when they were two lines long: the lower screen took its
   letters for menu text. They now go where the dialogue's do.
 - The last space of a choice no longer makes the text box a line taller.
+
+## v80
+
+- In a battle's attacks, a game more than 3 ms late leaves out a step's picture of the lower screen
+  (`dsi_battle_skip`): bullets, box and heart move and hit as always, and the last picture stays. Never two steps running,
+  and never while the game keeps up. `DsiVideoWindow::present` keeps the lateness (`dsi_frame_late`, up to 40 ms) and does
+  not wait for the screen until it is made up. The upper screen is drawn every step.
+- Simulated, 2000 frames, groups 101 and 255 run the same instructions with and without it. Leaving out every
+  other picture, average 24.2 -> 22.5 ms (100), 33.7 -> 30.3 (101), 29.2 -> 24.2 (255), 25.6 -> 21.5 (256). Worked out from
+  those, the slowest ten seconds go from 69 to 77 %, 73 to 81 %, 76 to 93 % and 90 to 99 % of full speed. The pacing
+  itself (`present`) only runs on a console: not tested there yet.

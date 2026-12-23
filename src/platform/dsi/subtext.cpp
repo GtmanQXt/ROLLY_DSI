@@ -1365,7 +1365,12 @@ Box battle_box_compute(double x, double y, double ww, double wh, double angle) n
 }
 } // namespace
 
+bool dsi_battle_skip = false;
+int dsi_frame_late = 0;
+
 void dsi_battle_set(bool on, double left, double top, double right, double bottom) noexcept {
+    const bool skipped = dsi_battle_skip, was_on = g_battle.on;
+    dsi_battle_skip = false;
     auto *s = g_state;
     if (!s || s->dialogue_on_top)
         on = false;
@@ -1418,6 +1423,11 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
     g_battle.sy16 = static_cast<std::int32_t>(g_battle.sy * 65536);
     g_battle.scale30 = static_cast<std::int32_t>(g_battle.scale * 1073741824.0);
     g_battle.inverse24 = static_cast<std::int32_t>(std::min(16777216.0 / g_battle.scale, 2147483647.0));
+    // More than 3 ms behind: this step's picture is left out. The text's redraws need the window whole.
+    if (was_on && !skipped && !s->force_redraw && dsi_frame_late > 98) {
+        dsi_battle_skip = true;
+        return;
+    }
     // The rows drawn last step (the buffer is all black but for them).
     if (g_battle.top < g_battle.bottom)
         std::memset(g_battle.buf.data() + g_battle.top * kWidth, 0,
@@ -1432,7 +1442,7 @@ bool dsi_battle_on() noexcept {
 }
 
 bool dsi_battle_covers(double x, double y, double world_w, double world_h, double angle) noexcept {
-    if (!g_battle.on || !std::isfinite(x + y + world_w + world_h + angle))
+    if (!g_battle.on || dsi_battle_skip || !std::isfinite(x + y + world_w + world_h + angle))
         return false;
     const auto b = battle_box(x, y, world_w, world_h, angle);
     return b.right > 0 && b.bottom > 0 && b.left < kWidth && b.top < 192;
@@ -2036,7 +2046,7 @@ bool dsi_battle_reaches(int left, int top, int right, int bottom) noexcept {
 // floats, most of a turn's frame when there are many.)
 __attribute__((target("arm"))) int dsi_battle_place(int tw, int th, int ox, int oy, double x, double y, double sx, double sy,
                                                     double angle) noexcept {
-    if (!g_battle.on)
+    if (!g_battle.on || dsi_battle_skip)
         return 0;
     bool bad = false;
     const std::int32_t px = battle_fix(x, bad), py = battle_fix(y, bad), fx = battle_fix(sx, bad), fy = battle_fix(sy, bad);
@@ -2406,7 +2416,7 @@ void dsi_battle_behind(bool on) noexcept {
 }
 void dsi_battle_rect(double left, double top, double right, double bottom, bool outline, unsigned rgb,
                      double alpha) noexcept {
-    if (!g_battle.on || !std::isfinite(left + top + right + bottom))
+    if (!g_battle.on || dsi_battle_skip || !std::isfinite(left + top + right + bottom))
         return;
     if (left > right)
         std::swap(left, right);
@@ -2427,14 +2437,14 @@ void dsi_battle_rect(double left, double top, double right, double bottom, bool 
 }
 
 void dsi_battle_line(double x1, double y1, double x2, double y2, double width, unsigned rgb, double alpha) noexcept {
-    if (!g_battle.on || !std::isfinite(x1 + y1 + x2 + y2 + width))
+    if (!g_battle.on || dsi_battle_skip || !std::isfinite(x1 + y1 + x2 + y2 + width))
         return;
     battle_line_px(x1, y1, x2, y2, std::fabs(width) * g_battle.scale, rgb, alpha);
 }
 
 void dsi_battle_triangle(double x1, double y1, double x2, double y2, double x3, double y3, bool outline,
                          unsigned rgb, double alpha) noexcept {
-    if (!g_battle.on || !std::isfinite(x1 + y1 + x2 + y2 + x3 + y3))
+    if (!g_battle.on || dsi_battle_skip || !std::isfinite(x1 + y1 + x2 + y2 + x3 + y3))
         return;
     if (outline) {
         battle_line_px(x1, y1, x2, y2, 1, rgb, alpha);
@@ -2449,7 +2459,7 @@ void dsi_battle_triangle(double x1, double y1, double x2, double y2, double x3, 
 
 void dsi_battle_ellipse(double left, double top, double right, double bottom, bool outline, unsigned rgb,
                         double alpha) noexcept {
-    if (!g_battle.on || !std::isfinite(left + top + right + bottom))
+    if (!g_battle.on || dsi_battle_skip || !std::isfinite(left + top + right + bottom))
         return;
     constexpr int kSides = 24;
     const double cx = (left + right) / 2, cy = (top + bottom) / 2;
@@ -2550,6 +2560,8 @@ bool dsi_subtext_active() noexcept {
 void dsi_subtext_release_console() noexcept {}
 void dsi_battle_set(bool, double, double, double, double) noexcept {}
 bool dsi_battle_on() noexcept { return false; }
+bool dsi_battle_skip = false;
+int dsi_frame_late = 0;
 bool dsi_battle_routing = false;
 bool dsi_menu_routing = false;
 bool dsi_menu_hidden = false;

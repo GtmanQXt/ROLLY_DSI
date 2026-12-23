@@ -84,6 +84,11 @@ bool dsi_menu_sprite(int sprite, unsigned frame, double x, double y) noexcept;
 // above it. Called once a step before the instances draw; on = false gives the screen back to the text.
 void dsi_battle_set(bool on, double left, double top, double right, double bottom) noexcept;
 bool dsi_battle_on() noexcept;
+// True for a step whose picture of the lower battle window is left out (the last one stays), as the
+// game runs late: bullets, box and heart move on, unseen. Never two steps running.
+extern bool dsi_battle_skip;
+// How late the game runs, in ticks of TIMER0 (32.73 a millisecond): kept by DsiVideoWindow::present.
+extern int dsi_frame_late;
 // Set while an instance that belongs below (not an enemy, the menu or a text) draws.
 extern bool dsi_battle_routing;
 // Whether a sprite drawn at room (x, y), world_w by world_h, turned by angle degrees, shows in
