@@ -363,15 +363,126 @@ struct VariableStoreHash {
         return static_cast<std::size_t>(hash ^ (hash >> 15));
     }
 };
+// Where the DSi keeps every variable. A node of the table below was 40 bytes in a block of its own
+// of 48, and its value lay across two lines of the cache as often as not; half of a busy frame was
+// waiting for main RAM. Here a node is 32 bytes, a line of the cache, with no block header: from
+// slabs of 2 KB, given back to the heap when nothing is left in one.
+#if REGML_DSI || defined(REGML_VARIABLE_POOL)
+#define REGML_POOLED_VARIABLES 1
+} // namespace regml
+template <> struct std::__detail::_Hash_node_value<std::pair<const std::string_view, regml::Value>, true>
+    : std::__detail::_Hash_node_code_cache<true> {
+    // The library's, with the hash next to the link instead of after the value. Aligned as the
+    // two are, so that nothing is left between: the slabs align the whole.
+    using value_type = std::pair<const std::string_view, regml::Value>;
+    alignas(std::size_t) unsigned char storage[sizeof(value_type)];
+    [[gnu::always_inline]] value_type *_M_valptr() noexcept { return reinterpret_cast<value_type *>(storage); }
+    [[gnu::always_inline]] const value_type *_M_valptr() const noexcept {
+        return reinterpret_cast<const value_type *>(storage);
+    }
+    [[gnu::always_inline]] value_type &_M_v() noexcept { return *_M_valptr(); }
+    [[gnu::always_inline]] const value_type &_M_v() const noexcept { return *_M_valptr(); }
+};
+namespace regml {
+void *variable_slab_new();                 // kVariableSlab bytes less a heap header, aligned to kVariableSlab
+void variable_slab_delete(void *) noexcept;
+constexpr std::size_t kVariableSlab = 2048;
+template <std::size_t Size> class VariablePool {
+    static_assert(Size % 16 == 0);
+    struct Slab {
+        Slab *previous, *next; // of those with room
+        void *freed;
+        std::uint16_t used, fresh; // nodes in use; nodes given out at least once
+    };
+    static constexpr std::size_t kFirst = (sizeof(Slab) + 31) & ~std::size_t{31};
+    static constexpr unsigned kNodes = static_cast<unsigned>((kVariableSlab - 16 - kFirst) / Size);
+    static inline Slab *open_ = nullptr;
+    static inline unsigned empty_ = 0; // slabs with nothing in them, kept
+    static void link(Slab *slab) noexcept {
+        slab->previous = nullptr;
+        slab->next = open_;
+        if (open_)
+            open_->previous = slab;
+        open_ = slab;
+    }
+    static void unlink(Slab *slab) noexcept {
+        (slab->previous ? slab->previous->next : open_) = slab->next;
+        if (slab->next)
+            slab->next->previous = slab->previous;
+    }
+
+  public:
+    [[gnu::noinline]] static void *take() {
+        if (!open_) {
+            auto *const slab = static_cast<Slab *>(variable_slab_new());
+            slab->freed = nullptr;
+            slab->used = slab->fresh = 0;
+            link(slab);
+            ++empty_;
+        }
+        Slab *const slab = open_;
+        void *node = slab->freed;
+        if (node)
+            slab->freed = *static_cast<void **>(node);
+        else
+            node = reinterpret_cast<unsigned char *>(slab) + kFirst + slab->fresh++ * Size;
+        if (slab->used++ == 0)
+            --empty_;
+        if (slab->used == kNodes)
+            unlink(slab);
+        return node;
+    }
+    [[gnu::noinline]] static void give(void *node) noexcept {
+        auto *const slab = reinterpret_cast<Slab *>(reinterpret_cast<std::uintptr_t>(node) & ~(kVariableSlab - 1));
+        *static_cast<void **>(node) = slab->freed;
+        slab->freed = node;
+        if (slab->used-- == kNodes)
+            link(slab);
+        if (slab->used == 0) {
+            if (empty_ >= 2) {
+                unlink(slab);
+                variable_slab_delete(slab);
+            } else {
+                ++empty_;
+            }
+        }
+    }
+};
+template <class T> struct VariableAllocator {
+    using value_type = T;
+    using is_always_equal = std::true_type;
+    using propagate_on_container_move_assignment = std::true_type;
+    VariableAllocator() = default;
+    template <class U> VariableAllocator(const VariableAllocator<U> &) noexcept {}
+    T *allocate(std::size_t count) {
+        if constexpr (sizeof(T) > sizeof(void *))
+            if (count == 1)
+                return static_cast<T *>(VariablePool<sizeof(T)>::take());
+        return static_cast<T *>(::operator new(count * sizeof(T)));
+    }
+    void deallocate(T *at, std::size_t count) noexcept {
+        if constexpr (sizeof(T) > sizeof(void *))
+            if (count == 1)
+                return VariablePool<sizeof(T)>::give(at);
+        ::operator delete(at);
+    }
+    template <class U> bool operator==(const VariableAllocator<U> &) const noexcept { return true; }
+};
+#else
+template <class T> using VariableAllocator = std::allocator<T>;
+#endif
 // The unordered_map's own table, with power-of-two buckets: a mask finds the bucket where the
 // usual prime count needs a division, a library call on the DSi's ARM9 (2 ms a frame in rainy
 // rooms, every variable lookup pays it).
 using VariableStoreTable =
     std::_Hashtable<std::string_view, std::pair<const std::string_view, Value>,
-                    std::allocator<std::pair<const std::string_view, Value>>, std::__detail::_Select1st,
+                    VariableAllocator<std::pair<const std::string_view, Value>>, std::__detail::_Select1st,
                     std::equal_to<>, VariableStoreHash, std::__detail::_Mask_range_hashing,
                     std::__detail::_Default_ranged_hash, std::__detail::_Power2_rehash_policy,
                     std::__detail::_Hashtable_traits<true, false, true>>;
+#if REGML_DSI
+static_assert(sizeof(std::__detail::_Hash_node<std::pair<const std::string_view, Value>, true>) == 32);
+#endif
 class VariableStore : public VariableStoreTable {
     using Base = VariableStoreTable;
     // callers can copy stores out of a session, so keep the shared key strings

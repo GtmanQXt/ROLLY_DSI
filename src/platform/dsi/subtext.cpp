@@ -243,6 +243,17 @@ struct State {
     }
 
     int find_face(std::uint32_t sprite) const noexcept {
+        // Bullets ask twice each, and most follow one of the same sprite.
+        if (sprite == asked_sprite && faces.size() == asked_faces)
+            return asked_answer;
+        asked_sprite = sprite;
+        asked_faces = faces.size();
+        return asked_answer = look_for_face(sprite);
+    }
+    mutable std::uint32_t asked_sprite = 0xFFFFFFFF;
+    mutable std::size_t asked_faces = 0;
+    mutable int asked_answer = -1;
+    int look_for_face(std::uint32_t sprite) const noexcept {
         const auto it = std::lower_bound(faces.begin(), faces.end(), sprite,
                                          [](const FaceSprite &f, std::uint32_t s) { return f.sprite < s; });
         return it != faces.end() && it->sprite == sprite ? static_cast<int>(it - faces.begin()) : -1;
@@ -2041,9 +2052,16 @@ __attribute__((target("arm"))) void battle_raster(const unsigned short *texels, 
                 continue;
             std::int32_t u = ru + k0 * du_dx, v = rv + k0 * dv_dx;
             std::uint8_t *out = buf + dy * kWidth;
-            for (int dx = left + k0; dx < left + k1; ++dx, u += du_dx, v += dv_dx) {
-                if (Dither && ((dx ^ dy) & 1))
-                    continue;
+            // Faded: every other pixel, the ones whose column is odd or even as the row is.
+            int dx = left + k0;
+            if (Dither && ((dx ^ dy) & 1)) {
+                ++dx;
+                u += du_dx;
+                v += dv_dx;
+            }
+            constexpr int kStep = Dither ? 2 : 1;
+            const std::int32_t u_step = du_dx * kStep, v_step = dv_dx * kStep;
+            for (; dx < left + k1; dx += kStep, u += u_step, v += v_step) {
                 const unsigned t = texels[(v >> 16) * stride + (u >> 16)];
                 if (!(t & 0x8000))
                     continue;
@@ -2065,13 +2083,17 @@ __attribute__((target("arm"))) void battle_raster(const unsigned short *texels, 
         // Not turned (Asriel's rainbow strips, faded or tinted bullets): the texel column of each
         // pixel column is the same on every row, so the columns inside the texture are found
         // once, and the colour goes through three small tables instead of a tint per pixel.
-        std::uint8_t lut_r[32], lut_g[32], lut_b[32];
+        static std::uint8_t lut_r[32], lut_g[32], lut_b[32];
+        static unsigned lut_tint = 0xFFFFFFFF; // the tint they were worked out for (24 bits: none yet)
+        const unsigned wanted = tint & 0xFFFFFF;
+        if (lut_tint != wanted)
         for (unsigned k = 0; k < 32; ++k) {
             const unsigned r = tinted ? k * tr >> 8 : k, g = tinted ? k * tg >> 8 : k, bl = tinted ? k * tb >> 8 : k;
             lut_r[k] = static_cast<std::uint8_t>((r >> 2) << 5);
             lut_g[k] = static_cast<std::uint8_t>((g >> 2) << 2);
             lut_b[k] = static_cast<std::uint8_t>(bl >> 3);
         }
+        lut_tint = wanted;
         // Pixel columns whose u is in [0, limit_u); u falls along the row when mirrored.
         int k0 = 0, k1 = right - left;
         if (!battle_span(row_u, du_dx, limit_u, k0, k1))
@@ -2227,9 +2249,9 @@ __attribute__((target("arm"))) void dsi_battle_put(const unsigned short *texels,
         int texels = 0;
         std::int32_t size = 0, ratio = 0;
     };
-    static Ratio ratios[16];
+    static Ratio ratios[128]; // each of Asgore's embers has a size of its own
     const auto ratio = [](int count, std::int32_t size) {
-        auto &slot = ratios[(static_cast<unsigned>(size >> 12) ^ static_cast<unsigned>(size >> 17) ^ static_cast<unsigned>(count)) & 15u];
+        auto &slot = ratios[(static_cast<unsigned>(size) ^ static_cast<unsigned>(count) << 7) * 2654435761u >> 25];
         if (slot.texels != count || slot.size != size)
             slot = {count, size, static_cast<std::int32_t>(std::clamp<std::int64_t>((static_cast<std::int64_t>(count) << 36) / size,
                                                                                    -0x7FFFFFFF, 0x7FFFFFFF))};

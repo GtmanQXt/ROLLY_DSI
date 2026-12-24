@@ -820,6 +820,7 @@ struct Instance {
     std::uint32_t geometry_serial = 0; // bumped whenever x, y, sprite, mask, scale or angle change
     bool alive = true, outside_room = false, deactivated = false, manual_depth = false, destroying = false;
     bool spatial_large = false, frame_visible = false;
+    std::uint8_t seen_below = 0; // steps to go before asking again if the battle window shows it
     bool still = false; // a wall whose motion step changes nothing (see Impl::is_wall)
     VariableStore vars;
     CachedVars cached_vars;
@@ -2898,6 +2899,56 @@ struct GameSession::Impl {
         std::size_t order = 0;
     };
     std::vector<DrawEntry> draw_entries;
+    std::vector<DrawEntry> dealt_entries;
+    // Sorts draw_entries, listed in instance order; false (untouched) when they have many depths.
+    template <class Before>
+    [[gnu::noinline]] bool deal_draw_order(const Before &before) {
+        struct Pile {
+            DrawEntry first;
+            std::uint32_t count, at;
+        };
+        constexpr std::size_t kPiles = 24;
+        if (draw_entries.size() < 48 || draw_entries.size() > 4096)
+            return false;
+        std::array<Pile, kPiles> piles;
+        std::array<std::uint8_t, kPiles> sorted;
+        std::size_t used = 0, last = 0;
+        const auto pile_of = [&](const DrawEntry &entry) {
+            const auto same = [&](std::size_t k) {
+                return piles[k].first.key == entry.key && piles[k].first.manual_depth == entry.manual_depth;
+            };
+            if (last < used && same(last))
+                return last;
+            for (std::size_t k = 0; k < used; ++k)
+                if (same(k))
+                    return last = k;
+            return used;
+        };
+        for (const auto &entry : draw_entries) {
+            const auto k = pile_of(entry);
+            if (k == used) {
+                if (used == kPiles)
+                    return false;
+                piles[used++] = {entry, 0, 0};
+                last = k;
+            }
+            ++piles[k].count;
+        }
+        for (std::size_t k = 0; k < used; ++k)
+            sorted[k] = static_cast<std::uint8_t>(k);
+        std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(used),
+                  [&](std::uint8_t a, std::uint8_t b) { return before(piles[a].first, piles[b].first); });
+        std::uint32_t at = 0;
+        for (std::size_t k = 0; k < used; ++k) {
+            piles[sorted[k]].at = at;
+            at += piles[sorted[k]].count;
+        }
+        dealt_entries.resize(draw_entries.size());
+        for (const auto &entry : draw_entries)
+            dealt_entries[piles[pile_of(entry)].at++] = entry;
+        dealt_entries.swap(draw_entries);
+        return true;
+    }
     std::vector<LayerVisualEntry> layer_visuals;
     std::vector<ParticleVisualEntry> particle_visuals;
     std::vector<std::array<int, 3>> active_particle_streams;
@@ -7986,6 +8037,20 @@ struct GameSession::Impl {
                !dsi_subtext_is_face(sprite);
     }
 #endif
+#if REGML_BLOCKSDS
+    // The same, asked again only every eighth step of a bullet that was in the window: drawing one
+    // that has just left it finds nothing to draw.
+    bool battle_leaves_out(Instance &instance, int sprite) {
+        if (instance.seen_below) {
+            --instance.seen_below;
+            return false;
+        }
+        if (drawn_out_of_window(instance, sprite))
+            return true;
+        instance.seen_below = 7;
+        return false;
+    }
+#endif
     // Of heart_list: true when none can touch it, in whole numbers (hundreds of flames ask, and
     // software floats took 24 us for each).
     bool nowhere_near_heart(const InstancePtr &self) {
@@ -9100,10 +9165,25 @@ struct GameSession::Impl {
         if (!native_plain(*cv.x) || !native_plain(*cv.y))
             return false;
         native_add_int(*v[0], 1);
-        const Value wave = native_arith('/', *v[0], *v[1]);
-        *cv.x = value_number(*cv.x) + flame_sin(value_number(wave)) * value_number(*v[2]);
+        // The helix's flames all count from 0: a row of them has the same s.
+        static struct Wave {
+            double s = 0, sv = 0, sine = 0;
+            bool known = false;
+        } waves[64];
+        double sine = 0;
+        const double s_now = value_number(*v[0]), sv = value_number(*v[1]);
+        const auto s_bits = std::bit_cast<std::uint64_t>(s_now), sv_bits = std::bit_cast<std::uint64_t>(sv);
+        auto &wave = waves[static_cast<std::uint32_t>(s_bits >> 32 ^ s_bits) * 2654435761u >> 26];
+        if (wave.known && std::bit_cast<std::uint64_t>(wave.s) == s_bits && std::bit_cast<std::uint64_t>(wave.sv) == sv_bits) {
+            sine = wave.sine;
+        } else {
+            sine = flame_sin(value_number(native_arith('/', *v[0], *v[1])));
+            wave = {s_now, sv, sine, true};
+        }
+        *cv.x = value_number(*cv.x) + sine * value_number(*v[2]);
         native_geometry_write(*self);
-        if (bcmp(value_number(*cv.y), value_number(*height) + 100, 6))
+        if (!surely_below(value_number(*cv.y), value_number(*height)) &&
+            bcmp(value_number(*cv.y), value_number(*height) + 100, 6))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         const bool hit = native_touches_heart(self);
         if (hit) {
@@ -9363,11 +9443,25 @@ struct GameSession::Impl {
         note_instance_geometry_write(&self->vars, "image_angle");
         return true;
     }
+    EngineRefCache turntimer_ref;
+    // engine_ref for the game's global variables.
+    Value *global_ref(EngineRefCache &cache, std::string_view key) {
+        if (cache.serial == globals.serial() && (cache.value || cache.size == globals.size()))
+            return cache.value;
+        const auto found = globals.find(key);
+        cache = {globals.serial(), globals.size(), found == globals.end() ? nullptr : &found->second};
+        return cache.value;
+    }
+    // a < b for a b above 0, from the bits: hundreds of bullets ask, and nearly all are.
+    static bool surely_below(double a, double b) {
+        const auto x = std::bit_cast<std::int64_t>(a), y = std::bit_cast<std::int64_t>(b);
+        return y > 0 && x < y;
+    }
     [[gnu::noinline]] bool native_turntimer_end_step(const InstancePtr &self) {
-        const auto timer = globals.find("turntimer");
-        if (timer == globals.end() || !native_plain(timer->second))
+        const Value *const timer = global_ref(turntimer_ref, "turntimer");
+        if (!timer || !native_plain(*timer))
             return false;
-        if (native_compare(timer->second, Value{std::int32_t{0}}, 1))
+        if (std::signbit(value_number(*timer)) && native_compare(*timer, Value{std::int32_t{0}}, 1))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
         return true;
     }
@@ -10331,6 +10425,13 @@ struct GameSession::Impl {
             return false;
         if (static_cast<std::size_t>(code) < battle_index.size() && battle_index[static_cast<std::size_t>(code)])
             return (this->*battle_events[battle_index[static_cast<std::size_t>(code)] - 1U])(self);
+        // Asgore's fire and embers, hundreds of events a step: not at the end of the chain.
+        if (code == native_sinefire_code)
+            return native_sinefire_step(self);
+        if (code == native_turntimer_code)
+            return native_turntimer_end_step(self);
+        if (code == native_orangeparticle_code)
+            return native_orangeparticle_step(self);
         if (code == native_lavadraw_code)
             return native_lavawaver_draw(self);
         if (code == native_conveyor_code)
@@ -10353,10 +10454,6 @@ struct GameSession::Impl {
             return native_snowfloor_draw(self);
         if (code == native_antiwaver_code)
             return native_antiwaver_draw(self);
-        if (code == native_sinefire_code)
-            return native_sinefire_step(self);
-        if (code == native_orangeparticle_code)
-            return native_orangeparticle_step(self);
         if (code == native_cfire_code)
             return native_cfire_step(self);
         if (code == native_butterfly_code)
@@ -10403,8 +10500,6 @@ struct GameSession::Impl {
             return native_specialtile_draw(self);
         if (code == native_angle_copy_code)
             return native_angle_copy(self);
-        if (code == native_turntimer_code)
-            return native_turntimer_end_step(self);
         if (code == native_ultimadraw_code)
             return native_ultimabullet_draw(self);
         if (code == native_strangetangle_code)
@@ -24144,7 +24239,11 @@ struct GameSession::Impl {
                 // an insertion sort is then a pass with a few moves, where std::sort moved every
                 // entry. A fresh list starts in instance order: std::sort.
                 if (rebuild_draw_order) {
-                    std::sort(draw_entries.begin(), draw_entries.end(), before);
+                    // A battle's hundreds of bullets have a few depths between them: the list is dealt
+                    // out by depth, each in instance order. Bullets that come and go made this a sort
+                    // from nothing nearly every frame.
+                    if (!deal_draw_order(before))
+                        std::sort(draw_entries.begin(), draw_entries.end(), before);
                 } else {
                     // Far from sorted after all (many moves): std::sort the rest of the way.
                     std::size_t moves = 0;
@@ -24278,6 +24377,11 @@ struct GameSession::Impl {
             if (dsi_menu_objects.size() != objects.size())
                 dsi_menu_find();
 #endif
+            // The depth the world's pictures were last drawn up to: nothing is left for the next
+            // instance of the same depth.
+            std::uint64_t world_key = 0;
+            bool world_known = false;
+            std::size_t world_tiles = 0;
             for (auto &entry : draw_entries) {
                 const auto &i = snapshot[entry.order];
                 if (i->alive && !i->deactivated && i->frame_visible) {
@@ -24295,7 +24399,12 @@ struct GameSession::Impl {
                     }
                     if (draw_layer)
                         run_layer_script(draw_layer->begin_script, i);
-                    draw_world_before(entry.depth);
+                    if (!world_known || world_key != entry.key || world_tiles != room.tiles.size()) {
+                        draw_world_before(entry.depth);
+                        world_known = true;
+                        world_key = entry.key;
+                        world_tiles = room.tiles.size();
+                    }
                     const auto object_draw_start =
                         profile_tick_timing ? ProfileClock::now() : ProfileClock::time_point{};
 #if REGML_BLOCKSDS
@@ -24319,7 +24428,7 @@ struct GameSession::Impl {
                             !(dsi_subtext_above() && dsi_battle_bubble(i->object)) &&
                             !(dsi_battle_routing && !draw_layer &&
                               (dsi_battle_skip ? !dsi_subtext_is_face(animated_sprite)
-                                               : drawn_out_of_window(*i, animated_sprite)))
+                                               : battle_leaves_out(*i, animated_sprite)))
 #endif
                         )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,

@@ -761,3 +761,17 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - Simulator, Mad Dummy: 16.6 to 12.7 ms a frame on average, its fullest attack 28.4 to 19.5 ms, frames over 28 ms 84 to 9 in
   1,200 (what is left is loading pictures as an attack starts). Other battles 1 to 1.6 ms less a frame.
 - 112 battles run with and without natives, 300 rooms and two chases against v81: same picture and variables.
+
+## v83
+
+- A variable's node is 32 bytes, a line of the DSi's cache, from slabs of 2 KB (`VariablePool`, `src/interpreter.hpp`):
+  it was 48 with the heap's header, its value often across two lines. 30 to 100 KB more are free in the soak's rooms
+  and battles, and there is less waiting for main RAM. On a PC only with `REGML_VARIABLE_POOL`, which the checks used.
+- The draw list of a step that made or destroyed instances is dealt out by depth, not sorted from nothing.
+- Hundreds of bullets of a kind: the battle's pictures, their scale's division, the text's portraits, the window
+  test and the helix's sine are kept from one to the next. Faded turned pictures go through half of the columns.
+- Simulator with its cache model, 40 steps of the thickest attacks, v82 -> v83: Asgore's helix 64.1 -> 50.3 ms, his
+  fire rain 40.8 -> 37.6, Asriel's stars 40.1 -> 37.9, his final form 35.4 -> 34.5, Mad Dummy 20.4 -> 19.0, Mettaton
+  26.6 -> 25.0. The first four are still over 28 ms.
+- 112 battles, 300 rooms and two chases against v82: same variables and picture. DSi captures of 19 battles: every file
+  the same.

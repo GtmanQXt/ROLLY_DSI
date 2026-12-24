@@ -126,6 +126,7 @@ struct DsiBattleTexels {
 std::unordered_map<std::uint64_t, DsiBattleTexels> s_dsi_battle_texels;
 std::size_t s_dsi_battle_texel_bytes = 0;
 std::uint32_t s_dsi_battle_texel_clock = 0;
+std::uint32_t s_dsi_battle_texel_drops = 0; // bumped when one of them goes away
 DsiBattleTexels *s_dsi_battle_last = nullptr; // what dsi_battle_texels gave last
 #endif
 std::list<std::uint64_t> s_dsi_ram_lru;
@@ -2159,6 +2160,7 @@ void GameAssets::release_memory() noexcept {
 #if REGML_BLOCKSDS
     // Only saves reads from the SD: refilled as the sprites are drawn again.
     s_dsi_battle_texels.clear();
+    ++s_dsi_battle_texel_drops;
     s_dsi_battle_texel_bytes = 0;
 #endif
     evict_cpu_caches();
@@ -3253,6 +3255,26 @@ const GameAssets::Page &GameAssets::region_pixels_now(const Region &r, int &sour
 // recently used goes first); null when they cannot be read.
 const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int &h) {
     const auto key = image_cache_key(r);
+    // The last few pictures, straight away: hundreds of bullets share one or two.
+    static struct {
+        std::uint64_t key = 0;
+        DsiBattleTexels *entry = nullptr;
+    } recent[4];
+    static std::uint32_t recent_clock = 0;
+    if (recent_clock != s_dsi_battle_texel_drops) {
+        recent_clock = s_dsi_battle_texel_drops;
+        for (auto &slot : recent)
+            slot.entry = nullptr;
+    }
+    auto &slot = recent[(static_cast<std::uint32_t>(key ^ key >> 32) * 2654435761u) >> 30];
+    if (slot.entry && slot.key == key) {
+        auto &entry = *slot.entry;
+        s_dsi_battle_last = &entry;
+        entry.last_use = ++s_dsi_battle_texel_clock;
+        w = entry.w;
+        h = entry.h;
+        return entry.texels.data();
+    }
     auto found = s_dsi_battle_texels.find(key);
     if (found == s_dsi_battle_texels.end()) {
         // A region over kDsiBattleTexelLarge (Asriel's 1280 by 480 background) keeps every
@@ -3292,6 +3314,8 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
                     oldest = it;
             s_dsi_battle_texel_bytes -= (oldest->second.texels.size() + oldest->second.packed.data.size()) * sizeof(std::uint16_t);
             s_dsi_battle_texels.erase(oldest);
+            ++s_dsi_battle_texel_drops;
+            slot.entry = nullptr;
         }
         try {
             found = s_dsi_battle_texels.emplace(key, DsiBattleTexels{std::move(texels), 0, kw, kh, {}}).first;
@@ -3301,6 +3325,10 @@ const std::uint16_t *GameAssets::dsi_battle_texels(const Region &r, int &w, int 
         }
     }
     auto &entry = found->second;
+    if (recent_clock == s_dsi_battle_texel_drops) {
+        slot.key = key;
+        slot.entry = &entry;
+    }
     s_dsi_battle_last = &entry;
     entry.last_use = ++s_dsi_battle_texel_clock;
     w = entry.w;
@@ -3356,6 +3384,7 @@ void GameAssets::blit(Canvas &canvas,
         return;
     if (!dsi_battle_on() && !s_dsi_battle_texels.empty()) {
         s_dsi_battle_texels.clear();
+        ++s_dsi_battle_texel_drops;
         s_dsi_battle_texel_bytes = 0;
     }
 #endif

@@ -1,11 +1,30 @@
 #include "interpreter.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <malloc.h>
+#include <new>
 #include <sstream>
 namespace regml {
+#if REGML_POOLED_VARIABLES
+void *variable_slab_new() {
+    // 16 bytes less than its alignment: with the heap's header one fits right after another.
+    for (;;) {
+        if (void *const slab = memalign(kVariableSlab, kVariableSlab - 16))
+            return slab;
+        const auto handler = std::get_new_handler();
+        if (!handler)
+            throw std::bad_alloc();
+        handler();
+    }
+}
+void variable_slab_delete(void *slab) noexcept {
+    std::free(slab);
+}
+#endif
 namespace {
 DataType runtime_type(const Value &value) {
     if (std::holds_alternative<std::int32_t>(value))
