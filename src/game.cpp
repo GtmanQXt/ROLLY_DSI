@@ -829,8 +829,9 @@ struct Instance {
         std::uint32_t serial = 0;
         std::uint32_t size = 0; // variables in the store when one was missing, 0 if none was
         const void *owner = nullptr;
-        std::array<Value *, 8> at{};
-    } native_slots;
+        std::array<Value *, 10> at{};
+    } native_slots, native_slots_too; // two sets: a bullet's Step and its Draw
+    bool native_slots_turn = false;   // which one was used last
     // GameSession::Impl::bounds's last result, [0] for the mask and [1] for the full sprite,
     // with the inputs it came from (valid while generation matches the session's).
     struct BoundsSlot {
@@ -1286,6 +1287,7 @@ struct GameSession::Impl {
     StructPtr gmrt_global_value;
     struct CollisionRoute {
         int source = -1, target = -1;
+        bool empty = false; // its event has no code at all
     };
     std::unordered_map<std::uint64_t, CollisionRoute> collision_routes;
     // Direct-mapped memo in front of collision_routes (a route only depends on the object tree).
@@ -6599,8 +6601,12 @@ struct GameSession::Impl {
             for (std::size_t tg = 0;
                  other >= 0 && static_cast<std::size_t>(other) < objects.size() && tg < objects.size();
                  ++tg) {
-                if (find_event(objects[static_cast<std::size_t>(source)], {4, other}))
-                    return remember({source, other});
+                if (const auto *found = find_event(objects[static_cast<std::size_t>(source)], {4, other}))
+                    return remember({source, other,
+                                     !gmrt_project && std::all_of(found->code.begin(), found->code.end(), [&](int code) {
+                                         return code >= 0 && static_cast<std::size_t>(code) < package.code().size() &&
+                                                package.code()[static_cast<std::size_t>(code)].bytecode_length == 0;
+                                     })});
                 other = objects[static_cast<std::size_t>(other)].parent;
             }
             source = objects[static_cast<std::size_t>(source)].parent;
@@ -7420,6 +7426,9 @@ struct GameSession::Impl {
             if (script >= 0)
                 native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
         detect_battle_natives();
+        for (const int script : {battle_check_code, battle_pressed_code})
+            if (script >= 0)
+                native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
         for (std::size_t k = 0; k < battle_script_count; ++k)
             native_script_bits |= 1u << (static_cast<unsigned>(battle_scripts[k].first) & 31u);
     }
@@ -7453,6 +7462,8 @@ struct GameSession::Impl {
             return self && native_scr_depth(*self);
         if (code == native_ossafe_code)
             return native_ossafe_script(arguments);
+        if (code == battle_check_code || code == battle_pressed_code)
+            return battle_control_value(code == battle_pressed_code, arguments, result);
         for (std::size_t k = 0; k < battle_script_count; ++k)
             if (battle_scripts[k].first == code)
                 return self && (this->*battle_scripts[k].second)(self, arguments);
@@ -8220,8 +8231,14 @@ struct GameSession::Impl {
     // event made used to stay missing, and the native never ran again). names must be a static array: its address is the owner.
     template <std::size_t N>
     static Value **var_slots(Instance &self, const std::array<const char *, N> &names) {
-        static_assert(N <= 8);
-        auto &slots = self.native_slots;
+        static_assert(N <= 10);
+        if (self.native_slots.owner == &names)
+            self.native_slots_turn = false;
+        else if (self.native_slots_too.owner == &names)
+            self.native_slots_turn = true;
+        else
+            self.native_slots_turn = !self.native_slots_turn;
+        auto &slots = self.native_slots_turn ? self.native_slots_too : self.native_slots;
         auto &vars = self.vars;
         if (slots.owner != &names || slots.serial != vars.serial() || (slots.size != 0 && slots.size != vars.size())) {
             slots.size = 0;
@@ -9231,8 +9248,29 @@ struct GameSession::Impl {
         return value_number(*element);
     }
     [[gnu::noinline]] bool native_border_draw(const InstancePtr &self, std::span<const Value> arguments) {
-        if (arguments.size() < 2 || !native_plain(arguments[0]) || !native_plain(arguments[1]))
-            return false;
+        return arguments.size() >= 2 && native_plain(arguments[0]) && native_plain(arguments[1]) &&
+               native_border_cut(self, arguments[0], arguments[1]);
+    }
+    // The battle box's left or right border (object 759 or 761), looked for once a frame: some
+    // thirty bullets a frame each looked for both.
+    struct BorderMemo {
+        InstancePtr at;
+        std::uint64_t frame = ~std::uint64_t{0};
+        std::uint32_t generation = 0;
+    };
+    BorderMemo native_border_side[2];
+    const Instance *native_border_of(int object, const InstancePtr &self) {
+        auto &memo = native_border_side[object == 759 ? 0 : 1];
+        if (memo.frame == static_cast<std::uint64_t>(frame) && memo.generation == object_instance_index_generation &&
+            !object_instance_index_dirty && memo.at && memo.at->alive && !memo.at->deactivated && memo.at->object == object)
+            return memo.at.get();
+        Instance *const found = first_target_for_variable(object, self, {});
+        memo.at = found && found->alive && !found->deactivated ? InstancePtr(found) : InstancePtr{};
+        memo.frame = static_cast<std::uint64_t>(frame);
+        memo.generation = object_instance_index_generation;
+        return found;
+    }
+    [[gnu::noinline]] bool native_border_cut(const InstancePtr &self, const Value &argument_x, const Value &argument_y) {
         if (native_border_engine_frame != frame || native_border_engine_size != engine.size()) {
             native_border_engine_frame = frame;
             native_border_engine_size = engine.size();
@@ -9243,8 +9281,8 @@ struct GameSession::Impl {
         }
         if (!native_border_engine_clear)
             return false;
-        const Instance *left_border = first_target_for_variable(759, self, {});
-        const Instance *right_border = first_target_for_variable(761, self, {});
+        const Instance *left_border = native_border_of(759, self);
+        const Instance *right_border = native_border_of(761, self);
         if (!left_border || !right_border)
             return false;
         const auto lx = left_border->vars.find("x"), rx = right_border->vars.find("x");
@@ -9267,41 +9305,47 @@ struct GameSession::Impl {
             w = static_cast<double>(spr.width) * value_number(*cv.image_xscale);
             h = static_cast<double>(spr.height) * value_number(*cv.image_yscale);
         }
-        const double offx = value_number(arguments[0]), offy = value_number(arguments[1]);
+        const double offx = value_number(argument_x), offy = value_number(argument_y);
         const double ll = value_number(lx->second) - x + 1 - offx;
         const double tt = *top_border - y + 1 - offy;
         const double ww = x + w - value_number(rx->second) - 1;
         const double hh = y + h - *bottom_border - 1;
         double l = 0.0, t = 0.0;
-        const Value zero{std::int32_t{0}};
-        if (native_compare(Value{ll}, zero, 6))
-            l = l + ll;
-        if (native_compare(Value{tt}, zero, 6))
-            t = t + tt;
-        if (native_compare(Value{ww}, zero, 6))
+        if (bcmp(ll, 0, 6))
+            l = ll;
+        if (bcmp(tt, 0, 6))
+            t = tt;
+        if (bcmp(ww, 0, 6))
             w = w - ww;
-        if (native_compare(Value{hh}, zero, 6))
+        if (bcmp(hh, 0, 6))
             h = h - hh;
         w = std::nearbyint(w);
         h = std::nearbyint(h);
         l = std::nearbyint(l);
         t = std::nearbyint(t);
-        auto &vars = self->vars;
-        vars["l"] = l;
-        vars["t"] = t;
-        vars["w"] = w;
-        vars["h"] = h;
-        vars["offx"] = arguments[0];
-        vars["offy"] = arguments[1];
-        vars["ll"] = ll;
-        vars["tt"] = tt;
-        vars["ww"] = ww;
-        vars["hh"] = hh;
-        if (native_compare(Value{w + offx}, zero, 6) && native_compare(Value{h + offy}, zero, 6) &&
-            native_compare(Value{l}, Value{w}, 1) && native_compare(Value{t}, Value{h}, 1)) {
-            const std::array<Value, 8> args{*cv.sprite_index, *cv.image_index, l, t, w - l + offx, h - t + offy,
-                                            x + l - offx, y + t - offy};
-            call_with_target(native_sprite_part_target, "draw_sprite_part", args, self, InstancePtr{});
+        static constexpr std::array<const char *, 10> names{"l", "t", "w", "h", "offx", "offy", "ll", "tt", "ww", "hh"};
+        const std::array<double, 10> values{l, t, w, h, 0, 0, ll, tt, ww, hh};
+        Value **const slot = var_slots(*self, names);
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            if (!slot[k])
+                slot[k] = &self->vars[names[k]];
+            if (k == 4)
+                *slot[k] = argument_x;
+            else if (k == 5)
+                *slot[k] = argument_y;
+            else
+                *slot[k] = values[k];
+        }
+        if (bcmp(w + offx, 0, 6) && bcmp(h + offy, 0, 6) && bcmp(l, w, 1) && bcmp(t, h, 1)) {
+            const double look = value_number(*cv.image_index);
+            if (native_plain(*cv.image_index) && look >= 0)
+                assets.draw_sprite_part(builtin_prologue(), sprite_id, look, l, t, w - l + offx, h - t + offy, x + l - offx,
+                                        y + t - offy, 1, 1, 0xffffff, draw_alpha);
+            else {
+                const std::array<Value, 8> args{*cv.sprite_index, *cv.image_index, l, t, w - l + offx, h - t + offy,
+                                                x + l - offx, y + t - offy};
+                call_with_target(native_sprite_part_target, "draw_sprite_part", args, self, InstancePtr{});
+            }
         }
         return true;
     }
@@ -10254,6 +10298,11 @@ struct GameSession::Impl {
         } else { // a shop's window, 320 by 120, and the item's description that rises over it
             dsi_menu_begin(0, 120, 0.8, 0.9, 0, 84, 168, 6);
         }
+    }
+    // A speech bubble, left out while its text is in a box of its own on the upper screen.
+    bool dsi_battle_bubble(int object) const {
+        const std::string_view name = objects[static_cast<std::size_t>(object)].name;
+        return name.starts_with("obj_blcon") || name.starts_with("obj_battleblcon");
     }
     bool dsi_battle_below(int object) const {
         return object >= 0 && static_cast<std::size_t>(object) < dsi_battle_objects.size() &&
@@ -23196,14 +23245,16 @@ struct GameSession::Impl {
             // some source has an event with, in ascending order, instead of building the grid of
             // every instance. The others can't collide (process_pair skips them by route), so the
             // visits and their order are the grid path's. The list is taken again after any event.
-            int few_targets = collision_brute_force ? 0 : -1; // -1 to take, 1 taken, 0 not used
+            // Also in a small room, when a dozen sources would each ask the spatial grid.
+            const bool many_sources = collision_source_count >= 12;
+            int few_targets = collision_brute_force && !many_sources ? 0 : -1; // -1 to take, 1 taken, 0 not used
             for (const auto &i : collision_instances) {
                 // A deactivated instance is out of the game until it is activated again.
                 if (!i->alive || i->deactivated || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
                     continue;
                 if (few_targets < 0)
-                    few_targets = collect_few_collision_targets(512) ? 1 : 0;
+                    few_targets = collect_few_collision_targets(collision_brute_force ? 24 : 512) ? 1 : 0;
                 if (!collision_brute_force && few_targets == 0) {
                     if (collision_grid_dirty)
                         rebuild_collision_grid();
@@ -23216,6 +23267,10 @@ struct GameSession::Impl {
                 }
                 const auto &i_cv = i->ensure_cached_vars();
                 const auto route_generation = tick_collision_route_generation;
+                const auto is_solid = [](const Instance &instance) {
+                    const auto found = instance.vars.find("solid");
+                    return found != instance.vars.end() && value_number(found->second) != 0;
+                };
                 const auto process_pair = [&](std::size_t target_index,
                                               bool use_route_cache) -> std::pair<bool, bool> {
                     const auto &j = collision_instances[target_index];
@@ -23237,6 +23292,10 @@ struct GameSession::Impl {
                     if (route.source < 0)
                         return {false, false};
                     auto &j_cv = j->ensure_cached_vars();
+                    // An event without code (most bullets' with the four borders of the battle
+                    // box) can only push things apart when one of the two is solid.
+                    if (route.empty && !is_solid(*i) && !is_solid(*j))
+                        return {false, false};
                     if (!collides(*i, value_number(*i_cv.x), value_number(*i_cv.y), *j))
                         return {false, false};
 
@@ -23244,10 +23303,6 @@ struct GameSession::Impl {
                     // previous position before the event, then move by their speed
                     // afterwards and go back again if they still overlap. Undertale's
                     // solid triggers (Sans's "favor" talk) depend on this to fire once.
-                    const auto is_solid = [](const Instance &instance) {
-                        const auto found = instance.vars.find("solid");
-                        return found != instance.vars.end() && value_number(found->second) != 0;
-                    };
                     const bool solid_pair = is_solid(*i) || is_solid(*j);
                     const auto to_previous = [&](Instance &instance, const Instance::CachedVars &cv) {
                         if (value_number(*cv.x) == value_number(*cv.xprevious) &&
@@ -24261,6 +24316,7 @@ struct GameSession::Impl {
                         if (animated_sprite >= 0
 #if REGML_BLOCKSDS
                             && !dsi_hide_portrait(i->object, animated_sprite) &&
+                            !(dsi_subtext_above() && dsi_battle_bubble(i->object)) &&
                             !(dsi_battle_routing && !draw_layer &&
                               (dsi_battle_skip ? !dsi_subtext_is_face(animated_sprite)
                                                : drawn_out_of_window(*i, animated_sprite)))

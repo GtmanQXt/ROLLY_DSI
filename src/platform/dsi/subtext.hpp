@@ -52,6 +52,8 @@ void dsi_subtext_set_title_menu(bool on) noexcept;
 bool dsi_subtext_menu_only_below(double y) noexcept;
 // Called after each game step: redraws the lower screen when its letters changed.
 void dsi_subtext_present() noexcept;
+// Whether the battle's text is on the upper screen, as a character is drawn where it goes below.
+bool dsi_subtext_above() noexcept;
 // Whether rolly-dsi.fontpack was loaded.
 bool dsi_subtext_active() noexcept;
 // Gives the whole lower screen back to the console (error messages).

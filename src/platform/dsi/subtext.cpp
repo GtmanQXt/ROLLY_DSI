@@ -3,6 +3,7 @@
 #if REGML_BLOCKSDS
 #include "dsi_fontpack.hpp"
 #include "dsi_names.hpp"
+#include "platform/dsi/gpu.hpp"
 #include "platform/dsi/sd_read.hpp"
 #include <algorithm>
 #include <limits>
@@ -111,7 +112,35 @@ struct Rect {
     int x, y, w, h;
 };
 
+// The text over the battle goes to the upper screen instead when a character is drawn where it
+// would be on the lower one (Mad Dummy, whose body is not the enemy's own object): composed here
+// and drawn by the 3D engine, in tiles so typing uploads only the few that changed.
+constexpr int kTileWide = 64, kTileRows = 16, kAcross = kWidth / kTileWide, kTiles = kAcross * kRows / kTileRows;
+constexpr int kAboveTop = 8; // the upper screen's row where the text box starts
+// A tile's texture, plus the hash of its pixels: equal tiles (the empty ones) share one.
+constexpr std::uint64_t kAboveKey = 0xFFFFA60000000000ULL;
+struct Above {
+    bool on = false;
+    bool body = false;   // this step drew a character over the battle box below
+    std::uint32_t touched = 0; // the tiles drawn on since they were last compared
+    std::vector<std::uint16_t> pixels;
+    std::array<std::uint32_t, kTiles> hash{};
+} g_above;
+static_assert(kTiles == 32);
+// Pixels [x, x + w) by [y, y + h) are about to be drawn on.
+void touch(int x, int y, int w, int h) noexcept {
+    if (!g_above.on || w <= 0 || h <= 0)
+        return;
+    const int x0 = std::max(x, 0) / kTileWide, x1 = std::min(x + w - 1, kWidth - 1) / kTileWide;
+    const int y0 = std::max(y, 0) / kTileRows, y1 = std::min(y + h - 1, kRows - 1) / kTileRows;
+    for (int ty = y0; ty <= y1; ++ty)
+        for (int tx = x0; tx <= x1; ++tx)
+            g_above.touched |= 1u << (ty * kAcross + tx);
+}
+
 volatile std::uint16_t *screen() noexcept {
+    if (g_above.on)
+        return g_above.pixels.data();
     return reinterpret_cast<volatile std::uint16_t *>(BG_BMP_RAM_SUB(kBitmapBase));
 }
 
@@ -259,6 +288,7 @@ struct Battle {
     bool drawn = false; // set this step: copy the buffer at present
     double cx = 0, cy = 0;
     double sy = 96; // where cy shows: lower while a text box is up, so it does not cover the box
+    int box_top = 0; // the box's upper side, a row of the lower screen
     double scale = kBattleScale; // lower-screen pixels per room unit: smaller for a wide box
     // The same for dsi_battle_place: 16.16, the scale 2.30 and one over it 8.24.
     std::int32_t cx16 = 0, cy16 = 0, sy16 = 0, scale30 = 0, inverse24 = 0;
@@ -298,6 +328,7 @@ std::uint16_t text_background() noexcept {
 }
 
 void fill(int x, int y, int w, int h, std::uint16_t color) noexcept {
+    touch(x, y, w, h);
     auto *px = screen();
     const int x1 = std::min(kWidth, x + w), y1 = std::min(kRows, y + h);
     for (int ty = std::max(y, 0); ty < y1; ++ty)
@@ -306,6 +337,7 @@ void fill(int x, int y, int w, int h, std::uint16_t color) noexcept {
 }
 
 void clear_all() noexcept {
+    touch(0, 0, kWidth, kRows);
     auto *px = reinterpret_cast<volatile std::uint32_t *>(screen());
     for (int i = 0; i < kWidth * kRows / 2; ++i)
         px[i] = 0;
@@ -344,6 +376,7 @@ void draw_letter(State &s, const Letter &l, const Placement &p) {
     const int dx = p.base_x + ((l.x - writer->origin_x - p.left) * p.squeeze + 128) / 256 + (g.offset * sx + 128) / 256;
     const int dy = p.base_y + ((l.y - writer->origin_y - p.top) * p.fit + 128) / 256;
     const int dw = std::max(1, (g.w * sx + 128) / 256), dh = std::max(1, (g.h * sy + 128) / 256);
+    touch(dx, dy, dw, dh);
     static std::array<std::uint16_t, 16> colors{};
     static int colors_of = -1;
     if (colors_of != (l.color & 0xFFFFFF)) {
@@ -482,6 +515,7 @@ void draw_sprites(State &s, const std::vector<Face> &list, const Placement &p, c
         const int dx = p.base_x + ((b.x - p.left) * p.squeeze + 128) / 256;
         const int dy = p.base_y + ((b.y - p.top) * p.fit + 128) / 256;
         const int dw = std::max(1, (b.w * p.fit + 128) / 256), dh = std::max(1, (b.h * p.fit + 128) / 256);
+        touch(dx, dy, dw, dh);
         for (int y = 0; y < dh; ++y)
             for (int x = 0; x < dw; ++x) {
                 const int tx = dx + x, ty = dy + y;
@@ -754,6 +788,71 @@ void lay_out(State &s) {
     s.widest.swap(s.next_widest);
     s.icon_beside_writer = std::any_of(s.icon_writer.begin(), s.icon_writer.end(),
                                        [&](std::size_t wi) { return !s.writers[wi].menu; });
+}
+
+// Whether the text goes above; the change redraws it whole on its new screen.
+void place_text(State &s) {
+    const bool want = g_battle.on && !s.writers.empty() && (g_above.on || g_above.body);
+    if (want == g_above.on)
+        return;
+    if (want) {
+        try {
+            g_above.pixels.assign(static_cast<std::size_t>(kWidth) * kRows, 0);
+        } catch (const std::bad_alloc &) {
+            return; // it stays below
+        }
+        clear_all();
+        g_above.hash.fill(0);
+        g_above.touched = 0;
+    } else {
+        for (const auto hash : g_above.hash)
+            if (hash != 0)
+                dsi_gpu_invalidate_cached_image(kAboveKey + hash);
+        std::vector<std::uint16_t>().swap(g_above.pixels);
+    }
+    g_above.on = want;
+    s.force_redraw = true;
+}
+
+// The text box over what the game drew on the upper screen this step, a texel a pixel.
+void draw_above(const State &s) {
+    if (!g_above.on)
+        return;
+    const int rows = std::min(kRows, s.shown_box_bottom);
+    for (int k = 0; k < kTiles; ++k) {
+        if (!(g_above.touched >> k & 1u) || k / kAcross * kTileRows >= rows)
+            continue;
+        g_above.touched &= ~(1u << k);
+        std::uint32_t hash = 2166136261u;
+        for (int y = 0; y < kTileRows; ++y) {
+            const auto *from = g_above.pixels.data() + (k / kAcross * kTileRows + y) * kWidth + k % kAcross * kTileWide;
+            for (int x = 0; x < kTileWide; x += 2)
+                hash = (hash ^ (from[x] | static_cast<std::uint32_t>(from[x + 1]) << 16)) * 16777619u, hash ^= hash >> 15;
+        }
+        if (hash != g_above.hash[static_cast<std::size_t>(k)]) {
+            const auto old = std::exchange(g_above.hash[static_cast<std::size_t>(k)], hash);
+            if (old != 0 && std::find(g_above.hash.begin(), g_above.hash.end(), old) == g_above.hash.end())
+                dsi_gpu_invalidate_cached_image(kAboveKey + old);
+        }
+    }
+    int vw = 0, vh = 0;
+    dsi_gpu_viewport(vw, vh);
+    // A quarter pixel in from the screen's pixel, as draw_text's small glyphs: the corners snap down.
+    const auto at_x = [&](int p) { return static_cast<std::int16_t>((4 * p + 1) * vw / 32); };
+    const auto at_y = [&](int p) { return static_cast<std::int16_t>((4 * p + 1) * vh / 24); };
+    for (int k = 0; k / kAcross * kTileRows < rows && k < kTiles; ++k) {
+        const auto key = kAboveKey + g_above.hash[static_cast<std::size_t>(k)];
+        const int left = k % kAcross * kTileWide, top = k / kAcross * kTileRows, high = std::min(kTileRows, rows - top);
+        if (!dsi_gpu_has_cached_image(key)) {
+            std::array<std::uint16_t, kTileWide * kTileRows> tile;
+            for (int y = 0; y < kTileRows; ++y)
+                std::memcpy(tile.data() + y * kTileWide, g_above.pixels.data() + (top + y) * kWidth + left, kTileWide * 2);
+            dsi_gpu_preload_rgb5a1(tile, kTileWide, kTileRows, key);
+        }
+        const DsiGlyphQuad quad{at_x(left), at_y(kAboveTop + top), at_x(left + kTileWide), at_y(kAboveTop + top + high),
+                                0, 0, kTileWide, static_cast<std::uint8_t>(high)};
+        (void)dsi_gpu_cached_glyphs_v16(key, std::span<const DsiGlyphQuad>(&quad, 1), 0xFFFFFF, 1.0);
+    }
 }
 
 void redraw(State &s) {
@@ -1212,10 +1311,24 @@ bool dsi_menu_sprite(int sprite, unsigned frame, double x, double y) noexcept {
     return true;
 }
 
+namespace {
+void present_text(State &state) noexcept;
+}
+bool dsi_subtext_above() noexcept {
+    return g_above.on;
+}
 void dsi_subtext_present() noexcept {
-    auto *s = g_state;
-    if (!s)
+    if (!g_state)
         return;
+    present_text(*g_state);
+    try {
+        draw_above(*g_state);
+    } catch (const std::bad_alloc &) {
+    }
+}
+namespace {
+void present_text(State &state) noexcept {
+    auto *s = &state;
     if (g_battle.on && g_battle.drawn && !g_battle.buf.empty()) {
         g_battle.drawn = false;
         auto &b = g_battle;
@@ -1230,6 +1343,7 @@ void dsi_subtext_present() noexcept {
         b.shown_bottom = b.bottom;
     }
     present_menu(*s);
+    place_text(*s);
     // Portraits only show with a text writer on screen.
     s->had_fallback = s->fallback_seen;
     s->fallback_seen = false;
@@ -1278,6 +1392,7 @@ void dsi_subtext_present() noexcept {
     } catch (const std::bad_alloc &) {
     }
 }
+} // namespace
 
 bool dsi_subtext_active() noexcept {
     return g_state != nullptr;
@@ -1416,7 +1531,7 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
     // The box near the bottom of the screen, so the enemy above it fits too; no higher than the
     // top of the room.
     g_battle.sy = std::max(96.0, std::round(std::min(192 - 6 - half, g_battle.cy * g_battle.scale)));
-    if (s->shown_box_bottom > 0)
+    if (s->shown_box_bottom > 0 && !g_above.on)
         g_battle.sy = std::round(std::max(g_battle.sy, std::min(s->shown_box_bottom + 4 + half, 192 - 2 - half)));
     g_battle.cx16 = static_cast<std::int32_t>(std::clamp(g_battle.cx, -4000.0, 4000.0) * 65536);
     g_battle.cy16 = static_cast<std::int32_t>(std::clamp(g_battle.cy, -4000.0, 4000.0) * 65536);
@@ -1428,6 +1543,8 @@ void dsi_battle_set(bool on, double left, double top, double right, double botto
         dsi_battle_skip = true;
         return;
     }
+    g_above.body = false;
+    g_battle.box_top = static_cast<int>((top - g_battle.cy) * g_battle.scale + g_battle.sy);
     // The rows drawn last step (the buffer is all black but for them).
     if (g_battle.top < g_battle.bottom)
         std::memset(g_battle.buf.data() + g_battle.top * kWidth, 0,
@@ -2094,12 +2211,17 @@ __attribute__((target("arm"))) int dsi_battle_place(int tw, int th, int ox, int 
     return p.top < p.bottom ? 1 : 0;
 }
 
+namespace {
+void note_body(int left, int top, int right, int bottom) noexcept;
+}
 __attribute__((target("arm"))) void dsi_battle_put(const unsigned short *texels, int w, int h, unsigned tint,
                                                    bool dither, int stride, DsiBattlePacked *packed) noexcept {
     if (g_battle.buf.empty() || !texels || w <= 0 || h <= 0)
         return;
     g_packed = packed;
     const auto &p = g_place;
+    if (p.right - p.left >= 20)
+        note_body(p.left, p.top, p.right, p.bottom);
     // Texels per room unit, 12.20: bullets of a kind share it, and the division is a slow one.
     struct Ratio {
         int texels = 0;
@@ -2135,6 +2257,13 @@ __attribute__((target("arm"))) void dsi_battle_put(const unsigned short *texels,
     g_packed = nullptr;
 }
 
+namespace {
+// A picture the size of a character, most of it over the battle box.
+void note_body(int left, int top, int right, int bottom) noexcept {
+    if (right - left >= 20 && bottom - top >= 16 && top + bottom < 2 * g_battle.box_top)
+        g_above.body = true;
+}
+} // namespace
 void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, double y, double world_w, double world_h,
                      double angle, unsigned tint, double alpha, int stride) noexcept {
     if (stride <= 0)
@@ -2150,6 +2279,7 @@ void dsi_battle_blit(const unsigned short *texels, int w, int h, double x, doubl
     const int bottom = std::min(192, static_cast<int>(std::ceil(b.bottom)));
     if (left >= right || top >= bottom)
         return;
+    note_body(left, top, right, bottom);
     double c = 1, sn = 0;
     if (angle != 0) {
         const double rad = angle * 3.141592653589793 / 180.0;
@@ -2550,6 +2680,7 @@ void dsi_subtext_menu_letter(int, unsigned, double, double, int, double, double)
 bool dsi_subtext_sprite(int, unsigned, double, double, double, double, double) noexcept { return false; }
 bool dsi_subtext_bottom_only() noexcept { return false; }
 bool dsi_subtext_dialogue_shown() noexcept { return false; }
+bool dsi_subtext_above() noexcept { return false; }
 bool dsi_subtext_is_face(int) noexcept { return false; }
 void dsi_subtext_set_title_menu(bool) noexcept {}
 bool dsi_subtext_menu_only_below(double) noexcept { return false; }

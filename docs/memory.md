@@ -743,3 +743,21 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - Checked in the simulator with one read in three failing: pictures and loaded save equal to a run without failures.
   With every picture's read failing, the game goes on without them and they come back. With every read of every file
   failing (the card gone), it still stops.
+
+## v82
+
+- Text over a battle goes to the upper screen when a character is drawn where it would be below: Mad Dummy, Mettaton
+  and others whose body is an object of its own are in the battle window, and the text box covered them. The box, its
+  letters and size are the same; it is drawn by the 3D engine from 64 by 16 tiles, and typing uploads only the tiles
+  that change. The speech bubble, empty since its text has a box of its own, is left out meanwhile. A text that starts
+  above stays there until it ends.
+- Bullets cut to the battle box (`draw_self_border`, some twenty kinds): their Draw runs natively from end to end, the
+  borders are looked for once a frame, and a bullet's Step and Draw keep their variables' places apart instead of
+  finding them by name again each time.
+- A collision event without code (most bullets with the box's four sides) is skipped unless one of the two is solid.
+  With a dozen or more sources and few targets the targets are listed once, not asked of the spatial grid per source.
+- Native: the box's four sides at rest, `control_check`, `control_check_pressed`, obj_time's Post-Draw (every battle),
+  and Mad Dummy's body.
+- Simulator, Mad Dummy: 16.6 to 12.7 ms a frame on average, its fullest attack 28.4 to 19.5 ms, frames over 28 ms 84 to 9 in
+  1,200 (what is left is loading pictures as an attack starts). Other battles 1 to 1.6 ms less a frame.
+- 112 battles run with and without natives, 300 rooms and two chases against v81: same picture and variables.

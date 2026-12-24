@@ -20,9 +20,21 @@
     }
     // What a write to speed or direction leaves in hspeed and vspeed.
     static void bturn(Instance::CachedVars &cv) {
-        const double rad = bv(cv.direction) * 3.141592653589793 / 180, speed = bv(cv.speed);
-        *cv.hspeed = speed * std::cos(rad);
-        *cv.vspeed = -speed * std::sin(rad);
+        // Bullets of a kind share a few directions and a speed: the last answers are kept.
+        struct Turn {
+            double direction = 0, speed = 0, across = 0, down = -0.0;
+        };
+        static Turn turns[16];
+        const double direction = bv(cv.direction), speed = bv(cv.speed);
+        const auto a = std::bit_cast<std::uint64_t>(direction), b = std::bit_cast<std::uint64_t>(speed);
+        const auto mixed = static_cast<std::uint32_t>(a ^ a >> 32 ^ b ^ b >> 32) * 2654435761u;
+        auto &turn = turns[mixed >> 28];
+        if (std::bit_cast<std::uint64_t>(turn.direction) != a || std::bit_cast<std::uint64_t>(turn.speed) != b) {
+            const double rad = direction * 3.141592653589793 / 180;
+            turn = {direction, speed, speed * std::cos(rad), -speed * std::sin(rad)};
+        }
+        *cv.hspeed = turn.across;
+        *cv.vspeed = turn.down;
     }
     // What a write to hspeed or vspeed leaves in speed and direction.
     static void bvelocity(Instance::CachedVars &cv) {
@@ -1228,6 +1240,121 @@
         }
         c.shown = bcmp(c.w, 0, 6) && bcmp(c.h, 0, 6) && bcmp(c.l, c.w, 1) && bcmp(c.t, c.h, 1);
         return c;
+    }
+    // A bullet's Draw that is only draw_self_border(), and that script: draw_self_border_true(0, 0).
+    [[gnu::noinline]] bool battle_border_self(const InstancePtr &self) {
+        const Value none{std::int32_t{0}};
+        return native_border_code >= 0 && native_border_cut(self, none, none);
+    }
+    bool battle_border_script(const InstancePtr &self, std::span<const Value>) { return battle_border_self(self); }
+    // Mad Dummy: his four parts swinging (the other modes, falling apart and coming together, run
+    // the bytecode).
+    [[gnu::noinline]] bool battle_maddummy(const InstancePtr &self) {
+        if (REGML_ENGINE_HAS_ANY("mode", "rotter", "speedmod", "rotmod", "rot"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 5> names{"mode", "rotter", "speedmod", "rotmod", "rot"};
+        Value **const s = var_slots(*self, names);
+        const auto face = native_global_number("faceemotion");
+        if (!bplain({s[0], s[1], s[2], s[3], cv.x, cv.y, cv.image_index}) || !face || *face < 0 || bv(cv.image_index) < 0 ||
+            !bcmp(bv(s[0]), 0, 3))
+            return false;
+        const double rotter = bv(s[1]) + 1 + bv(s[2]) / 2, rot = std::sin(rotter / 6) * 30 * bv(s[3]);
+        *s[1] = rotter;
+        if (!s[4])
+            s[4] = &self->vars["rot"];
+        *s[4] = rot;
+        Canvas &target = builtin_prologue();
+        const double x = bv(cv.x), y = bv(cv.y), look = bv(cv.image_index);
+        bsprite(target, 296, look, x + 5, y + 75, 2, 2, -rot);
+        bsprite(target, 295, look, x, y + 35 + rot / 4, 2, 2, rot / 2);
+        bsprite(target, 294, look, x + 5, y + 65, 2, 2, rot / 3);
+        bsprite(target, 293, *face, x - rot / 3, y + rot / 3, 2, 2, rot);
+        return true;
+    }
+    // The battle box's four sides at rest, most of every battle: the box is where it should be, and
+    // the script leaves each side as it was. While it moves the bytecode runs.
+    enum class BSide { left, right, up, down };
+    template <BSide side>
+    [[gnu::noinline]] bool battle_side(const InstancePtr &self) {
+        constexpr bool upright = side == BSide::left || side == BSide::right;
+        if (REGML_ENGINE_HAS_ANY("instaborder", "size", "instant"))
+            return false;
+        auto &cv = self->ensure_cached_vars();
+        static constexpr std::array<const char *, 3> names{"instaborder", "size", "instant"};
+        Value **const s = var_slots(*self, names);
+        std::array<double, 4> box;
+        if (!bplain({s[0], cv.x, cv.y, cv.image_xscale, cv.image_yscale}) || !bborder(box) || bcmp(bv(s[0]), 1, 3))
+            return false;
+        // At rest to the last bit: a side a hair off is moved by the bytecode.
+        const double x = bv(cv.x), y = bv(cv.y);
+        if (x != box[side == BSide::right ? 1 : 0] || y != box[side == BSide::up ? 2 : 3])
+            return false;
+        if constexpr (upright) {
+            const InstancePtr up = bfirst(760, self), down = bfirst(762, self);
+            if (!up || !down)
+                return false;
+            auto &uv = up->ensure_cached_vars();
+            auto &dv = down->ensure_cached_vars();
+            if (!bplain({uv.y, dv.y}) || bv(dv.y) != y)
+                return false;
+            const double size = (box[2] - box[3]) / 5, tall = (bv(uv.y) - bv(dv.y)) / 5;
+            if (!s[1])
+                s[1] = &self->vars["size"];
+            *s[1] = side == BSide::left ? std::nearbyint(size) : std::ceil(size);
+            *cv.y = *dv.y;
+            if (tall != bv(cv.image_yscale)) {
+                *cv.image_yscale = tall;
+                native_geometry_write(*self);
+            } else
+                *cv.image_yscale = tall;
+        } else {
+            double size = std::nearbyint((box[1] - box[0]) / 5);
+            if (side == BSide::down)
+                size += 1;
+            if (bv(cv.image_xscale) != size)
+                return false;
+            if (side == BSide::up) {
+                if (!s[2] || !native_plain(*s[2]) || bcmp(bv(s[2]), 1, 3))
+                    return false;
+            }
+            if (!s[1])
+                s[1] = &self->vars["size"];
+            *s[1] = size;
+        }
+        return true;
+    }
+    // obj_time's Post-Draw: how many screen pixels a pixel of the game takes.
+    [[gnu::noinline]] bool battle_window_scale(const InstancePtr &) {
+        const auto flavor = native_global_number("osflavor");
+        const auto scale = globals.find("window_scale");
+        const Value *const surface = engine_ref(window_refs[0], "application_surface");
+        if (!flavor || scale == globals.end() || !surface || !native_plain(*surface) || value_number(*surface) != 0 ||
+            app_surface_id != 0 || engine_ref(window_refs[1], "window_width") || engine_ref(window_refs[2], "window_height"))
+            return false;
+        const double across = static_cast<double>(render_width) / canvas.logical_width(),
+                     down = static_cast<double>(render_height) / canvas.logical_height();
+        const double fit = std::min(across, down);
+        scale->second = bcmp(*flavor, 4, 5) ? std::floor(fit) : fit;
+        return true;
+    }
+    EngineRefCache window_refs[3];
+    int battle_pressed_code = -1;
+    // control_check and control_check_pressed: a cell of global.control_state or control_pressed.
+    [[gnu::noinline]] bool battle_control_value(bool pressed_now, std::span<const Value> a, Value &result) {
+        if (a.empty() || !std::holds_alternative<std::int32_t>(a[0]))
+            return false;
+        const int which = std::get<std::int32_t>(a[0]);
+        if (which < 0 || which > 2) {
+            result = std::int32_t{0};
+            return true;
+        }
+        const auto at = globals.find(pressed_now ? "control_pressed" : "control_state");
+        const Value *const cell = at == globals.end() ? nullptr : native_array_cell(at->second, which);
+        if (!cell || !native_plain(*cell))
+            return false;
+        result = *cell;
+        return true;
     }
     [[gnu::noinline]] bool battle_border_ext(const InstancePtr &self, std::span<const Value> a) {
         if (a.size() < 4 || REGML_ENGINE_HAS_ANY("l", "t", "w", "h", "ll", "tt", "ww", "hh"))
@@ -3839,6 +3966,13 @@
             {"gml_Object_obj_amalgambul_parent_Step_2", 0xd62b7cc99ea7c872ULL, "b_amalgam", &Impl::battle_amalgam_end},
             {"gml_Object_obj_genericfire_Step_0", 0xbea77bb73118162fULL, "b_genericfire", &Impl::battle_genericfire},
             {"gml_Object_blt_parent_Step_2", 0x017b06417e6364a0ULL, "b_turnend", &Impl::battle_turn_end},
+            {"gml_Object_blt_dummybullet_Draw_0", 0x2219a553584d1a09ULL, "b_selfborder", &Impl::battle_border_self},
+            {"gml_Object_obj_lborder_Step_2", 0xd551144c1012f32eULL, "b_side_left", &Impl::battle_side<BSide::left>},
+            {"gml_Object_obj_rborder_Step_2", 0x76d944c8e694e89bULL, "b_side_right", &Impl::battle_side<BSide::right>},
+            {"gml_Object_obj_uborder_Step_0", 0x41dabb023d35c11aULL, "b_side_up", &Impl::battle_side<BSide::up>},
+            {"gml_Object_obj_dborder_Step_0", 0x23e58ec0db22cb03ULL, "b_side_down", &Impl::battle_side<BSide::down>},
+            {"gml_Object_obj_time_Draw_76", 0x907933042a5ab566ULL, "b_window", &Impl::battle_window_scale},
+            {"gml_Object_obj_maddum_drawer_Draw_0", 0xe4f888c89bf6a7d9ULL, "b_maddummy", &Impl::battle_maddummy},
             {"gml_Object_blt_dummybullet_Step_0", 0x2b10dcb7a2226c2eULL, "b_dummybullet", &Impl::battle_dummybullet},
             {"gml_Object_obj_astigmatism_bullet_Step_0", 0x4af0669b6462cdc1ULL, "b_astigbullet", &Impl::battle_astigbullet},
             {"gml_Object_obj_blockbullet_Draw_0", 0x36da8a554c476494ULL, "b_blockbullet", &Impl::battle_blockbullet},
@@ -3929,6 +4063,17 @@
             if (code >= 0 && static_cast<std::size_t>(code) < battle_index.size())
                 battle_index[static_cast<std::size_t>(code)] = static_cast<std::uint8_t>(k + 1);
         }
+        // The Draw of some twenty more bullets is the same line.
+        if (const auto first = code_ids.find("gml_Object_blt_dummybullet_Draw_0");
+            first != code_ids.end() && battle_index[static_cast<std::size_t>(first->second)]) {
+            const auto &codes = package.code();
+            const auto same = static_cast<std::size_t>(first->second);
+            const auto hash = native_canonical_hash(same);
+            for (std::size_t k = 0; k < codes.size(); ++k)
+                if (!battle_index[k] && codes[k].bytecode_length == codes[same].bytecode_length &&
+                    package.code_name(k).ends_with("_Draw_0") && native_canonical_hash(k) == hash)
+                    battle_index[k] = battle_index[same];
+        }
         battle_bonecut_code = detect_native_script("gml_Object_obj_sans_bonebul_Other_20", 0x241497cac5c370a5ULL, "b_bonecut");
         battle_monstersum_code = detect_native_script("gml_Script_scr_monstersum", 0xc636cdfc8fe48736ULL, "b_monstersum");
         battle_bordercross_code = detect_native_script("gml_Script_scr_bordercross", 0x91c9db83e0f9fc42ULL, "b_bordercross");
@@ -3942,6 +4087,7 @@
         battle_strlen_code = detect_native_script("gml_Script_strlen", 0x847e655259979142ULL, "b_strlen");
         battle_control_code = detect_native_script("gml_Script_control_update", 0xd3d8ccb587a03670ULL, "b_control");
         battle_check_code = detect_native_script("gml_Script_control_check", 0x9925e4f2db72cb3bULL, "b_check");
+        battle_pressed_code = detect_native_script("gml_Script_control_check_pressed", 0xca09013207f26bf8ULL, "b_pressed");
         script(battle_bordercross_code, &Impl::battle_bordercross);
         script(detect_native_script("gml_Script_scr_drawtext_centered_scaled", 0x9d895d24d3ac0875ULL, "b_centered"), &Impl::battle_centered_text);
         battle_newline_code = detect_native_script("gml_Script_SCR_NEWLINE", 0x46271595f76a97afULL, "b_newline");
@@ -3960,5 +4106,6 @@
         script(detect_native_script("gml_Script_SCR_BORDERSETUP", 0x75b36a3a75504957ULL, "b_bordersetup"), &Impl::battle_bordersetup);
         script(detect_native_script("gml_Script_scr_waver_height", 0x1afe5293bdf9f9e3ULL, "b_waverheight"), &Impl::battle_waver_height);
         script(detect_native_script("gml_Script_scr_fx_waver_scanline", 0x7d4160125ff4c223ULL, "b_waverscan"), &Impl::battle_waver_scanline);
+        script(detect_native_script("gml_Script_draw_self_border", 0x5d790445b7fd7cdaULL, "b_border"), &Impl::battle_border_script);
         script(detect_native_script("gml_Script_draw_self_border_ext", 0xd088a056e0bdb193ULL, "b_borderext"), &Impl::battle_border_ext);
     }
