@@ -3317,6 +3317,7 @@ struct GameSession::Impl {
     int current_room = -1, pending_room = -1, next_id = 200000;
     std::mt19937 random{0x7265474d};
     bool game_started = false;
+    bool restart_pending = false; // game_restart or game_end: the first room starts everything over
     struct EventFrame {
         int type = 0, subtype = 0, object = 0;
     };
@@ -7013,8 +7014,14 @@ struct GameSession::Impl {
         for (auto &i : previous)
             if (i->alive)
                 event(i, 7, 5);
+        // game_restart and game_end start over: persistent instances and saved rooms go too, and the
+        // Game Start event comes again. Keeping Undertale's obj_time left two of them reading the
+        // keys, and the second one cleared every press (Z, X and C did nothing after losing to
+        // Omega Flowey).
+        const bool restart = restart_pending && id == order.front();
+        restart_pending = false;
         if (current_room >= 0) {
-            if (number(engine.at("room_persistent")) != 0) {
+            if (!restart && number(engine.at("room_persistent")) != 0) {
                 SavedRoom saved;
                 for (const auto &i : instances)
                     if (i->alive && number(i->vars.at("persistent")) == 0)
@@ -7033,11 +7040,15 @@ struct GameSession::Impl {
         spatial_grid_built = false;
         reset_spatial_wanted();
         std::erase_if(instances, [&](const auto &i) {
-            const bool remove = !i->alive || number(i->vars.at("persistent")) == 0;
+            const bool remove = !i->alive || restart || number(i->vars.at("persistent")) == 0;
             if (remove)
                 unregister_instance_store(i);
             return remove;
         });
+        if (restart) {
+            saved_rooms.clear();
+            game_started = false;
+        }
 #if REGML_LOW_MEMORY
         // only the current room needs its placements, views, and tiles loaded
         if (current_room >= 0) {
@@ -22136,6 +22147,7 @@ struct GameSession::Impl {
             jump_26: // gen-jump
             if (name == "game_restart") {
                 pending_room = order.front();
+                restart_pending = true;
                 return std::monostate{};
             }
             jump_27: // gen-jump
@@ -22146,6 +22158,7 @@ struct GameSession::Impl {
                 // Losing to Omega Flowey ends it, and used to leave the player on his laughter.
                 audio.stop(-1);
                 pending_room = order.front();
+                restart_pending = true;
 #endif
                 return std::monostate{};
             }

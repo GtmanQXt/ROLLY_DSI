@@ -790,3 +790,16 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - Against v82, so v83 is covered too: 112 battles, 300 rooms and two chases, same variables and picture, with
   `REGML_CHECK_RESTING` on (it reports a resting or cruising object whose motion changed: none). DSi captures of 19
   battles against v83: every file the same.
+
+## v85
+
+- `game_restart` and `game_end` start the game over as GameMaker does: persistent instances and saved rooms go, and the
+  Game Start event comes again. They used to keep Undertale's `obj_time`, so the first room made a second one; both read
+  the keys each frame and the second one cleared `global.control_pressed`. After losing to Omega Flowey the title screen
+  ignored Z, X and C.
+- The Game Over's text (typers 30, 32, 110 and others) has no right end (9999). The lower screen shrank its letters to
+  fit that width, down to a dot. An end more than 640 units from the start no longer counts.
+- The same end hid the text of Asgore's battle introduction, which is now on the lower screen.
+- Checks: a real defeat and a `game_end` played in the simulator, back to a walking character; against v82, 112 battles,
+  300 rooms and two chases with the same variables and picture; DSi captures of 18 battles as in v84 and Asgore's
+  introduction with its text; no failure in three rooms' soak.

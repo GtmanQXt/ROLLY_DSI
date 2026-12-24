@@ -36,6 +36,7 @@ constexpr int kBitmapBase = 4;
 constexpr std::uint16_t kWhite = 0xFFFF;
 // Lines taller than this many pixels are shrunk: Undertale's overworld text has 18.
 constexpr int kMaxLine = 20;
+constexpr int kWidestText = 640; // the widest line the game can show
 // Menus (text drawn outside a writer) and choices keep the game's size, as dialogue does: at 1.25
 // their one-pixel strokes had to be blended and looked blurred.
 constexpr int kMenuZoom = 256; // in 1/256 units
@@ -736,7 +737,9 @@ void lay_out(State &s) {
         if (!writer.menu) {
             // Battle text (taller lines than kMaxLine) is shrunk to its full width from the first
             // letter, so it keeps one size while it types out.
-            if (writer.line_height > kMaxLine && writer.end_x > writer.origin_x)
+            // Some texts have no end (9999: the Game Over's), which made their letters a dot.
+            if (writer.line_height > kMaxLine && writer.end_x > writer.origin_x &&
+                writer.end_x - writer.origin_x <= kWidestText)
                 span = std::max(span, writer.end_x - writer.origin_x);
             // Fewer letters than last time: a new message, which starts from its own width.
             for (const auto &w : s.widest)
