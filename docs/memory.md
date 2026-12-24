@@ -773,5 +773,20 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - Simulator with its cache model, 40 steps of the thickest attacks, v82 -> v83: Asgore's helix 64.1 -> 50.3 ms, his
   fire rain 40.8 -> 37.6, Asriel's stars 40.1 -> 37.9, his final form 35.4 -> 34.5, Mad Dummy 20.4 -> 19.0, Mettaton
   26.6 -> 25.0. The first four are still over 28 ms.
-- 112 battles, 300 rooms and two chases against v82: same variables and picture. DSi captures of 19 battles: every file
-  the same.
+- DSi captures of 19 battles against v82: every file the same. (These notes first claimed 112 battles, 300 rooms and two
+  chases too. Those runs had used a v82 binary, as the test build with `REGML_VARIABLE_POOL` failed: see v84.)
+
+## v84
+
+- What an object costs just by being there. One without speed, gravity or path (`Instance::resting`), or that goes on
+  at the same speed (`cruising`), no longer has its eight motion variables read and written each step; whatever writes
+  one of them calls `motion_written`. `xprevious` and `yprevious` are copied only after a move.
+- The rarer draw events (GUI, post...) visit a list of those that have them, not every object once per event. The
+  collision pass reads each object once. Step and Draw keep the place of their code.
+- A bullet remembers how far from its centre it can be touched (`Instance::reach`): far from the heart, only x and y
+  are read.
+- Simulator with its cache model, v83 -> v84: Asgore's helix 50.3 -> 45.8 ms, his fire rain 37.6 -> 35.7, Asriel's stars
+  37.9 -> 37.2, his final form 34.5 -> 33.9, Mad Dummy 19.0 -> 18.5; Mettaton, with few objects, the same (25.0, 25.3).
+- Against v82, so v83 is covered too: 112 battles, 300 rooms and two chases, same variables and picture, with
+  `REGML_CHECK_RESTING` on (it reports a resting or cruising object whose motion changed: none). DSi captures of 19
+  battles against v83: every file the same.

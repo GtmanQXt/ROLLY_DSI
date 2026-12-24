@@ -58,6 +58,7 @@
         *cv.image_yscale = 0.4;
         *cv.alarm[0] = std::int32_t{0};
         *cv.direction = canonical_double(random) * 20 + 80;
+        motion_written(*self);
         *cv.speed = std::int32_t{3};
         bturn(cv);
         *cv.friction = 0.1;
@@ -547,6 +548,7 @@
         *cv.alarm[0] = std::int32_t{1};
         *cv.image_alpha = std::int32_t{0};
         *cv.direction = canonical_double(random) * 360;
+        motion_written(*self);
         *cv.speed = canonical_double(random) + 3;
         bturn(cv);
         *cv.friction = 0.1;
@@ -626,6 +628,7 @@
         vars["gg"] = 2 + roll(4);
         auto &cv = self->ensure_cached_vars();
         *cv.image_alpha = 0.9;
+        motion_written(*self);
         *cv.gravity = gravity;
         *cv.hspeed = hspeed;
         *cv.vspeed = std::int32_t{-1};

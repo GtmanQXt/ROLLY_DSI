@@ -674,14 +674,17 @@
             s[4] = &vars["vv"];
         *s[3] = hh;
         *s[4] = vv;
+        motion_written(*self);
         *cv.hspeed = bv(cv.hspeed) + hh;
         const double v = bv(cv.vspeed) + vv;
         if (v == 0 && bv(cv.hspeed) == 0)
             bvelocity(cv);
+        motion_written(*self);
         *cv.vspeed = v;
         bvelocity(cv);
         if (bcmp(bv(cv.speed), 22, 6)) {
             *cv.speed = std::int32_t{22};
+            motion_written(*self);
             bturn(cv);
         }
         *cv.image_angle = *cv.direction;
@@ -937,6 +940,7 @@
         bsprite(builtin_prologue(), static_cast<int>(bv(cv.sprite_index)), bv(cv.image_index), bv(cv.x), bv(cv.y), 1, 1,
                 bv(cv.image_angle), 0xffffff, alpha);
         *cv.direction = direction + rot;
+        motion_written(*self);
         bturn(cv);
         const std::array<Value, 1> far{Value{std::int32_t{12}}};
         battle_bordercross(self, far);
@@ -1022,6 +1026,7 @@
                 return true;
         }
         auto &cv = self->ensure_cached_vars();
+        motion_written(*self);
         *cv.speed = bv(cv.speed) - bv(s[0]);
         bturn(cv);
         return true;
@@ -1062,6 +1067,7 @@
             s[3] = &vars["angel"];
         *s[2] = back;
         *s[3] = angel;
+        motion_written(*self);
         *cv.speed = std::int32_t{3};
         *cv.direction = back;
         bturn(cv);
@@ -1508,6 +1514,7 @@
             if (!(monster[static_cast<std::size_t>(k)] = native_array_cell(base->second, k)) || !native_plain(*monster[static_cast<std::size_t>(k)]))
                 return false;
         native_add_int(*cv.direction, -2);
+        motion_written(*self);
         bturn(cv);
         if (!s[1])
             s[1] = &self->vars["sum"];
@@ -1804,6 +1811,7 @@
         const double wide = bsprite_width(cv), tall = bsprite_height(cv);
         if (bcmp(x, -wide, 1) || bcmp(x, bv(room_w) + wide, 6) || bcmp(y, bv(room_h) + tall, 6) || bcmp(x, -tall, 1))
             speed = 0;
+        motion_written(*self);
         *cv.speed = speed;
         bturn(cv);
         bool over = false;
@@ -2214,6 +2222,7 @@
         if (bcmp(early, 20, 6) && bcmp(y, box[2] - 35, 6) && bcmp(v, 1.5, 6))
             v -= 0.15;
         if (v != bv(cv.vspeed)) {
+            motion_written(*self);
             *cv.vspeed = v;
             bvelocity(cv);
         }
@@ -2600,6 +2609,7 @@
         if (!s || !bplain({cv.direction, cv.speed}))
             return false;
         if (bcmp(bv(s[0]), 38, 6)) {
+            motion_written(*self);
             *cv.speed = std::int32_t{2};
             native_add_int(*cv.direction, 20);
             bturn(cv);
@@ -3620,10 +3630,12 @@
         *s[7] = std::int32_t{count};
         for (const bool past : {bcmp(x, 0, 1), bcmp(x, bv(room_w), 6)})
             if (past) {
+                motion_written(*self);
                 *cv.hspeed = -bv(cv.hspeed);
                 bvelocity(cv);
             }
         if (bcmp(bv(s[5]), 1, 3)) {
+            motion_written(*self);
             *cv.speed = bcmp(bv(cv.speed), 0, 6) ? bv(cv.speed) - 0.050000000000000003 : 0.0;
             bturn(cv);
         }
@@ -3668,6 +3680,7 @@
         if (bcmp(frame, 40, 6) || bcmp(frame, 40, 3))
             return false;
         *cv.image_angle = *cv.direction;
+        motion_written(*self);
         *cv.friction = 0.29999999999999999;
         *cv.hspeed = h;
         *cv.vspeed = v;
@@ -3916,6 +3929,7 @@
         *cv.image_angle = bv(cv.image_angle) + bv(s[0]);
         if (bcmp(bv(s[1]), 1, 3)) {
             *cv.direction = bv(cv.direction) + 1.5;
+            motion_written(*self);
             bturn(cv);
         }
         native_geometry_write(*self);

@@ -388,7 +388,7 @@ void *variable_slab_new();                 // kVariableSlab bytes less a heap he
 void variable_slab_delete(void *) noexcept;
 constexpr std::size_t kVariableSlab = 2048;
 template <std::size_t Size> class VariablePool {
-    static_assert(Size % 16 == 0);
+    static_assert(Size % alignof(void *) == 0);
     struct Slab {
         Slab *previous, *next; // of those with room
         void *freed;

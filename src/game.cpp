@@ -474,6 +474,8 @@ struct Object {
     std::vector<EventOwner> event_owners;
     std::array<int, 3> step_owners{-1, -1, -1};
     int draw_owner = -1;
+    // Where in its owner's events the code of the three step events and of draw is; -1 unknown.
+    std::array<std::int16_t, 4> quick_events{-1, -1, -1, -1};
     // Bit a set when the object or a parent has an Alarm a event: GameMaker counts an alarm
     // down only then (the HTML5 runner's HandleAlarm checks pObj.REvent for each timer).
     std::uint16_t alarm_events = 0;
@@ -787,7 +789,6 @@ struct SpatialCellMembership {
 struct Instance {
     struct CachedVars {
         bool ready = false;
-        std::array<Value *, 12> alarm{};
         Value *x = nullptr;
         Value *y = nullptr;
         Value *xprevious = nullptr;
@@ -812,6 +813,7 @@ struct Instance {
         Value *image_angle = nullptr;
         Value *image_blend = nullptr;
         Value *image_alpha = nullptr;
+        std::array<Value *, 12> alarm{};
     };
     int id = 0, object = 0;
     std::size_t references = 0;
@@ -822,6 +824,16 @@ struct Instance {
     bool spatial_large = false, frame_visible = false;
     std::uint8_t seen_below = 0; // steps to go before asking again if the battle window shows it
     bool still = false; // a wall whose motion step changes nothing (see Impl::is_wall)
+    // No speed, gravity or path when its motion step last ran, and none written since: that step
+    // has nothing to do, and need not read eight variables to know it.
+    bool resting = false;
+    // The same for one that goes on at motion_in without gravity, friction or path: it only moves.
+    bool cruising = false;
+    // The geometry_serial with which xprevious and yprevious were last made x and y.
+    std::uint32_t previous_serial = 0xffffffffu;
+    // How far from x, y it can be touched at most, times 256, whatever its angle; -1 unknown.
+    // Only moving keeps it.
+    std::int32_t reach = -1;
     VariableStore vars;
     CachedVars cached_vars;
     // A native event's own variables, found by name once (see Impl::native_slots): a by-name
@@ -854,7 +866,12 @@ struct Instance {
     std::int32_t spatial_left = 0, spatial_right = -1, spatial_top = 0, spatial_bottom = -1; // the cells' range
 
     CachedVars &ensure_cached_vars() {
-        if (!cached_vars.ready) {
+        if (!cached_vars.ready) [[unlikely]]
+            find_cached_vars();
+        return cached_vars;
+    }
+    [[gnu::noinline]] void find_cached_vars() {
+        {
             static constexpr std::array<std::string_view, 12> alarm_names = {
                 "alarm[0]", "alarm[1]", "alarm[2]", "alarm[3]", "alarm[4]",  "alarm[5]",
                 "alarm[6]", "alarm[7]", "alarm[8]", "alarm[9]", "alarm[10]", "alarm[11]"};
@@ -886,7 +903,6 @@ struct Instance {
             cached_vars.image_alpha = &vars.at("image_alpha");
             cached_vars.ready = true;
         }
-        return cached_vars;
     }
     const Value &cached_or(const Value *cached, std::string_view key) const {
         return cached ? *cached : vars.at(key);
@@ -2777,12 +2793,21 @@ struct GameSession::Impl {
         tick_few_targets.clear();
         tick_few_sources.clear();
         tick_few_objects.clear();
-        for (const auto &t : collision_instances) {
-            if (!t->alive || t->object < 0 || static_cast<std::size_t>(t->object) >= objects.size())
+        // The instances' objects as this pass began, while no event has run.
+        const bool fresh = tick_collision_objects_at == events_run && tick_collision_objects.size() == collision_instances.size();
+        const auto object_at = [&](std::size_t k) {
+            if (fresh)
+                return tick_collision_objects[k];
+            const auto &t = collision_instances[k];
+            return t->alive ? t->object : -1;
+        };
+        for (std::size_t n = 0, count = fresh ? tick_collision_sources.size() : collision_instances.size(); n < count; ++n) {
+            const int object = object_at(fresh ? tick_collision_sources[n] : n);
+            if (object < 0 || static_cast<std::size_t>(object) >= objects.size())
                 continue;
-            if (objects[static_cast<std::size_t>(t->object)].has_collision_events &&
-                std::find(tick_few_sources.begin(), tick_few_sources.end(), t->object) == tick_few_sources.end())
-                tick_few_sources.push_back(t->object);
+            if (objects[static_cast<std::size_t>(object)].has_collision_events &&
+                std::find(tick_few_sources.begin(), tick_few_sources.end(), object) == tick_few_sources.end())
+                tick_few_sources.push_back(object);
         }
         if (tick_few_sources.size() > 8)
             return false;
@@ -2792,12 +2817,11 @@ struct GameSession::Impl {
         }
         // tick_few_objects: objects seen, each followed by 1 (a target) or 0.
         for (std::size_t k = 0; k < collision_instances.size(); ++k) {
-            const auto &t = collision_instances[k];
-            if (!t->alive || t->object < 0 || static_cast<std::size_t>(t->object) >= objects.size())
+            const int object = object_at(k);
+            if (object < 0 || static_cast<std::size_t>(object) >= objects.size())
                 continue;
-            t->ensure_cached_vars(); // as the grid's rebuild does for every instance it takes
             int verdict = -1;
-            const auto ob = static_cast<std::size_t>(t->object);
+            const auto ob = static_cast<std::size_t>(object);
             if (tick_few_stamp.size() != objects.size()) {
                 tick_few_stamp.assign(objects.size(), 0);
                 tick_few_verdict.assign(objects.size(), 0);
@@ -2807,13 +2831,13 @@ struct GameSession::Impl {
             if (verdict < 0) {
                 verdict = 0;
                 for (const int source : tick_few_sources)
-                    if (collision_event(source, t->object).source >= 0) {
+                    if (collision_event(source, object).source >= 0) {
                         verdict = 1;
                         break;
                     }
                 if (tick_few_objects.size() >= 128)
                     return false;
-                tick_few_objects.push_back(t->object);
+                tick_few_objects.push_back(object);
                 tick_few_objects.push_back(verdict);
                 tick_few_stamp[ob] = tick_few_generation;
                 tick_few_verdict[ob] = static_cast<std::uint8_t>(verdict);
@@ -2855,6 +2879,8 @@ struct GameSession::Impl {
         return pairs <= 1024;
     }
     std::vector<std::vector<std::size_t>> tick_few_by_source;
+    std::vector<std::uint32_t> tick_collision_sources; // by place in collision_instances
+    std::uint32_t tick_collision_objects_at = 0;       // events_run when tick_collision_objects was taken
     std::vector<std::uint32_t> tick_few_stamp;
     std::vector<std::uint8_t> tick_few_verdict;
     std::uint32_t tick_few_generation = 0;
@@ -5749,8 +5775,15 @@ struct GameSession::Impl {
         instance.spatial_top = top;
         instance.spatial_bottom = bottom;
     }
+    // update_spatial_instance when nothing but x and y changed.
+    void update_moved_instance(Instance &instance) {
+        const auto reach = instance.reach;
+        update_spatial_instance(instance);
+        instance.reach = reach;
+    }
     void update_spatial_instance(Instance &instance) {
         instance.still = false;
+        instance.reach = -1;
         ++instance.geometry_serial;
         if (!spatial_grid_built)
             return;
@@ -6073,7 +6106,7 @@ struct GameSession::Impl {
             note_collision_geometry_change();
         } else if (motion_variable(name)) {
             if (const auto found = instance_store_owners.find(store); found != instance_store_owners.end())
-                found->second->still = false;
+                motion_written(*found->second);
         }
     }
     static bool motion_variable(std::string_view name) noexcept {
@@ -6081,8 +6114,12 @@ struct GameSession::Impl {
                name == "gravity" || name == "path_index" || name == "xprevious" || name == "yprevious";
     }
     // A motion variable a builtin writes in its caller.
+    static void motion_written(Instance &instance) noexcept {
+        instance.still = instance.resting = instance.cruising = false;
+        instance.previous_serial = instance.geometry_serial - 1;
+    }
     static Value &motion_slot(Instance &instance, const char *name) {
-        instance.still = false;
+        motion_written(instance);
         return instance.vars[name];
     }
     // An invisible object without step, alarm, draw or mouse events (the hundreds of walls of a
@@ -6348,6 +6385,8 @@ struct GameSession::Impl {
             if (object_ancestry_stamps[index] == object_ancestry_generation)
                 break;
             object_ancestry_stamps[index] = object_ancestry_generation;
+            if (object_instance_indices[index].empty())
+                indexed_objects.push_back(static_cast<std::uint32_t>(index));
             object_instance_indices[index].push_back(instance_index);
             const int parent = objects[index].parent;
             if (parent == object)
@@ -6359,6 +6398,7 @@ struct GameSession::Impl {
         object_instance_indices.resize(objects.size());
         for (auto &indices : object_instance_indices)
             indices.clear();
+        indexed_objects.clear();
         instance_id_indices.clear();
         instance_id_indices.reserve(instances.size());
         for (std::size_t index = 0; index < instances.size(); ++index) {
@@ -6373,21 +6413,22 @@ struct GameSession::Impl {
     // bullets, whenever one of them went.
     static constexpr std::uint32_t kInstanceGone = 0xffffffffu;
     std::vector<std::uint32_t> instance_renumbering;
+    std::vector<std::uint32_t> indexed_objects; // those with an entry in object_instance_indices
     void renumber_object_instance_index() {
         if (object_instance_index_dirty || object_instance_indices.size() != objects.size() ||
             instance_id_indices.size() != instance_renumbering.size()) { // stale, or an id used twice
             object_instance_index_dirty = true;
             return;
         }
-        for (auto &indices : object_instance_indices) {
-            if (indices.empty())
-                continue;
+        std::erase_if(indexed_objects, [&](const std::uint32_t object) {
+            auto &indices = object_instance_indices[object];
             std::size_t kept = 0;
             for (const auto index : indices)
                 if (const auto now = instance_renumbering[index]; now != kInstanceGone)
                     indices[kept++] = now;
             indices.resize(kept);
-        }
+            return kept == 0;
+        });
         for (auto it = instance_id_indices.begin(); it != instance_id_indices.end();) {
             const auto now = instance_renumbering[it->second];
             if (now == kInstanceGone) {
@@ -6670,6 +6711,28 @@ struct GameSession::Impl {
     // gui_end (k = 0..6); 0x80 once worked out.
     std::vector<std::uint8_t> object_draw_masks;
     unsigned frame_draw_mask = 0xffu;
+    std::uint32_t events_run = 0; // events that found code
+    // The visible instances with any of the rarer draw events, by place in the frame's snapshot.
+    std::vector<std::uint32_t> frame_draw_extras;
+    // One of the rarer draw events for whoever has it. Only the instances listed when the draw
+    // began, unless instance_change set every bit of the mask: then all are asked.
+    template <typename Snapshot> void draw_pass(const Snapshot &snapshot, unsigned bit, int subtype) {
+        if (!(frame_draw_mask & bit))
+            return;
+        std::size_t next = 0;
+        for (std::size_t k = 0; k < snapshot.size(); ++k) {
+            if (!(frame_draw_mask & 0x80u)) {
+                while (next < frame_draw_extras.size() && frame_draw_extras[next] < k)
+                    ++next;
+                if (next == frame_draw_extras.size())
+                    return;
+                k = frame_draw_extras[next];
+            }
+            const auto &i = snapshot[k];
+            if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, subtype))
+                event(i, event_draw, subtype);
+        }
+    }
     unsigned object_draw_mask(int object) {
         if (object < 0 || static_cast<std::size_t>(object) >= objects.size())
             return 0;
@@ -6749,19 +6812,28 @@ struct GameSession::Impl {
         const int start = object < 0 ? inst->object : object;
         if (start < 0 || static_cast<std::size_t>(start) >= objects.size())
             return;
-        const auto &definition = objects[static_cast<std::size_t>(start)];
-        int owner = -1;
+        auto &definition = objects[static_cast<std::size_t>(start)];
+        int owner = -1, quick = -1;
         if (type == 3 && subtype >= 0 && subtype < 3)
-            owner = definition.step_owners[static_cast<std::size_t>(subtype)];
+            owner = definition.step_owners[static_cast<std::size_t>(subtype)], quick = subtype;
         else if (type == 8 && subtype == 0)
-            owner = definition.draw_owner;
+            owner = definition.draw_owner, quick = 3;
         else
             owner = find_event_owner(definition, {type, subtype});
         if (owner < 0)
             return;
-        const auto *event_code = find_event(objects[static_cast<std::size_t>(owner)], {type, subtype});
-        if (!event_code)
-            throw Error(ErrorKind::vm, "event owner has no matching event code");
+        const auto &owner_events = objects[static_cast<std::size_t>(owner)].events;
+        const Object::EventCode *event_code = nullptr;
+        if (quick >= 0 && definition.quick_events[static_cast<std::size_t>(quick)] >= 0) {
+            event_code = &owner_events[static_cast<std::size_t>(definition.quick_events[static_cast<std::size_t>(quick)])];
+        } else {
+            event_code = find_event(objects[static_cast<std::size_t>(owner)], {type, subtype});
+            if (!event_code)
+                throw Error(ErrorKind::vm, "event owner has no matching event code");
+            if (quick >= 0 && owner_events.size() < 32768)
+                definition.quick_events[static_cast<std::size_t>(quick)] =
+                    static_cast<std::int16_t>(event_code - owner_events.data());
+        }
 #if REGML_WIIU
         for (const auto entry : event_code->code)
             wiiu_load_trace(std::string("event-code object=") + std::string(definition.name) +
@@ -6769,6 +6841,7 @@ struct GameSession::Impl {
                             " code=" + std::to_string(entry) +
                             " name=" + std::string(package.code_name(static_cast<std::size_t>(entry))));
 #endif
+        ++events_run;
         event_stack.push_back({type, subtype, owner});
         struct Guard {
             std::vector<EventFrame> &frames;
@@ -7903,6 +7976,7 @@ struct GameSession::Impl {
         const double wave = std::sin(h / 5.0);
         const double hs = r_zero ? -wave * 8.0 : wave * 8.0;
         auto &cv = self->ensure_cached_vars();
+        motion_written(*self);
         *cv.hspeed = hs;
         // What assigning hspeed does: speed and direction follow.
         const double v = value_number(*cv.vspeed);
@@ -7963,6 +8037,11 @@ struct GameSession::Impl {
         slots.serial = instance.vars.serial();
         return slots.at.data();
     }
+    // For a native that wrote only its own x and y.
+    void native_moved(Instance &instance) {
+        note_collision_geometry_change();
+        update_moved_instance(instance);
+    }
     // note_instance_geometry_write for a native's own instance, without finding it by store.
     void native_geometry_write(Instance &instance) {
         note_collision_geometry_change();
@@ -7997,6 +8076,7 @@ struct GameSession::Impl {
     struct Whereabouts {
         std::int32_t left = 0, top = 0, right = 0, bottom = 0;
         bool none = false; // no picture
+        std::int32_t reach = -1; // from x, y to its farthest side, or more
         bool misses(const Whereabouts &other) const {
             return right < other.left || other.right < left || bottom < other.top || other.bottom < top;
         }
@@ -8021,12 +8101,13 @@ struct GameSession::Impl {
         const std::int32_t more = 512 + size;
         if (angle != 0) {
             const std::int32_t reach = (std::max(std::abs(xs), std::abs(ys)) + 1) * size + more;
-            out = {x - reach, y - reach, x + reach, y + reach, false};
+            out = {x - reach, y - reach, x + reach, y + reach, false, reach};
             return true;
         }
         const std::int32_t x1 = ((whole ? 0 : s.left) - s.ox) * xs, x2 = ((whole ? s.width : s.right + 1) - s.ox) * xs,
                            y1 = ((whole ? 0 : s.top) - s.oy) * ys, y2 = ((whole ? s.height : s.bottom + 1) - s.oy) * ys;
         out = {x + std::min(x1, x2) - more, y + std::min(y1, y2) - more, x + std::max(x1, x2) + more, y + std::max(y1, y2) + more, false};
+        out.reach = std::max({x - out.left, out.right - x, y - out.top, out.bottom - y});
         return true;
     }
 #if REGML_BLOCKSDS
@@ -8055,8 +8136,22 @@ struct GameSession::Impl {
     // software floats took 24 us for each).
     bool nowhere_near_heart(const InstancePtr &self) {
         Whereabouts own;
+        if (self->reach >= 0) {
+            const auto &cv = self->ensure_cached_vars();
+            bool bad = false;
+            const std::int32_t x = times256(*cv.x, bad), y = times256(*cv.y, bad), far = self->reach;
+            if (bad)
+                return false;
+            own = {x - far, y - far, x + far, y + far, false};
+            if (hearts_miss(self, own))
+                return true;
+        }
         if (!whereabouts(*self, own) || own.none)
             return false;
+        self->reach = own.reach;
+        return hearts_miss(self, own);
+    }
+    bool hearts_miss(const InstancePtr &self, const Whereabouts &own) {
         // Where a heart is, kept until it changes: there is one, and every bullet asks.
         static struct {
             const Instance *instance = nullptr;
@@ -8482,6 +8577,7 @@ struct GameSession::Impl {
         const double direction = 60 + canonical_double(random) * 60;
         *cv.direction = direction;
         const double speed = 1 + canonical_double(random) * 2;
+        motion_written(*self);
         *cv.speed = speed;
         // What the two writes leave in hspeed and vspeed (the second redoes the first's).
         double sine = 0, cosine = 0;
@@ -8803,6 +8899,7 @@ struct GameSession::Impl {
             return false;
         const double start = value_number(ystart->second);
         const double fall = canonical_double(random) + 2;
+        motion_written(*self);
         *cv.vspeed = fall;
         *cv.speed = fall;
         *cv.direction = 270.0;
@@ -8966,6 +9063,7 @@ struct GameSession::Impl {
         const double turn = canonical_double(random) * 6.0 - 3;
         *cv.direction = value_number(*cv.direction) + turn;
         const double push = canonical_double(random) * 0.04 - 0.02;
+        motion_written(*self);
         *cv.speed = value_number(*cv.speed) + push;
         const double speed = value_number(*cv.speed);
         double sine = 0, cosine = 0;
@@ -9181,7 +9279,7 @@ struct GameSession::Impl {
             wave = {s_now, sv, sine, true};
         }
         *cv.x = value_number(*cv.x) + sine * value_number(*v[2]);
-        native_geometry_write(*self);
+        native_moved(*self);
         if (!surely_below(value_number(*cv.y), value_number(*height)) &&
             bcmp(value_number(*cv.y), value_number(*height) + 100, 6))
             call_with_target(native_destroy_target, "instance_destroy", {}, self, InstancePtr{});
@@ -11197,6 +11295,7 @@ struct GameSession::Impl {
         if (turning) {
             const auto &cv = self->ensure_cached_vars();
             const double rad = direction * 3.141592653589793 / 180;
+            motion_written(*self);
             *cv.direction = direction;
             *cv.hspeed = speed * std::cos(rad);
             *cv.vspeed = -speed * std::sin(rad);
@@ -14643,7 +14742,7 @@ struct GameSession::Impl {
             return result;
         };
         auto set_velocity = [&](std::string_view component, double value) {
-            self->still = false;
+            motion_written(*self);
             self->vars[std::string(component)] = value;
             const double h = value_number(self->vars.at("hspeed")), v = value_number(self->vars.at("vspeed"));
             self->vars["speed"] = gml_length(h, v);
@@ -23050,17 +23149,18 @@ struct GameSession::Impl {
             // of a room skip them without reading the instance and its object (main RAM is slow and
             // the DSi's cache small). instance_change sets every bit: the passes then look again.
             tick_needs.resize(snapshot.size());
-            for (std::size_t k = 0; k < snapshot.size(); ++k)
-                tick_needs[k] = object_tick_needs(snapshot[k]->object);
-            for (auto &i : snapshot) {
+            for (std::size_t k = 0; k < snapshot.size(); ++k) {
+                const auto &i = snapshot[k];
+                tick_needs[k] = object_tick_needs(i->object);
                 if (!i->alive || i->deactivated || i->still)
                     continue;
                 auto &cv = i->ensure_cached_vars();
                 if (has_step_event(*i, 1))
                     event(i, 3, 1);
-                if (i->alive) {
+                if (i->alive && i->previous_serial != i->geometry_serial) {
                     copy_plain_value(*cv.xprevious, *cv.x);
                     copy_plain_value(*cv.yprevious, *cv.y);
+                    i->previous_serial = i->geometry_serial;
                 }
             }
             for (std::size_t k = 0; k < snapshot.size(); ++k)
@@ -23094,8 +23194,7 @@ struct GameSession::Impl {
                 const auto &i = snapshot[k];
                 if (!i->alive || i->deactivated)
                     continue;
-                if (has_step_event(*i, 0))
-                    event(i, 3, 0);
+                event(i, 3, 0); // (nothing, without code)
             }
             for (auto &i : snapshot)
                 if (i->alive && !i->deactivated) {
@@ -23103,6 +23202,43 @@ struct GameSession::Impl {
                         if (!(objects[static_cast<std::size_t>(i->object)].key_words & active_key_words))
                             continue;
                         i->still = false;
+                    }
+                    if (i->resting) {
+#ifdef REGML_CHECK_RESTING
+                        const auto &rest = i->ensure_cached_vars();
+                        if (value_number(*rest.hspeed) != 0 || value_number(*rest.vspeed) != 0 || value_number(*rest.gravity) != 0 ||
+                            value_number(*rest.speed) != 0 || number(*rest.path_index) >= 0)
+                            std::fprintf(stderr, "RESTING BUT MOVING %s\n", std::string(objects[static_cast<std::size_t>(i->object)].name).c_str());
+#endif
+                        const auto &o = objects[static_cast<std::size_t>(i->object)];
+                        if (!(o.key_words & active_key_words) && !o.has_mouse_events)
+                            continue;
+                    } else if (i->cruising) {
+                        auto &cruise = i->ensure_cached_vars();
+#ifdef REGML_CHECK_RESTING
+                        const auto same = [](const Value &value, std::uint64_t bits) {
+                            const auto *real = std::get_if<double>(&value);
+                            return real && std::bit_cast<std::uint64_t>(*real) == bits;
+                        };
+                        if (!same(*cruise.hspeed, i->motion_in[0]) || !same(*cruise.vspeed, i->motion_in[1]) ||
+                            !same(*cruise.speed, std::bit_cast<std::uint64_t>(i->motion_out[0])) ||
+                            !same(*cruise.direction, std::bit_cast<std::uint64_t>(i->motion_out[1])) ||
+                            value_number(*cruise.gravity) != 0 || value_number(*cruise.friction) != 0 || number(*cruise.path_index) >= 0)
+                            std::fprintf(stderr, "CRUISING BUT CHANGED %s\n", std::string(objects[static_cast<std::size_t>(i->object)].name).c_str());
+#endif
+                        const auto &o = objects[static_cast<std::size_t>(i->object)];
+                        if (!(o.key_words & active_key_words) && !o.has_mouse_events) {
+                            const double h = std::bit_cast<double>(i->motion_in[0]), v = std::bit_cast<double>(i->motion_in[1]);
+                            const double x = quick_number(*cruise.x), y = quick_number(*cruise.y);
+                            const double next_x = h != 0 ? x + h : x, next_y = v != 0 ? y + v : y;
+                            if (h != 0)
+                                store_double(*cruise.x, next_x);
+                            if (v != 0)
+                                store_double(*cruise.y, next_y);
+                            if (next_x != x || next_y != y)
+                                update_moved_instance(*i);
+                            continue;
+                        }
                     }
                     auto &cv = i->ensure_cached_vars();
                     auto &x_var = *cv.x;
@@ -23169,6 +23305,7 @@ struct GameSession::Impl {
                         }
                         store_double(*cv.speed, i->motion_out[0]);
                         store_double(*cv.direction, i->motion_out[1]);
+                        i->cruising = gravity == 0 && friction == 0 && quick_number(*cv.path_index) < 0;
                     }
                     const auto *path_integer = std::get_if<std::int32_t>(&*cv.path_index);
                     const int path_id = path_integer ? *path_integer : number(*cv.path_index);
@@ -23245,8 +23382,10 @@ struct GameSession::Impl {
                     if (v != 0)
                         store_double(y_var, next_y);
                     if (next_x != spatial_x_before || next_y != spatial_y_before)
-                        update_spatial_instance(*i);
-                    else if (h == 0 && v == 0 && gravity == 0 && friction == 0 && path_id < 0 && i->alive &&
+                        update_moved_instance(*i);
+                    else if (h == 0 && v == 0 && gravity == 0 && path_id < 0 && i->alive)
+                        i->resting = true; // until something writes its motion
+                    if (i->resting && friction == 0 && !i->still && next_x == spatial_x_before && next_y == spatial_y_before &&
                              is_wall(i->object) && same_plain_value(*cv.xprevious, x_var) &&
                              same_plain_value(*cv.yprevious, y_var))
                         i->still = true; // until something writes its position or motion
@@ -23328,11 +23467,24 @@ struct GameSession::Impl {
             // building and sorting the spatial grid (which was a fifth of an overworld frame
             // on the DSi). The grid only filters candidates: process_pair does the exact test
             // and both paths visit targets in ascending instance order, so results match.
+            // What each instance is, read once: the lists below hold until an event runs, the
+            // sources' until one changes an instance's object.
             std::size_t collision_source_count = 0;
-            for (const auto &i : collision_instances)
-                if (i->alive && !i->deactivated && i->object >= 0 && static_cast<std::size_t>(i->object) < objects.size() &&
-                    objects[static_cast<std::size_t>(i->object)].has_collision_events)
+            tick_collision_sources.clear();
+            tick_collision_objects.resize(collision_instances.size());
+            for (std::size_t k = 0; k < collision_instances.size(); ++k) {
+                const auto &i = collision_instances[k];
+                tick_collision_objects[k] = i->alive ? i->object : -1;
+                if (i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
+                    !objects[static_cast<std::size_t>(i->object)].has_collision_events)
+                    continue;
+                tick_collision_sources.push_back(static_cast<std::uint32_t>(k));
+                if (i->alive && !i->deactivated)
                     ++collision_source_count;
+            }
+            tick_collision_objects_at = events_run;
+            const auto sources_at = object_change_serial;
+            std::size_t next_source = 0;
             const bool collision_brute_force = collision_source_count * collision_instances.size() <= 4096;
             bool collision_objects_taken = false;
             // Many sources and few targets (Mettaton's lightning: up to 180 bolts, each with a
@@ -23343,7 +23495,15 @@ struct GameSession::Impl {
             // Also in a small room, when a dozen sources would each ask the spatial grid.
             const bool many_sources = collision_source_count >= 12;
             int few_targets = collision_brute_force && !many_sources ? 0 : -1; // -1 to take, 1 taken, 0 not used
-            for (const auto &i : collision_instances) {
+            for (std::size_t source_index = 0; source_index < collision_instances.size(); ++source_index) {
+                if (object_change_serial == sources_at) {
+                    while (next_source < tick_collision_sources.size() && tick_collision_sources[next_source] < source_index)
+                        ++next_source;
+                    if (next_source == tick_collision_sources.size())
+                        break;
+                    source_index = tick_collision_sources[next_source];
+                }
+                const auto &i = collision_instances[source_index];
                 // A deactivated instance is out of the game until it is activated again.
                 if (!i->alive || i->deactivated || i->object < 0 || static_cast<std::size_t>(i->object) >= objects.size() ||
                     !objects[static_cast<std::size_t>(i->object)].has_collision_events)
@@ -23512,7 +23672,8 @@ struct GameSession::Impl {
                         }
                     };
                     if (!collision_objects_taken) {
-                        snapshot_objects();
+                        if (tick_collision_objects_at != events_run)
+                            snapshot_objects();
                         collision_objects_taken = true;
                     }
                     // Only the instances near the source can touch it: take them from the
@@ -23797,27 +23958,26 @@ struct GameSession::Impl {
             // bullets cost a third of a millisecond on the DSi). instance_change during the draw
             // sets every bit.
             frame_draw_mask = 0;
-            for (const auto &i : snapshot) {
+            frame_draw_extras.clear();
+            for (std::size_t k = 0; k < snapshot.size(); ++k) {
+                const auto &i = snapshot[k];
                 i->frame_visible =
                     i->alive && !i->deactivated && number(*i->ensure_cached_vars().visible) != 0;
                 if (i->frame_visible)
-                    frame_draw_mask |= object_draw_mask(i->object);
+                    if (const unsigned mask = object_draw_mask(i->object)) {
+                        frame_draw_mask |= mask;
+                        frame_draw_extras.push_back(static_cast<std::uint32_t>(k));
+                    }
             }
             allocation_stage = "pre-draw events";
-            if (frame_draw_mask & 1u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_pre))
-                    event(i, event_draw, event_draw_pre);
+            draw_pass(snapshot, 1u, event_draw_pre);
             if (app_surface_id != 0 && surfaces.contains(app_surface_id)) {
                 surface_target = app_surface_id;
                 bind_gpu_target(surfaces.at(app_surface_id));
                 surfaces.at(app_surface_id).clear(clear_color);
             }
             allocation_stage = "draw begin events";
-            if (frame_draw_mask & 2u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_begin))
-                    event(i, event_draw, event_draw_begin);
+            draw_pass(snapshot, 2u, event_draw_begin);
             for (auto &layer : room.layers) {
                 layer.x += layer.hspeed;
                 layer.y += layer.vspeed;
@@ -24432,22 +24592,22 @@ struct GameSession::Impl {
 #endif
                         )
                             assets.draw_sprite(bg_canvas, animated_sprite, old_index,
-                                               value_number(*cv.x) +
+                                               quick_number(*cv.x) +
                                                    (draw_layer ? draw_layer->x - draw_layer->origin_x : 0),
-                                               value_number(*cv.y) +
+                                               quick_number(*cv.y) +
                                                    (draw_layer ? draw_layer->y - draw_layer->origin_y : 0),
-                                               value_number(*cv.image_xscale),
-                                               value_number(*cv.image_yscale),
-                                               value_number(*cv.image_angle),
+                                               quick_number(*cv.image_xscale),
+                                               quick_number(*cv.image_yscale),
+                                               quick_number(*cv.image_angle),
                                                static_cast<unsigned>(uint32_number(*cv.image_blend)),
-                                               value_number(*cv.image_alpha));
+                                               quick_number(*cv.image_alpha));
                     }
 #if REGML_BLOCKSDS
                     dsi_battle_routing = false;
                     dsi_menu_routing = false;
 #endif
                     const int animated_object = i->object;
-                    const double image_speed = value_number(*cv.image_speed);
+                    const double image_speed = quick_number(*cv.image_speed);
                     if (animated_sprite >= 0 && image_speed != 0 && assets.sprite_exists(animated_sprite)) {
                         const auto frame_count = assets.sprite(animated_sprite).frames.size();
                         if (frame_count) {
@@ -24566,10 +24726,7 @@ struct GameSession::Impl {
                 draw_phase_start = now;
             }
             allocation_stage = "draw end events";
-            if (frame_draw_mask & 4u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_end))
-                    event(i, event_draw, event_draw_end);
+            draw_pass(snapshot, 4u, event_draw_end);
             if (app_surface_id != 0) {
                 surface_target = 0;
                 surface_target_stack.clear();
@@ -24579,28 +24736,15 @@ struct GameSession::Impl {
             }
             assets.view(0, 0, 1, 1, 0, 0);
             allocation_stage = "post-draw events";
-            if (frame_draw_mask & 8u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_post))
-                    event(i, event_draw, event_draw_post);
+            draw_pass(snapshot, 8u, event_draw_post);
             allocation_stage = "GUI draw begin events";
             gui_draw_active = true;
             update_gui_transform();
-            if (frame_draw_mask & 16u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui_begin))
-                    event(i, event_draw, event_draw_gui_begin);
+            draw_pass(snapshot, 16u, event_draw_gui_begin);
             allocation_stage = "GUI draw events";
-            if (frame_draw_mask & 32u)
-            for (const auto &i : snapshot)
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui))
-                    event(i, event_draw, event_draw_gui);
+            draw_pass(snapshot, 32u, event_draw_gui);
             allocation_stage = "GUI draw end events";
-            if (frame_draw_mask & 64u)
-            for (const auto &i : snapshot) {
-                if (i->alive && !i->deactivated && i->frame_visible && has_draw_pass_event(*i, event_draw_gui_end))
-                    event(i, event_draw, event_draw_gui_end);
-            }
+            draw_pass(snapshot, 64u, event_draw_gui_end);
             gui_draw_active = false;
             assets.view(0, 0, 1, 1, 0, 0);
             if (profile_tick_timing) {
