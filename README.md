@@ -42,7 +42,7 @@ by the author.
 | Script errors | Logged on the bottom screen and skipped; the game keeps running |
 | Running out of RAM in a frame | That frame is skipped instead of crashing |
 | Original DS / DS Lite | Not supported (4 MB of RAM is not enough) |
-| DS mode (TWiLight Menu++, flashcarts) | Not supported: crashes with a data abort. Use DSi mode |
+| DS mode (TWiLight Menu++, flashcarts) | Not supported: the ROM stops with a message asking for DSi mode |
 
 Undertale targets 30 frames per second (33 ms per frame). Battles and most of the Ruins are close to
 that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzzle) are still slower.
@@ -52,7 +52,7 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 * A Nintendo DSi (or DSi XL) with [Unlaunch](https://problemkaputt.de/unlaunch.htm) installed.
 * An SD card.
 * Your own copy of the game: its `data.win` and, for music, its `.ogg` files.
-* A PC (Linux or Windows) to convert the textures, fonts and sounds once.
+* A PC (Linux, Windows or macOS) to convert the textures, fonts and sounds once.
 
 ## Setting up the SD card
 
@@ -64,6 +64,9 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
    ```
 
    On Windows: `regml-windows.exe pack-dsi data.win out`
+
+   On macOS, build the tool first (see [The PC tool](#the-pc-tool-pack-dsi-desktop-runner)), then run
+   `./build/regml pack-dsi data.win out/`.
 
    This writes `regml-dsi.texpack` (textures resized for the DSi screens), `regml-dsi.fontpack` and
    `regml-dsi.sndpack` (sound effects and music) into `out/`.
@@ -90,7 +93,9 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
 ## Playing
 
-Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
+Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**. In TWiLight Menu++, open the game's
+settings and set **Run in** to DSi mode; started in DS mode, the ROM only shows a message asking for
+DSi mode.
 
 * The game is drawn on the top screen.
 * Dialogue, menus and messages from the runner (packs found, skipped script errors, memory) appear on
@@ -101,11 +106,24 @@ Start `regml-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
 
 ### The DSi ROM
 
-You need [BlocksDS](https://blocksds.skylyrac.net/) and libpng and zlib built for the ARM9.
+You need [BlocksDS](https://blocksds.skylyrac.net/) (1.x or 2.x) and libpng and zlib built for the
+ARM9 (`-mthumb -mcpu=arm946e-s+nofp`, with `-specs=$BLOCKSDS/sys/crts/ds_arm9.specs`). `PNG_PREFIX`
+must hold `include/{png.h,zlib.h}` and `lib/{libpng.a,libz.a}`.
 
 ```bash
 make -f Makefile.blocksds BLOCKSDS=/opt/blocksds/core PNG_PREFIX=/path/to/libpng-arm9
 ```
+
+With BlocksDS 2.x, which lives under the Wonderful toolchain, pass its paths:
+
+```bash
+make -f Makefile.blocksds BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core \
+  WONDERFUL_TOOLCHAIN=/opt/wonderful PNG_PREFIX=/path/to/libpng-arm9
+```
+
+The official BlocksDS Docker image (`skylyrac/blocksds:slim-latest`) works on Linux, Windows and
+macOS; it needs `python3` added for the build scripts. BlocksDS can also be installed natively on
+macOS through the Wonderful toolchain, as its website describes.
 
 The output is `regml-dsi.nds`. The build places the interpreter loop and other hot code in ITCM
 (`tools/dsi_itcm.py`). ITCM is almost full, so large additions to `GameSession::Impl::execute` can
@@ -113,7 +131,16 @@ overflow it.
 
 ### The PC tool (`pack-dsi`, desktop runner)
 
-You need CMake, libpng, zlib, libogg and libvorbis.
+You need CMake, pkg-config, libpng, zlib, bzip2, libogg, libvorbis and SDL2.
+
+On macOS, install them with [Homebrew](https://brew.sh/):
+
+```bash
+brew install cmake pkg-config libpng libvorbis bzip2 sdl2
+```
+
+and add `-DBZip2_ROOT="$(brew --prefix bzip2)"` to the first `cmake` command below. The CI builds and
+tests this on macOS (`macos-latest`) on every push to `main`.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
