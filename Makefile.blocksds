@@ -26,6 +26,9 @@ SRCS := src/platform/dsi/main.cpp \
 OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(SRCS))
 
 SPECS    := $(BLOCKSDS)/sys/crts/ds_arm9.specs
+# BlocksDS 1.x links libnds' system calls into picolibc with --oslib=nds9. BlocksDS 2.x removed that
+# option (its GCC rejects it) and links -lnds9 itself, so pass it only to a compiler that accepts it.
+OSLIB    := $(shell $(CXX) -specs=$(SPECS) --oslib=nds9 -E -x c++ /dev/null >/dev/null 2>&1 && echo --oslib=nds9)
 ARCH     := -mthumb -mcpu=arm946e-s+nofp
 DEFS     := -DREGML_DSI=1 -DREGML_BLOCKSDS=1 -DREGML_GLMODERN=0 -DREGML_WITH_SDL2=0 -DREGML_240P=0 \
             -DREGML_LOW_MEMORY=1 -DREGML_WITH_FFMPEG=0 -DREGML_HAS_BZIP2=0
@@ -37,7 +40,7 @@ CXXFLAGS := $(ARCH) $(OPT) -std=gnu++20 -ffunction-sections -fdata-sections -Wno
 DTCM_DATA_SIZE := 0x800
 LDFLAGS  := $(ARCH) -specs=$(SPECS) $(EXTRA_LDFLAGS) -L$(PNG_PREFIX)/lib -L$(BLOCKSDS)/libs/libnds/lib \
             -Wl,-Map,$(BUILD)/$(NAME).map -Wl,--start-group -lpng -lz -lnds9 -lstdc++ -lc -lm -Wl,--end-group \
-            --oslib=nds9 -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE)
+            $(OSLIB) -Wl,--defsym=__dtcm_data_size=$(DTCM_DATA_SIZE)
 
 .PHONY: all clean
 all: $(NAME).nds
