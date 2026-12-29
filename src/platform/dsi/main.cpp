@@ -178,7 +178,36 @@ struct MainCall {
 alignas(8) unsigned char main_thread_stack[16 * 1024];
 } // namespace
 
+namespace {
+// In DS mode (a DS or DS Lite, a flashcart, or TWiLight Menu++ set to run the game in DS mode) the
+// ARM9 sees 4 MB of main RAM and none of the DSi hardware, and the runner used to crash with a data
+// abort a little after starting. It needs the DSi's 16 MB, so say so on the screen instead and stop
+// before touching anything else.
+[[noreturn]] void stop_in_ds_mode() noexcept {
+    consoleDemoInit();
+    std::printf("Rolly DS needs DSi mode.\n\n"
+                "This ROM was started in DS mode\n"
+                "(4 MB of RAM), where it cannot\n"
+                "run.\n\n"
+                "On a DSi or DSi XL:\n"
+                "- Start regml-dsi.nds from\n"
+                "  Unlaunch, or\n"
+                "- In TWiLight Menu++, open the\n"
+                "  game settings and set\n"
+                "  \"Run in\" to DSi mode.\n\n"
+                "A DS or DS Lite has too little\n"
+                "RAM for Rolly DS.\n");
+    std::fflush(stdout);
+    while (true) {
+        swiWaitForVBlank();
+    }
+}
+} // namespace
+
 int main(int argc, char **argv) {
+    if (!isDSiMode()) {
+        stop_in_ds_mode();
+    }
     // The heap may grow up to the start of DTCM, right below the frame-step stack. Keep 32 KB
     // between them so a deep call that overflows DTCM lands in unused RAM, not in heap blocks.
     (void)reduceHeapSize(32 * 1024);

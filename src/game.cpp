@@ -8747,7 +8747,7 @@ struct GameSession::Impl {
             throw Error(ErrorKind::vm, "function reference is out of range");
         const auto &name = linked.functions[symbol_id].name;
 #if REGML_WIIU
-        wiiu_load_trace(std::string("invoke-function id=") + std::to_string(symbol_id) + " name=" + name);
+        wiiu_load_trace(std::string("invoke-function id=") + std::to_string(symbol_id) + " name=" + std::string(name));
 #endif
         if (const auto found = code_ids.find(name); found != code_ids.end())
             return execute(found->second, self, args, other, std::move(struct_self));
@@ -9669,7 +9669,7 @@ struct GameSession::Impl {
                 const auto &constructor_name = linked.functions[symbol_id].name;
 #if REGML_WIIU
                 wiiu_load_trace(std::string("new-object symbol=") + std::to_string(symbol_id) +
-                                " name=" + constructor_name);
+                                " name=" + std::string(constructor_name));
 #endif
                 auto object = make_struct();
 #if REGML_WIIU
