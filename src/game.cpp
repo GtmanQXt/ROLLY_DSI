@@ -7574,13 +7574,13 @@ struct GameSession::Impl {
         for (std::size_t k = 0; k < battle_script_count; ++k)
             native_script_bits |= 1u << (static_cast<unsigned>(battle_scripts[k].first) & 31u);
     }
-    // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
-    // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
     // The Game Over loads the save with scr_tempload, from inside the room the player died in. A
     // cutscene alarm that room still had pending (after Mad Dummy's fight) then fires in that same
     // frame and takes the controls (global.interact = 1) after the load has given them back.
     int game_load_code = -1;
     bool game_load_pending = false;
+    // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
+    // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
     int native_depth_code = -1;
     [[gnu::noinline]] bool native_scr_depth(Instance &self) {
         if (REGML_ENGINE_HAS_ANY("y", "depth", "sprite_height"))
