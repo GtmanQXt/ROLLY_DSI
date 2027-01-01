@@ -7020,6 +7020,11 @@ struct GameSession::Impl {
         // Omega Flowey).
         const bool restart = restart_pending && id == order.front();
         restart_pending = false;
+        if (game_load_pending) {
+            game_load_pending = false;
+            if (const auto interact = globals.find("interact"); interact != globals.end())
+                interact->second = std::int32_t{0};
+        }
         if (current_room >= 0) {
             if (!restart && number(engine.at("room_persistent")) != 0) {
                 SavedRoom saved;
@@ -7555,9 +7560,11 @@ struct GameSession::Impl {
             native_xoxo_code = -1;
         native_antiwaver_code = !native_ossafe_fill_ok ? -1
             : detect_native_script("gml_Object_obj_true_antiwaver_Draw_0", 0x5f8223628c6b9d2eULL, "antiwaver");
+        const auto tempload = code_ids.find("gml_Script_scr_tempload");
+        game_load_code = tempload == code_ids.end() ? -1 : static_cast<int>(tempload->second);
         native_script_bits = 0;
         for (const int script : {native_border_code, native_ossafe_code, native_gettext_code, native_depth_code, native_customext_code,
-                                 native_substr_code})
+                                 native_substr_code, game_load_code})
             if (script >= 0)
                 native_script_bits |= 1u << (static_cast<unsigned>(script) & 31u);
         detect_battle_natives();
@@ -7569,6 +7576,11 @@ struct GameSession::Impl {
     }
     // scr_depth, called by most things that walk each step: depth = 50000 - (y * 10 + sprite_height * 10)
     // (the bytecode's arithmetic is in doubles; sprite_height is the sprite's height times image_yscale).
+    // The Game Over loads the save with scr_tempload, from inside the room the player died in. A
+    // cutscene alarm that room still had pending (after Mad Dummy's fight) then fires in that same
+    // frame and takes the controls (global.interact = 1) after the load has given them back.
+    int game_load_code = -1;
+    bool game_load_pending = false;
     int native_depth_code = -1;
     [[gnu::noinline]] bool native_scr_depth(Instance &self) {
         if (REGML_ENGINE_HAS_ANY("y", "depth", "sprite_height"))
@@ -7593,6 +7605,10 @@ struct GameSession::Impl {
                                          Value &result) {
         if (code == native_border_code)
             return self && native_border_draw(self, arguments);
+        if (code == game_load_code) {
+            game_load_pending = true;
+            return false; // the bytecode still does the loading
+        }
         if (code == native_depth_code)
             return self && native_scr_depth(*self);
         if (code == native_ossafe_code)

@@ -803,3 +803,19 @@ webs 32 -> 22, first lasers 31 -> 24, operatest 29 -> 19, fire6A 31 -> 22, mewme
 - Checks: a real defeat and a `game_end` played in the simulator, back to a walking character; against v82, 112 battles,
   300 rooms and two chases with the same variables and picture; DSi captures of 18 battles as in v84 and Asgore's
   introduction with its text; no failure in three rooms' soak.
+
+## v86
+
+Perder contra Mad Dummy dejaba al jugador sin controles. La sala guardada conserva la alarma del
+trigger del combate (la escena de después, `con=14`). El Game Over carga la partida desde esa sala,
+la alarma salta en ese mismo fotograma y pone `global.interact = 1` después de que la carga lo haya
+puesto a 0. El runner HTML5 de GameMaker procesa las alarmas igual y, por su orden de eventos, el
+juego original haría lo mismo (no comprobado en el juego real).
+
+Arreglo: cuando se ejecuta `scr_tempload` (solo lo llama `obj_gameover`), al cambiar de sala se deja
+`global.interact = 0`. El bytecode sigue haciendo la carga.
+
+Comprobado en PC y simulador, en inglés: la derrota contra Mad Dummy y una derrota normal vuelven a
+poder moverse; 112/112 combates iguales a v82; 300/301 salas y 2 persecuciones iguales a v85
+(`room_dogshrine` falla siempre); ctest 8/8 y 6 huellas; memoria igual que v85 en 3 salas. No
+probado en una DSi real ni con el parche en español.
