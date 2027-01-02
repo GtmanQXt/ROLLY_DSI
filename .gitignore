@@ -46,6 +46,7 @@ compile_commands.json
 *.sav
 *.save
 *.png
+!docs/images/*.png
 *.bmp
 *.jpg
 *.jpeg

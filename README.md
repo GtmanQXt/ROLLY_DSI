@@ -17,11 +17,25 @@ the DSi's ARM9 at 134 MHz, using the DSi's 16 MB of RAM and its 3D engine for dr
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/exploring.png" width="256" alt="Snowdin town on the top screen">
+  <img src="docs/images/battle.png" width="256" alt="A battle, with its text box on the touch screen">
+  <img src="docs/images/naming.png" width="256" alt="The naming screen on the touch screen">
+</p>
+
+<p align="center"><sub>Both DSi screens (top and touch), captured in the simulator with the English game.
+Undertale and its graphics are © Toby Fox.</sub></p>
+
+---
+
 ## Table of contents
 
 * [Status](#status)
 * [What you need](#what-you-need)
 * [Setting up the SD card](#setting-up-the-sd-card)
+* [Usage examples](#usage-examples)
 * [Playing](#playing)
 * [Building](#building)
 * [How it is made fast enough](#how-it-is-made-fast-enough)
@@ -93,6 +107,52 @@ that. Heavy rooms (Hotland's lava rooms, parts of Waterfall, Snowdin's snow puzz
 
    Use the ROM and the PC tool from the same release: packs made by a different version may not work.
 
+### The easy way
+
+The release zip has a small window for each system that does both steps: pick your `data.win`, pick the SD card,
+and it builds the packs and copies everything. Windows: `Preparar-SD.exe`. macOS: `Preparar SD (Mac)`. Linux:
+`Preparar SD` (KDE or GNOME). The sources are in `tools/prepare-sd/`.
+
+<p align="center">
+  <img src="docs/images/prepare-sd.png" width="514" alt="The Windows window: pick data.win, pick the SD card, prepare">
+</p>
+
+## Usage examples
+
+**Windows, with the window.** The game is installed in Steam and the SD card is drive `E:`.
+
+1. Open `Preparar-SD.exe`.
+2. "1. Elegir data.win": pick `data.win` in the game's folder (usually
+   `C:\Program Files (x86)\Steam\steamapps\common\Undertale`).
+3. "2. Elegir la tarjeta SD": pick `E:\`.
+4. "3. Preparar la SD", wait for the message, and eject the card.
+
+**Linux, from a terminal.** Run it in the game's folder, with the card mounted at `/run/media/you/SD`:
+
+```bash
+./regml-linux pack-dsi data.win /run/media/you/SD/ROLLY
+```
+
+```bash
+cp data.win /run/media/you/SD/ROLLY/
+```
+
+```bash
+cp rolly-dsi.nds /run/media/you/SD/
+```
+
+**A smaller sound pack** (lower quality):
+
+```bash
+./regml-linux pack-dsi data.win out/ --audio-rate 16000
+```
+
+**Only rebuild the sounds**, keeping the textures and fonts already made:
+
+```bash
+./regml-linux pack-dsi data.win out/ --audio-only
+```
+
 ## Playing
 
 Start `rolly-dsi.nds` from Unlaunch in **DSi mode at 134 MHz**.
@@ -133,6 +193,13 @@ cmake --build build -j
 
 The PC tool, still called `regml`, is built in `build/`. It packs games for the DSi (`regml pack-dsi`), runs games on the desktop
 (`regml run data.win`) and inspects them (`regml --help`).
+
+### Release package
+
+Build the PC tool statically for each system (`-DREGML_SDL2=OFF -DREGML_GLMODERN=OFF -DBUILD_TESTING=OFF`),
+`tools/prepare-sd/windows.cpp` with MinGW (`-static -municode -mwindows -DUNICODE -D_UNICODE`, linking
+`comdlg32`, `shell32` and `ole32`), and run `tools/prepare-sd/package.sh`, which makes `RollyDS-vNN.zip`.
+The macOS binaries can be cross-built with `zig cc`.
 
 ## How it is made fast enough
 

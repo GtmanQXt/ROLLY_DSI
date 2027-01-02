@@ -5,7 +5,9 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#if __has_include(<malloc.h>)
 #include <malloc.h>
+#endif
 #include <new>
 #include <sstream>
 namespace regml {

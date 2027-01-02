@@ -474,12 +474,18 @@ template <class T> using VariableAllocator = std::allocator<T>;
 // The unordered_map's own table, with power-of-two buckets: a mask finds the bucket where the
 // usual prime count needs a division, a library call on the DSi's ARM9 (2 ms a frame in rainy
 // rooms, every variable lookup pays it).
+#ifdef __GLIBCXX__
 using VariableStoreTable =
     std::_Hashtable<std::string_view, std::pair<const std::string_view, Value>,
                     VariableAllocator<std::pair<const std::string_view, Value>>, std::__detail::_Select1st,
                     std::equal_to<>, VariableStoreHash, std::__detail::_Mask_range_hashing,
                     std::__detail::_Default_ranged_hash, std::__detail::_Power2_rehash_policy,
                     std::__detail::_Hashtable_traits<true, false, true>>;
+#else // other standard libraries (the PC tool on macOS) have no such knobs
+using VariableStoreTable =
+    std::unordered_map<std::string_view, Value, VariableStoreHash, std::equal_to<>,
+                       VariableAllocator<std::pair<const std::string_view, Value>>>;
+#endif
 #if REGML_DSI
 static_assert(sizeof(std::__detail::_Hash_node<std::pair<const std::string_view, Value>, true>) == 32);
 #endif

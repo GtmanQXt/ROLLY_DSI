@@ -819,3 +819,10 @@ Comprobado en PC y simulador, en inglés: la derrota contra Mad Dummy y una derr
 poder moverse; 112/112 combates iguales a v82; 300/301 salas y 2 persecuciones iguales a v85
 (`room_dogshrine` falla siempre); ctest 8/8 y 6 huellas; memoria igual que v85 en 3 salas. No
 probado en una DSi real ni con el parche en español.
+
+## Release v86
+
+`tools/prepare-sd/` arma `RollyDS-v86.zip`: el motor, `regml` estático para Windows, Linux y macOS, y una ventana por
+sistema que crea los packs en la SD. La de Windows se probó con Wine, la de Linux con diálogos simulados; la de macOS
+no se ha ejecutado en una Mac. `interpreter.hpp` usa `std::unordered_map` donde no hay libstdc++ (macOS); el `.nds`
+sale idéntico byte a byte. Imágenes del README en `docs/images/` (simulador, juego en inglés).

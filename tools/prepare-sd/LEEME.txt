@@ -1,0 +1,25 @@
+ROLLY DSi vVERSION, por gtman - motor y preparador (sin archivos del juego)
+
+Necesitas: una DSi con Unlaunch, una SD, y tu propia copia de Undertale (data.win y sus .ogg).
+Pon la SD en la PC y abre el preparador de tu sistema. Elige el data.win, la SD y listo:
+crea los packs y copia todo.
+
+WINDOWS   Doble clic en Preparar-SD.exe
+          Si avisa "protegio su PC": Mas informacion > Ejecutar de todas formas.
+MAC       Doble clic en "Preparar SD (Mac)".
+          La primera vez: Ajustes del Sistema > Privacidad y seguridad > Abrir de todos modos.
+LINUX     Doble clic en "Preparar SD" y elige Ejecutar / Permitir lanzar
+          (o doble clic en preparar.sh). Necesita KDE o GNOME, 64 bits Intel/AMD.
+
+Despues abre rolly-dsi.nds desde Unlaunch en modo DSi (134 MHz).
+
+Sin ventanas (en la carpeta del data.win, con los .ogg al lado):
+   regml-windows.exe pack-dsi data.win out
+   ./regml-linux pack-dsi data.win out/
+   y copia a la SD: rolly-dsi.nds en la raiz; data.win y los tres packs de out/ en ROLLY/.
+
+Si vienes de la v81, tus packs sirven: solo copia el rolly-dsi.nds nuevo.
+Si vienes de la v68: cambia el nombre de sd:/reGML a ROLLY, borra los regml-dsi.* viejos y
+haz los packs de nuevo. Haz antes una copia de la carpeta.
+
+Codigo: https://github.com/GtmanQXt/ROLLY_DSI   Basado en reGML, de timgothecreator.

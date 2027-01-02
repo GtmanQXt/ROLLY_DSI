@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Preparar SD (ROLLY DSi)
+Exec=sh -c 'exec bash "$(dirname "$1")/preparar.sh"' sh %k
+Icon=media-flash
+Terminal=false
